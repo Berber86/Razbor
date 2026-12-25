@@ -1,12 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  MODEL_PATTERN,
-  PROVIDERS,
-  PROVIDER_IDS,
-  DEFAULT_SETTINGS,
-  activeKey,
-  suggestionsFor,
-} from '../lib/llm-settings'
+import { MODEL_PATTERN, PROVIDERS, PROVIDER_IDS, activeKey, suggestionsFor } from '../lib/llm-settings'
 import type { LLMSettings, LLMProviderId, ProvidersCatalog } from '../types'
 
 interface Props {
@@ -181,8 +174,4 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
       </section>
     </div>
   )
-}
-
-export function defaultKeys(): LLMSettings['keys'] {
-  return { ...DEFAULT_SETTINGS.keys }
 }
