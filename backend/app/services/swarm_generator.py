@@ -13,6 +13,7 @@ from collections import Counter
 
 from pydantic import ConfigDict, model_validator
 
+from .. import config
 from ..schemas import (
     Agent2Output,
     FinalContextPayload,
@@ -104,6 +105,7 @@ def generate(
         json_schema=model.model_json_schema(),
         schema_model=model,
         settings=settings,
+        timeout_seconds=config.agent2_timeout_seconds(),
     )
 
     output = Agent2Output.model_validate(result.data)

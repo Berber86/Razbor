@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import re
 
+from .. import config
 from ..schemas import (
     Agent3ProbeOutput,
     Agent3VerdictsOutput,
@@ -143,6 +144,7 @@ def next_probe(
         json_schema=Agent3ProbeOutput.model_json_schema(),
         schema_model=Agent3ProbeOutput,
         settings=settings,
+        timeout_seconds=config.agent3_timeout_seconds(),
     )
     output = Agent3ProbeOutput.model_validate(result.data)
     probe = _build_probe(output, swarm, step)
@@ -169,6 +171,7 @@ def evaluate_answer(
         json_schema=Agent3VerdictsOutput.model_json_schema(),
         schema_model=Agent3VerdictsOutput,
         settings=settings,
+        timeout_seconds=config.agent3_timeout_seconds(),
     )
     output = Agent3VerdictsOutput.model_validate(result.data)
 

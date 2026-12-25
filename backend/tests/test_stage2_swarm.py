@@ -282,3 +282,13 @@ def test_weight_engine_stop_rules_by_count():
         assert stop is True and status == "completed_early" and reason
         stop, status, _ = weight_engine.stop_decision(count, max_probes, swarm)
         assert stop is True and status == "max_probes_reached"
+
+
+def test_agent_time_budgets_fit_function_limit():
+    """За один /probe агент 3 ходит в LLM дважды — оба вызова должны уложиться в лимит функции."""
+    from backend.app import config
+
+    assert config.agent3_timeout_seconds() < config.llm_timeout_seconds()
+    assert config.agent3_timeout_seconds() * 2 <= 160
+    # у агента 2 один вызов + возможный ремонт-ретрай
+    assert config.agent2_timeout_seconds() * 2 <= 180
