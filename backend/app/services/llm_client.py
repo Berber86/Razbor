@@ -175,6 +175,7 @@ def _call_real_llm(
     user_prompt: str,
     json_schema: dict[str, Any],
     settings: LLMSettings | None,
+    timeout_seconds: float | None = None,
 ) -> RawCall:
     """Реальный вызов провайдера. Ключ берётся из запроса, иначе из env-фолбэка."""
     provider = providers.resolve_provider(settings.provider if settings else None)
@@ -196,7 +197,8 @@ def _call_real_llm(
     )
     # 170 с при лимите функции 180 с: собственный таймаут должен срабатывать раньше,
     # иначе платформа убьёт запрос и пользователь получит 504 без диагностики.
-    timeout = config.llm_timeout_seconds()
+    # Агенты 2/3 просят меньший бюджет: за один HTTP-запрос они ходят в LLM дважды.
+    timeout = timeout_seconds or config.llm_timeout_seconds()
     max_tokens = int(os.getenv("LLM_MAX_TOKENS", "4096"))
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.45"))
 
@@ -422,6 +424,7 @@ class LLMClient:
         json_schema: dict[str, Any],
         schema_model: type[SchemaT] | None = None,
         settings: LLMSettings | None = None,
+        timeout_seconds: float | None = None,
     ) -> LLMResult:
         started = time.perf_counter()
         mode = "mock" if config.use_mock_llm() else "live"
@@ -438,7 +441,7 @@ class LLMClient:
                         response_format="mock",
                     )
                 else:
-                    raw = _call_real_llm(system_prompt, prompt, json_schema, settings)
+                    raw = _call_real_llm(system_prompt, prompt, json_schema, settings, timeout_seconds)
 
                 payload = _extract_json(raw.text)
                 data = (
@@ -486,5 +489,8 @@ def call_structured(
     json_schema: dict[str, Any],
     schema_model: type[SchemaT] | None = None,
     settings: LLMSettings | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResult:
-    return _default_client.call_structured(system_prompt, user_prompt, json_schema, schema_model, settings)
+    return _default_client.call_structured(
+        system_prompt, user_prompt, json_schema, schema_model, settings, timeout_seconds
+    )

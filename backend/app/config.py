@@ -57,6 +57,16 @@ def llm_timeout_seconds() -> float:
     return float(os.getenv("LLM_TIMEOUT_SECONDS", "170"))
 
 
+def agent2_timeout_seconds() -> float:
+    """Агент 2 — один тяжёлый вызов (рой из 32 гипотез), но с запасом на ретрай."""
+    return float(os.getenv("LLM_AGENT2_TIMEOUT_SECONDS", "85"))
+
+
+def agent3_timeout_seconds() -> float:
+    """Агент 3 вызывается дважды за /probe (вердикты + следующий зонд): бюджет на каждый вызов."""
+    return float(os.getenv("LLM_AGENT3_TIMEOUT_SECONDS", "70"))
+
+
 def llm_model_label() -> str:
     """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
     if use_mock_llm():
