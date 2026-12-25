@@ -1,0 +1,372 @@
+"""Контракты данных Итерации 1.
+
+Здесь живёт единственный источник правды о форме данных:
+  * ``Agent1Output``  — то, что обязана вернуть LLM (контекст-анализ + пакет калибровки);
+  * ``SessionFile``   — пошаговый лог сессии на диске;
+  * ``FinalContextPayload`` — итог этапа, который передаётся дальше по системе.
+
+Pydantic-модели одновременно являются JSON Schema для реальной LLM:
+``Agent1Output.model_json_schema()`` отдаётся в ``llm_client.call_structured``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+SCHEMA_VERSION = "1.0.0"
+
+Severity = Literal["low", "medium", "high"]
+Impact = Literal["critical", "important", "nice_to_know"]
+ChipMode = Literal["single", "multi"]
+
+LinguisticMarkerKind = Literal[
+    "passive_voice",
+    "responsibility_shift",
+    "absolutism",
+    "catastrophizing",
+    "hedging",
+    "external_attribution",
+    "omission",
+    "urgency_signal",
+    "self_deprecation",
+]
+
+StuckType = Literal[
+    "choice_between_options",
+    "execution_stall",
+    "no_clarity",
+    "fear_block",
+    "negotiation_conflict",
+    "resource_exhaustion",
+    "avoidance",
+]
+
+Urgency = Literal["low", "medium", "high", "critical"]
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 1. Профиль пользователя (read-only, только для чтения)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Trait(BaseModel):
+    id: str
+    label: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class LifeNuance(BaseModel):
+    id: str
+    category: str
+    fact: str
+    impact_weight: int = Field(ge=1, le=5)
+    expires_at: datetime
+
+    def is_current(self, now: datetime | None = None) -> bool:
+        return self.expires_at > (now or utc_now())
+
+
+class Contradiction(BaseModel):
+    id: str
+    declared: str
+    observed_pattern: str
+    defense_mechanism: str
+
+
+class BlindSpot(BaseModel):
+    id: str
+    domain: str
+    note: str
+
+
+class UserProfile(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    user_id: str
+    updated_at: datetime | None = None
+    note: str | None = None
+    traits_and_cognitive: list[Trait] = Field(default_factory=list)
+    life_nuances: list[LifeNuance] = Field(default_factory=list)
+    contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
+    blind_spots: list[BlindSpot] = Field(default_factory=list)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 2. Выход Агента 1 — первичный разбор + пакет калибровки
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class LinguisticMarker(BaseModel):
+    quote: str = Field(description="Дословный фрагмент запроса пользователя")
+    kind: LinguisticMarkerKind
+    label: str = Field(description="Короткое название типа маркера по-русски")
+    read: str = Field(description="Что маркер означает на практике: что человек прячет, перекладывает или преувеличивает")
+    severity: Severity
+
+
+class ProfileContradiction(BaseModel):
+    profile_ref: str = Field(description="Ссылка на профиль, например contradictions_and_defenses.C1")
+    declared: str
+    observed: str
+    note: str = Field(description="Чем именно запрос задевает это расхождение и что это даёт для понимания ситуации")
+
+
+class ContextGap(BaseModel):
+    id: str = Field(description="snake_case, латиница")
+    gap: str = Field(description="Какой жёсткой вводной не хватает — одной фразой")
+    why_it_matters: str = Field(description="Как этот неизвестный факт меняет картину решения")
+    impact: Impact
+    covered_by_profile: bool = Field(
+        default=False,
+        description="true, если профиль уже даёт ответ; такой пробел НЕ должен превращаться в вопрос пользователю",
+    )
+
+
+class KnownFact(BaseModel):
+    source_layer: Literal["traits_and_cognitive", "life_nuances", "contradictions_and_defenses", "blind_spots"]
+    source_id: str
+    category: str | None = Field(default=None, description="Для life_nuances: finance / dependents / housing / employment / energy / options")
+    fact: str
+    why_used: str = Field(description="Почему этот факт профиля использован и почему о нём не спрашиваем")
+    stale: bool = Field(default=False, description="true, если срок актуальности факта истёк и его надо перепроверить")
+
+
+class InitialExtraction(BaseModel):
+    domain: str = Field(description="Домен проблемы человеческим языком, по-русски")
+    domain_tags: list[str] = Field(default_factory=list, description="2–4 коротких тега: найм, семья, деньги, продукт")
+    stuck_type: StuckType
+    stuck_type_note: str = Field(description="Тип тупика человеческим языком + на что он указывает")
+    urgency: Urgency
+    urgency_note: str = Field(description="Что говорит запрос о сроке; если срока нет — так и сказать")
+    situation_oneline: str = Field(description="Жёсткая переформулировка ситуации в одну строку")
+    explicit_facts: list[str] = Field(default_factory=list, description="Только то, что сказано прямо. Без домыслов")
+    stakes_guess: str = Field(description="Что поставлено на карту по версии пользователя и где он это преуменьшает")
+    linguistic_markers: list[LinguisticMarker] = Field(default_factory=list)
+    contradictions: list[ProfileContradiction] = Field(default_factory=list)
+    context_gaps: list[ContextGap] = Field(default_factory=list)
+    known_from_profile: list[KnownFact] = Field(default_factory=list)
+
+
+class ChipOption(BaseModel):
+    id: str = Field(description="snake_case, латиница, уникален внутри группы")
+    label: str = Field(min_length=1, max_length=40, description="1–3 слова, без знаков препинания в конце")
+
+
+class ChipGroup(BaseModel):
+    id: str = Field(description="snake_case, латиница, уникален в рамках сессии")
+    parameter: str = Field(description="Название параметра реальности, например «Финансовая подушка»")
+    why_it_matters: str = Field(description="Одна жёсткая фраза: как этот параметр меняет решение")
+    mode: ChipMode
+    options: list[ChipOption] = Field(min_length=2, max_length=4)
+
+    @field_validator("options")
+    @classmethod
+    def _unique_option_ids(cls, options: list[ChipOption]) -> list[ChipOption]:
+        ids = [o.id for o in options]
+        if len(ids) != len(set(ids)):
+            raise ValueError("option ids must be unique inside a chip group")
+        return options
+
+
+class OptionalQuestion(BaseModel):
+    id: str = Field(description="snake_case, латиница")
+    question: str = Field(description="Острый открытый микро-вопрос, 1 предложение")
+    why_this_stings: str = Field(description="Что именно зонд проверяет и какую слепую зону бьёт")
+    placeholder: str = Field(description="Подсказка в поле ввода, не подменяющая ответ")
+
+
+class CalibrationSchema(BaseModel):
+    intro: str = Field(description="Одна строка: зачем эти параметры и почему их мало")
+    chip_groups: list[ChipGroup] = Field(min_length=3, max_length=5)
+    optional_questions: list[OptionalQuestion] = Field(min_length=1, max_length=2)
+
+    @field_validator("chip_groups")
+    @classmethod
+    def _unique_group_ids(cls, groups: list[ChipGroup]) -> list[ChipGroup]:
+        ids = [g.id for g in groups]
+        if len(ids) != len(set(ids)):
+            raise ValueError("chip group ids must be unique")
+        return groups
+
+
+class Agent1Output(BaseModel):
+    """Ровно то, что должна вернуть LLM по JSON Schema."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    initial_extraction: InitialExtraction
+    calibration_schema: CalibrationSchema
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 3. Ответы калибровки и итоговый payload
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class CalibrationAnswers(BaseModel):
+    selected_chips: dict[str, list[str]] = Field(default_factory=dict)
+    optional_answers: dict[str, str] = Field(default_factory=dict)
+    skipped: bool = False
+    submitted_at: datetime = Field(default_factory=utc_now)
+
+
+class ConstraintEntry(BaseModel):
+    parameter: str
+    parameter_id: str
+    answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
+    source: Literal["calibration", "profile"]
+    answered: bool = True
+    note: str | None = None
+
+
+class ProfileFactInPlay(BaseModel):
+    layer: Literal["traits_and_cognitive", "life_nuances", "contradictions_and_defenses", "blind_spots"]
+    id: str
+    headline: str
+    detail: str | None = None
+    weight: str | None = None
+    why_it_matters: str
+    stale: bool = False
+
+
+class OpenAnswerRead(BaseModel):
+    question_id: str
+    question: str
+    answer: str | None = None
+    probes: str
+    read: str
+
+
+class Completeness(BaseModel):
+    score: int = Field(ge=0, le=100)
+    level: Literal["high", "medium", "low"]
+    skipped: bool
+    summary: str
+
+
+class FinalContextPayload(BaseModel):
+    """Итог Итерации 1: упакованный контекст, готовый к передаче дальше."""
+
+    situation_framing: str = Field(description="Жёсткая сборка ситуации: домен, тип тупика, ставки, срок")
+    domain: str
+    domain_tags: list[str] = Field(default_factory=list)
+    stuck_type: StuckType
+    urgency: Urgency
+    confirmed_constraints: list[ConstraintEntry] = Field(default_factory=list)
+    profile_facts_in_play: list[ProfileFactInPlay] = Field(default_factory=list)
+    linguistic_flags: list[LinguisticMarker] = Field(default_factory=list)
+    contradictions_in_play: list[ProfileContradiction] = Field(default_factory=list)
+    open_answers: list[OpenAnswerRead] = Field(default_factory=list)
+    remaining_unknowns: list[str] = Field(default_factory=list)
+    completeness: Completeness
+    handoff_notes: list[str] = Field(default_factory=list, description="Что следующему этапу нельзя предполагать и что проверять первым")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 4. Файл сессии
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class LLMSettings(BaseModel):
+    """Настройки вызова, которые фронтенд присылает вместе с запросом.
+
+    ``api_key`` НЕ сохраняется ни в сессии, ни в логах: он живёт в localStorage
+    браузера и передаётся только на время вызова LLM (как в SEXTANT).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(default="hydra", max_length=40)
+    model: str = Field(default="", max_length=120)
+    api_key: str = Field(default="", max_length=4096, repr=False)
+
+
+class LLMRunInfo(BaseModel):
+    mode: Literal["mock", "live"]
+    provider: str | None = None
+    model: str
+    latency_ms: int
+    attempts: int = 1
+    response_format: str | None = Field(default=None, description="какой формат ответа принял провайдер")
+    request_id: str | None = None
+
+
+class SessionEvent(BaseModel):
+    at: datetime = Field(default_factory=utc_now)
+    step: str
+    note: str
+
+
+class SessionFile(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    session_id: str
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+    stage: Literal["initial_analysis", "awaiting_calibration", "context_collected"] = "initial_analysis"
+    raw_query: str
+    llm: LLMRunInfo | None = None
+    initial_extraction: InitialExtraction | None = None
+    calibration_schema: CalibrationSchema | None = None
+    calibration_answers: CalibrationAnswers | None = None
+    final_context_payload: FinalContextPayload | None = None
+    events: list[SessionEvent] = Field(default_factory=list)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 5. HTTP-контракты API
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class StartSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=8, max_length=4000, description="Короткий запрос пользователя, 1–3 предложения")
+    llm: LLMSettings | None = Field(
+        default=None,
+        description="Провайдер/модель/ключ из настроек браузера. В mock-режиме игнорируется.",
+    )
+
+    @field_validator("query")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 8:
+            raise ValueError("query is too short — опиши ситуацию хотя бы одной фразой")
+        return cleaned
+
+
+class CalibrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_chips: dict[str, list[str]] = Field(default_factory=dict)
+    optional_answers: dict[str, str] = Field(default_factory=dict)
+    skipped: bool = False
+
+    @field_validator("optional_answers")
+    @classmethod
+    def _strip_answers(cls, value: dict[str, str]) -> dict[str, str]:
+        return {k: v.strip() for k, v in value.items() if v and v.strip()}
+
+
+class ProfileSummary(BaseModel):
+    user_id: str
+    traits_count: int
+    current_facts_count: int
+    stale_facts_count: int
+    blind_spots_count: int
+    updated_at: datetime | None = None
+
+
+class StartSessionResponse(BaseModel):
+    session_id: str
+    created_at: datetime
+    stage: str
+    raw_query: str
+    initial_extraction: InitialExtraction
+    calibration_schema: CalibrationSchema
+    profile_summary: ProfileSummary
+    llm: LLMRunInfo

@@ -1,0 +1,54 @@
+"""Конфигурация приложения: пути, флаги, режим LLM."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parents[2]  # …/Razbor
+load_dotenv(BASE_DIR / ".env")
+
+
+def _path_env(name: str, default: Path) -> Path:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else (BASE_DIR / path)
+
+
+DATA_DIR = _path_env("RAZBOR_DATA_DIR", BASE_DIR / "data")
+SESSIONS_DIR = DATA_DIR / "sessions"
+PROFILE_PATH = DATA_DIR / "user_profile.json"
+PROMPTS_DIR = BASE_DIR / "prompts"
+STATIC_DIR = Path(__file__).resolve().parent / "static"  # собранный фронтенд (vite build)
+
+AGENT1_PROMPT_FILE = PROMPTS_DIR / "context_gap_analyzer.md"
+
+
+def _truthy(raw: str | None, default: bool) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def use_mock_llm() -> bool:
+    """Читается на каждый вызов, чтобы флаг можно было менять без перезапуска кода."""
+    return _truthy(os.getenv("USE_MOCK_LLM"), default=True)
+
+
+def llm_model_label() -> str:
+    """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
+    if use_mock_llm():
+        default = "mock-analyst-v1"
+    else:
+        from .services import providers  # локально: без цикла на импорте
+
+        default = providers.defaults()["model"]
+    return os.getenv("LLM_MODEL", default) or default
+
+
+def ensure_dirs() -> None:
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)

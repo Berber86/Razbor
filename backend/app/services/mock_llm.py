@@ -1,0 +1,886 @@
+"""Детерминированный «мок-мозг» Агента 1.
+
+Работает без сети и без ключей, но не является заглушкой-константой: он читает
+запрос и профиль из prompt-а, классифицирует домен/тип тупика/срочность, ищет
+лингвистические маркеры, сверяет профиль и собирает пакет калибровки по тем
+параметрам реальности, которых действительно не хватает.
+
+Нужен, чтобы весь интерфейс и формат файла сессии проверялись end-to-end
+до подключения реальной LLM.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
+QUERY_RE = re.compile(r'##\s*ЗАПРОС ПОЛЬЗОВАТЕЛЯ\s*\n"""\s*\n?(.*?)\n?"""', re.DOTALL)
+PROFILE_RE = re.compile(r"##\s*ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ \(JSON\)\s*\n(\{.*\})\s*\n\s*##", re.DOTALL)
+
+
+# ────────────────────────────── модель домена ────────────────────────────────
+
+
+@dataclass(frozen=True)
+class DomainSpec:
+    key: str
+    label: str
+    tags: tuple[str, ...]
+    keywords: tuple[str, ...]
+    gap_priority: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GapSpec:
+    id: str
+    parameter: str
+    category: str | None
+    impact: str
+    why: str
+    gap_text: str
+    detect: tuple[str, ...]
+    mode: str
+    options: tuple[tuple[str, str], ...]
+
+
+DOMAINS: tuple[DomainSpec, ...] = (
+    DomainSpec(
+        key="career",
+        label="работа и карьера",
+        tags=("найм", "карьера", "ставки"),
+        keywords=("работ", "увол", "оффер", "начальник", "руково", "карьер", "должност",
+                  "собесед", "коллег", "компан", "найм", "повышен", "штат", "сокращ"),
+        gap_priority=("decision_owner", "downside", "deadline", "leverage", "resistance", "plan_b", "track_record"),
+    ),
+    DomainSpec(
+        key="business",
+        label="свой продукт и бизнес",
+        tags=("продукт", "рынок", "бизнес"),
+        keywords=("бизнес", "продукт", "клиент", "стартап", "партнёр", "партнер", "заказчик",
+                  "продаж", "франшиз", "мвп", "mvp", "рынок", "ниш", "услуг", "инвестор", "прибыл",
+                  "проект", "команд", "кафе", "магазин", "общепит", "подрядчик"),
+        gap_priority=("money_runway", "decision_owner", "downside", "plan_b", "deadline", "resistance"),
+    ),
+    DomainSpec(
+        key="money",
+        label="деньги и обязательства",
+        tags=("деньги", "обязательства", "риск"),
+        keywords=("деньг", "долг", "кредит", "ипотек", "доход", "зарплат", "бюджет",
+                  "накоплен", "финанс", "платеж", "инвест", "заработ", "влож", "сбережен"),
+        gap_priority=("money_runway", "downside", "deadline", "leverage", "track_record"),
+    ),
+    DomainSpec(
+        key="family",
+        label="семья и отношения",
+        tags=("семья", "отношения", "обязательства"),
+        keywords=("семь", "мать", "отец", "мама", "папа", "жен", "муж", "девушк", "парн",
+                  "ребён", "ребен", "дет", "развод", "отношени", "родител", "брат", "сестр", "разъех"),
+        gap_priority=("decision_owner", "dependents", "resistance", "deadline", "leverage"),
+    ),
+    DomainSpec(
+        key="health",
+        label="здоровье и ресурс",
+        tags=("ресурс", "здоровье", "энергия"),
+        keywords=("здоров", "сон", "выгор", "энерг", "устал", "врач", "диагноз", "спорт",
+                  "тело", "вес", "трениров", "сплю", "болит", "силы"),
+        gap_priority=("energy", "deadline", "downside", "money_runway", "decision_owner"),
+    ),
+    DomainSpec(
+        key="education",
+        label="обучение и смена профессии",
+        tags=("обучение", "карьера", "переход"),
+        keywords=("учит", "учёб", "учеб", "курс", "диплом", "универ", "экзамен", "скилл",
+                  "обучени", "переквалифик", "школ"),
+        gap_priority=("deadline", "money_runway", "plan_b", "resistance", "downside"),
+    ),
+    DomainSpec(
+        key="relocation",
+        label="переезд и место жизни",
+        tags=("переезд", "релокация", "семья"),
+        keywords=("переезд", "виза", "страна", "город", "квартир", "аренд", "жиль", "релокац",
+                  "иммиграц", "перебраться"),
+        gap_priority=("money_runway", "decision_owner", "dependents", "deadline", "plan_b"),
+    ),
+)
+
+GENERAL_DOMAIN = DomainSpec(
+    key="general",
+    label="жизненное решение",
+    tags=("решение", "тупик", "ставки"),
+    keywords=(),
+    gap_priority=("decision_owner", "downside", "deadline", "resistance", "money_runway"),
+)
+
+
+GAPS: tuple[GapSpec, ...] = (
+    GapSpec(
+        id="money_runway",
+        parameter="Финансовая подушка",
+        category="finance",
+        impact="critical",
+        why="Без горизонта денег любой выбор — фантазия: срок жизни решения определяется не мотивацией, а резервом.",
+        gap_text="Сколько месяцев расходов выдержит бюджет, если доход остановится",
+        detect=("деньг", "накоплен", "подушк", "резерв", "кредит", "ипотек", "доход", "зарплат", "финанс"),
+        mode="single",
+        options=(("less_month", "меньше месяца"), ("2_6_months", "2–6 месяцев"),
+                 ("half_year_plus", "больше полугода"), ("no_cushion", "подушки нет")),
+    ),
+    GapSpec(
+        id="decision_owner",
+        parameter="Кто решает",
+        category=None,
+        impact="critical",
+        why="Пока круг решающих не назван, ты можешь оптимизировать решение, которое подпишет кто-то другой.",
+        gap_text="Кто физически принимает финальное решение",
+        detect=("решаю", "решить сам", "решает", "согласу", "подписыва", "мнение"),
+        mode="single",
+        options=(("me_alone", "только я"), ("with_partner", "вместе с партнёром"),
+                 ("boss_or_board", "руководство / совет"), ("external_party", "внешняя сторона")),
+    ),
+    GapSpec(
+        id="deadline",
+        parameter="Срок решения",
+        category=None,
+        impact="critical",
+        why="Без дедлайна решение не принимается — оно просто переезжает в следующий месяц. Год за годом.",
+        gap_text="Когда решение должно быть принято",
+        detect=("дедлайн", "срок", "к концу", "до пятниц", "до конца", "неделю", "месяц", "квартал", "к лету"),
+        mode="single",
+        options=(("within_week", "до недели"), ("within_month", "до месяца"),
+                 ("within_quarter", "до квартала"), ("no_deadline", "срока нет")),
+    ),
+    GapSpec(
+        id="energy",
+        parameter="Реальный ресурс",
+        category="energy",
+        impact="important",
+        why="Сценарий, на который нет физических сил, — это план, а не решение. Усталость съедает любую стратегию.",
+        gap_text="Сколько физического ресурса есть на выбранный сценарий",
+        detect=("силы", "сон", "выгор", "энерг", "отдых", "сплю", "устал"),
+        mode="single",
+        options=(("drained", "на пределе"), ("stable", "ровно"), ("reserve", "есть запас"), ("burned_out", "выгорел")),
+    ),
+    GapSpec(
+        id="dependents",
+        parameter="Кто зависит от дохода",
+        category="dependents",
+        impact="important",
+        why="Иждивенцы превращают личный эксперимент в обязательство перед другими — и меняют допустимый риск.",
+        gap_text="Кто зависит от твоего дохода и времени",
+        detect=("дет", "ребён", "ребен", "мать", "мама", "родител", "жен", "муж", "семь", "иждивен"),
+        mode="multi",
+        options=(("kids", "дети"), ("parents", "родители"), ("partner", "партнёр без дохода"), ("nobody", "никто")),
+    ),
+    GapSpec(
+        id="downside",
+        parameter="Цена ошибки",
+        category=None,
+        impact="critical",
+        why="Пока не назван худший исход, ты не знаешь, что именно защищаешь. Страх без адреса управляет решением.",
+        gap_text="Что конкретно теряется при худшем исходе",
+        detect=("потер", "риск", "цена", "потеряю", "страшно", "боюсь"),
+        mode="single",
+        options=(("income", "потеря дохода"), ("money", "деньги / долг"),
+                 ("reputation", "репутация"), ("time_only", "только время")),
+    ),
+    GapSpec(
+        id="plan_b",
+        parameter="План Б",
+        category="options",
+        impact="important",
+        why="Решение без плана Б держится на вере. Наличие отхода меняет не смелость, а допустимую ставку.",
+        gap_text="Есть ли работающий отходной вариант",
+        detect=("план б", "запасн", "отход", "оффер", "вернусь", "подстрахов"),
+        mode="multi",
+        options=(("offer", "есть оффер"), ("cushion", "есть накопления"),
+                 ("support", "есть поддержка"), ("no_plan", "плана нет")),
+    ),
+    GapSpec(
+        id="leverage",
+        parameter="Твоя власть",
+        category=None,
+        impact="important",
+        why="Если реальной власти нет, «решение» — это просьба. И оценивать её надо другими критериями.",
+        gap_text="Сколько реального влияния у тебя в этой ситуации",
+        detect=("власт", "влия", "решаю", "зависит от", "подчин"),
+        mode="single",
+        options=(("full", "решаю сам"), ("partial", "влияю частично"),
+                 ("low", "почти нет"), ("none", "решают другие")),
+    ),
+    GapSpec(
+        id="resistance",
+        parameter="Что удерживает",
+        category=None,
+        impact="important",
+        why="Инерция и страх потери требуют разных действий. Если их путать, можно годами «готовиться».",
+        gap_text="Что именно не даёт сдвинуться с места",
+        detect=("не могу", "страх", "боюсь", "инерц", "привыч", "не решаюсь"),
+        mode="single",
+        options=(("fear_of_loss", "страх потерять"), ("inertia", "инерция"),
+                 ("no_clarity", "нет ясности"), ("outside_pressure", "давление извне")),
+    ),
+    GapSpec(
+        id="track_record",
+        parameter="Что уже пробовал",
+        category=None,
+        impact="nice_to_know",
+        why="Прошлые попытки показывают, где именно ломается исполнение — на старте, в середине или на выходе к людям.",
+        gap_text="Какие попытки уже были и чем закончились",
+        detect=("пробовал", "пытал", "начал", "запускал", "скинул", "пробн"),
+        mode="single",
+        options=(("tried_failed", "пробовал — провал"), ("tried_partly", "пробовал частями"),
+                 ("only_planned", "только планировал"), ("nothing_yet", "ничего не делал")),
+    ),
+)
+
+GAPS_BY_ID = {g.id: g for g in GAPS}
+
+
+@dataclass(frozen=True)
+class StuckSpec:
+    value: str
+    patterns: tuple[str, ...]
+    note: str
+
+
+STUCK_TYPES: tuple[StuckSpec, ...] = (
+    StuckSpec("choice_between_options", ("выбира", "выбрать", "между", "дилемм", "не могу решит", "две опции",
+                                        "два вариант", "два оффер", "две возможнос", "альтернатив"),
+              "Выбор между опциями, который живёт дольше, чем любая из опций. Критериев выбора нет — поэтому нет решения."),
+    StuckSpec("negotiation_conflict", ("переговор", "конфликт", "претензи", "договоритьс", "ссор", "обид", "сказать ему", "сказать ей",
+                                       "не могу с ней", "не могу с ним", "говорить об этом", "разговор с",
+                                       "не хочет", "против", "спор с", "арбитр"),
+              "Разговор, который ты не ведёшь. Тупик держится не на анализе, а на цене прямого разговора."),
+    StuckSpec("resource_exhaustion", ("нет сил", "выгор", "истощ", "не справляюс", "нет времени", "устал"),
+              "Истощение, а не выбор. Любое решение кажется плохим, когда ресурса нет физически."),
+    StuckSpec("fear_block", ("боюс", "страшно", "тревог", "опасени", "не решаюс", "парализ"),
+              "Страх потери, а не отсутствие вариантов. Варианты есть — нет разрешения заплатить цену."),
+    StuckSpec("no_clarity", ("не знаю что", "не знаю, что", "не знаю как", "не понимаю", "неясн", "туман",
+                             "непонятно", "не вижу"),
+              "Нет ясности по цели. Пока не назван критерий «что считается успехом», любой вариант проигрывает."),
+    StuckSpec("execution_stall", ("откладыва", "тяну", "не могу начат", "никак не начн", "прокрастин", "третий год", "три года", "месяцами", "застрял", "буксую", "не доходят руки", "годами"),
+              "Исполнение стоит на месте: знание есть, движения нет. Это уже не про информацию."),
+)
+
+DEFAULT_STUCK = StuckSpec("avoidance", (), "Уклонение: запрос сформулирован так, что решения в нём нет.")
+
+
+@dataclass(frozen=True)
+class MarkerSpec:
+    kind: str
+    label: str
+    patterns: tuple[str, ...]
+    read: str
+    severity: str
+
+
+MARKER_SPECS: tuple[MarkerSpec, ...] = (
+    MarkerSpec(
+        "absolutism",
+        "Тотальная формулировка",
+        ("всегда", "никогда", "каждый раз", "всё время", "все время", "постоянно", "опять", "снова",
+         "третий год", "годами", "уже год", "снова и снова"),
+        "Слово-абсолют превращает единичный сбой в закон природы. Так снимается вопрос «где именно точка вмешательства».",
+        "medium",
+    ),
+    MarkerSpec(
+        "catastrophizing",
+        "Катастрофизация",
+        ("невозможно", "нереально", "без вариантов", "шансов нет", "не получится", "бесполезно"),
+        "Ситуация описана как безвыходная до того, как проверены хотя бы два сценария. Это защита от действия, а не оценка.",
+        "high",
+    ),
+    MarkerSpec(
+        "passive_voice",
+        "Пассивный залог",
+        ("было решено", "так вышло", "получилось так", "оказалось", "мне сказали", "меня поставили", "пришлось", "приходится", "вынужден"),
+        "Действие описано без автора. Автор есть — просто он выведен из кадра, чтобы не отвечать за следующий шаг.",
+        "high",
+    ),
+    MarkerSpec(
+        "responsibility_shift",
+        "Перекладывание ответственности",
+        ("из-за них", "из-за него", "из-за нее", "из-за неё", "мне не дают", "мешают", "не отпускают", "они не"),
+        "Причина назначена снаружи. Даже если это правда, снаружи нельзя ничего изменить — значит, и решать нечего.",
+        "high",
+    ),
+    MarkerSpec(
+        "external_attribution",
+        "Внешняя атрибуция",
+        ("руководство", "начальник", "компания", "рынок", "обстоятельства", "система"),
+        "Ситуация объясняется через внешнюю систему. Проверь, какая часть этой системы реально под твоим контролем.",
+        "medium",
+    ),
+    MarkerSpec(
+        "hedging",
+        "Хеджирование",
+        ("наверное", "вроде", "как бы", "может быть", "наверно", "в принципе", "по идее", "немного",
+         "кажется", "как будто", "наверное бы"),
+        "Формулировка с оговорками: ты не берёшь на себя утверждение. Значит, и решение брать не готов.",
+        "medium",
+    ),
+    MarkerSpec(
+        "urgency_signal",
+        "Сигнал срочности",
+        ("срочно", "горит", "дедлайн", "уже месяц", "уже год", "срочняк", "сегодня", "завтра"),
+        "Срочность в тексте есть — но она про давление, а не про срок. Давление подталкивает решать быстро и плохо.",
+        "medium",
+    ),
+    MarkerSpec(
+        "self_deprecation",
+        "Самообесценивание",
+        ("я не умею", "я слаб", "я ленивый", "у меня не получится", "я не такой", "мне не хватает"),
+        "Себя назначили причиной вместо разбора механики. Самооценка не является данными о ситуации.",
+        "low",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class QuestionSpec:
+    id: str
+    question: str
+    probes: str
+    placeholder: str
+    domains: tuple[str, ...]
+    stuck_types: tuple[str, ...]
+    weight: float = 1.0
+
+
+QUESTIONS: tuple[QuestionSpec, ...] = (
+    QuestionSpec(
+        "q_silent_decision",
+        "Что ты уже решил, но боишься произнести вслух?",
+        "Готовое решение, спрятанное за сбором данных",
+        "Например: «ухожу, просто жду повода»…",
+        ("career", "business", "family", "education", "general"),
+        ("execution_stall", "fear_block", "avoidance", "no_clarity"),
+        1.6,
+    ),
+    QuestionSpec(
+        "q_hidden_gain",
+        "Какую выгоду ты теряешь, если проблема решится завтра?",
+        "Вторичная выгода текущего положения",
+        "Например: легальный повод не выходить на рынок…",
+        ("career", "business", "money", "health", "education", "general"),
+        ("execution_stall", "avoidance", "choice_between_options"),
+        1.5,
+    ),
+    QuestionSpec(
+        "q_who_gets_hurt",
+        "Кого на самом деле больше всего заденет твоё решение — и что он тебе скажет?",
+        "Реальные заинтересованные лица против заявленных",
+        "Например: мать скажет, что я её бросил…",
+        ("family", "career", "relocation", "money", "general"),
+        ("negotiation_conflict", "fear_block", "choice_between_options"),
+        1.5,
+    ),
+    QuestionSpec(
+        "q_unchecked_fact",
+        "Какой факт ты сознательно не проверял, потому что боишься результата?",
+        "Управляемое незнание: чего ты избегаешь узнать",
+        "Например: не спрашивал руководителя о сокращении…",
+        ("career", "business", "money", "family", "health", "general"),
+        ("fear_block", "avoidance", "no_clarity"),
+        1.4,
+    ),
+    QuestionSpec(
+        "q_today",
+        "Если бы пришлось решить сегодня и без новых данных — что бы выбрал?",
+        "Реальный баланс, который прячется за «нужно больше информации»",
+        "Один вариант, без «зависит от»…",
+        ("career", "business", "money", "relocation", "education", "health", "general"),
+        ("choice_between_options", "no_clarity", "fear_block"),
+        1.2,
+    ),
+    QuestionSpec(
+        "q_who_wins",
+        "Кто выиграет, если ты продолжишь буксовать ещё год?",
+        "Выгоды окружения от твоей нерешительности",
+        "Например: руководитель сохраняет дешёвого сотрудника…",
+        ("career", "business", "family", "money", "general"),
+        ("avoidance", "execution_stall", "negotiation_conflict"),
+        1.2,
+    ),
+    QuestionSpec(
+        "q_threshold",
+        "Что должно случиться, чтобы уйти стало проще, чем остаться?",
+        "Порог, за которым решение примется само — и кто его двигает",
+        "Конкретное событие, не настроение…",
+        ("career", "business", "family", "education", "general"),
+        ("choice_between_options", "avoidance", "execution_stall"),
+        1.0,
+    ),
+)
+
+CATEGORY_DOMAINS: dict[str, tuple[str, ...]] = {
+    "finance": ("career", "business", "money", "relocation", "education"),
+    "dependents": ("family", "career", "business", "money", "relocation"),
+    "housing": ("money", "career", "business", "relocation"),
+    "employment": ("career", "business", "money", "education"),
+    "energy": ("health", "career", "business", "education"),
+    "options": ("career", "business", "education", "relocation"),
+}
+
+IMPACT_RANK = {"critical": 0, "important": 1, "nice_to_know": 2}
+
+
+# ─────────────────────────────── утилиты ─────────────────────────────────────
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").lower()).strip()
+
+
+def _tokens(text: str) -> set[str]:
+    return {t for t in TOKEN_RE.findall(_norm(text)) if len(t) > 2}
+
+
+def _stems(text: str) -> set[str]:
+    return {t[:4] for t in _tokens(text)}
+
+
+def _has(query: str, patterns: tuple[str, ...]) -> bool:
+    return any(p in query for p in patterns)
+
+
+def _extract_query(user_prompt: str) -> str:
+    match = QUERY_RE.search(user_prompt)
+    if match:
+        return match.group(1).strip()
+    return user_prompt.strip()[:2000]
+
+
+def _extract_profile(user_prompt: str) -> dict[str, Any]:
+    match = PROFILE_RE.search(user_prompt)
+    if not match:
+        return {}
+    try:
+        return json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return {}
+
+
+def _today(user_prompt: str) -> datetime:
+    match = re.search(r"##\s*ДАТА\s*\n\s*(\d{4}-\d{2}-\d{2})", user_prompt)
+    if match:
+        return datetime.fromisoformat(match.group(1)).replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def _detect_domain(query: str) -> DomainSpec:
+    best, best_score = GENERAL_DOMAIN, 0
+    for domain in DOMAINS:
+        score = sum(1 for kw in domain.keywords if kw in query)
+        if score > best_score:
+            best, best_score = domain, score
+    return best
+
+
+def _detect_stuck(query: str) -> StuckSpec:
+    for spec in STUCK_TYPES:
+        if _has(query, spec.patterns):
+            return spec
+    return DEFAULT_STUCK
+
+
+def _detect_urgency(query: str) -> tuple[str, str]:
+    critical = ("сегодня", "прямо сейчас", "сейчас же", "завтра", "горит", "авария", "уже увол", "до конца дня", "через день")
+    high = ("срочно", "дедлайн", "на этой неделе", "до конца недели", "через неделю", "до пятниц", "в течение недели")
+    medium = ("месяц", "квартал", "к лету", "до конца года", "через полгода", "к сентябр", "две недели", "пару недель")
+    if _has(query, critical):
+        return "critical", "Срок измеряется днями. В таком режиме ты выбираешь не лучший вариант, а самый быстрый выход из давления."
+    if _has(query, high):
+        return "high", "Недельный горизонт. Это ещё позволяет один расчётный шаг, но не полноценный сбор данных."
+    if _has(query, medium):
+        return "medium", "Срок в запросе есть, но размытый. Такой горизонт обычно означает, что решение уже откладывалось."
+    return "low", "Прямого срока нет. Отсутствие срока при такой формулировке — это и есть способ не решать: ничего не горит, значит, можно тянуть."
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?…])\s+|\n+", text)
+    return [p.strip(" \t-—•") for p in parts if p and p.strip()]
+
+
+def _explicit_facts(query: str) -> list[str]:
+    facts: list[str] = []
+    markers = ("есть", "работаю", "живу", "плачу", "должен", "получаю", "занимаю", "нанял",
+               "нанимаю", "предложили", "сказали", "уже", "год", "месяц", "проект", "компан")
+    for sentence in _sentences(query):
+        if len(facts) >= 4:
+            break
+        if re.search(r"\d", sentence) or _has(sentence.lower(), markers):
+            facts.append(sentence[:240])
+    if not facts:
+        facts = [query.strip()[:240]]
+    return facts
+
+
+def _markers(query: str) -> list[dict[str, Any]]:
+    lowered = _norm(query)
+    found: list[dict[str, Any]] = []
+    used_kinds: set[str] = set()
+
+    for spec in MARKER_SPECS:
+        if spec.kind in used_kinds:
+            continue
+        for pattern in spec.patterns:
+            idx = lowered.find(pattern)
+            if idx == -1:
+                continue
+            quote = _quote_for(query, lowered, pattern)
+            found.append(
+                {
+                    "quote": quote,
+                    "kind": spec.kind,
+                    "label": spec.label,
+                    "read": spec.read.strip(),
+                    "severity": spec.severity,
+                }
+            )
+            used_kinds.add(spec.kind)
+            break
+        if len(found) >= 5:
+            break
+
+    if len(found) < 3:
+        has_number = bool(re.search(r"\d", query))
+        found.append(
+            {
+                "quote": query.strip()[:90] + ("…" if len(query.strip()) > 90 else ""),
+                "kind": "omission",
+                "label": "Пропуск конкретики",
+                "read": (
+                    "В формулировке нет ни одного числа, срока или имени, за которое можно зацепиться. "
+                    "Так ситуация описывается, когда её не хотят проверять на фактах."
+                    if not has_number
+                    else "Числа есть, но нет ни срока, ни ответственного — то есть нет рамки, в которой решение вообще возможно."
+                ),
+                "severity": "high" if not has_number else "medium",
+            }
+        )
+
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    found.sort(key=lambda m: order.get(m["severity"], 9))
+    return found[:5]
+
+
+def _quote_for(original: str, lowered: str, pattern: str) -> str:
+    idx = lowered.find(pattern)
+    if idx == -1:
+        return original.strip()[:90]
+    sentence_start = max(lowered.rfind(".", 0, idx), lowered.rfind("!", 0, idx), lowered.rfind("?", 0, idx))
+    sentence_start = sentence_start + 1 if sentence_start != -1 else 0
+    ends = [p for p in (lowered.find(".", idx), lowered.find("!", idx), lowered.find("?", idx)) if p != -1]
+    sentence_end = min(ends) if ends else len(original)
+    quote = original[sentence_start : sentence_end + (1 if ends else 0)].strip()
+    return quote or original.strip()[:90]
+
+
+EMOTION_STEMS = {"боюсь", "боятс", "хочет", "хочу", "надо", "могу", "очень", "просто", "сейчас", "всегда"}
+
+
+def _contradictions(query: str, profile: dict[str, Any]) -> list[dict[str, Any]]:
+    query_stems = _stems(query) - EMOTION_STEMS
+    needs_two = len(_tokens(query)) >= 6
+    result: list[dict[str, Any]] = []
+
+    for item in profile.get("contradictions_and_defenses", []) or []:
+        profile_stems = (_stems(item.get("declared", "")) | _stems(item.get("observed_pattern", ""))) - EMOTION_STEMS
+        overlap = query_stems & profile_stems
+        threshold = 2 if needs_two else 1
+        # «не боюсь потерять работу» и «боюсь потерять работу» — одно поле, поэтому пересечение по стемам достаточно
+        if len(overlap) < threshold:
+            continue
+        result.append(
+            {
+                "profile_ref": f"contradictions_and_defenses.{item.get('id')}",
+                "declared": item.get("declared", ""),
+                "observed": item.get("observed_pattern", ""),
+                "note": (
+                    "В запросе снова звучит то же заявление, хотя профиль фиксирует обратное поведение: "
+                    f"{item.get('observed_pattern', '')}. Механизм защиты — {item.get('defense_mechanism', '')}. "
+                    "Расхождение не снято, значит, часть запроса — это его обслуживание, а не описание проблемы."
+                ),
+            }
+        )
+
+    return result[:2]
+
+
+def _known_from_profile(
+    profile: dict[str, Any], domain: DomainSpec, now: datetime
+) -> list[dict[str, Any]]:
+    known: list[dict[str, Any]] = []
+
+    for nuance in profile.get("life_nuances", []) or []:
+        category = nuance.get("category", "")
+        if domain.key not in CATEGORY_DOMAINS.get(category, ()):
+            continue
+        expires_raw = nuance.get("expires_at")
+        is_current = nuance.get("is_current")
+        if is_current is None and expires_raw:
+            try:
+                is_current = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00")) > now
+            except ValueError:
+                is_current = True
+        stale = not bool(is_current)
+        known.append(
+            {
+                "source_layer": "life_nuances",
+                "source_id": nuance.get("id", "?"),
+                "category": category or None,
+                "fact": nuance.get("fact", ""),
+                "why_used": (
+                    "Срок актуальности факта истёк — как данность не использовать, но обязательно перепроверить: это может менять весь расчёт."
+                    if stale
+                    else "Факт актуален — повторно не спрашиваем, используем как вводную."
+                ),
+                "stale": stale,
+            }
+        )
+
+    traits = sorted(
+        profile.get("traits_and_cognitive", []) or [],
+        key=lambda t: float(t.get("confidence", 0)),
+        reverse=True,
+    )
+    for trait in traits[:2]:
+        known.append(
+            {
+                "source_layer": "traits_and_cognitive",
+                "source_id": trait.get("id", "?"),
+                "fact": trait.get("label", ""),
+                "why_used": "Устойчивый паттерн: объясняет, почему типовой совет «просто начни» здесь не сработает.",
+                "stale": False,
+            }
+        )
+
+    return known[:6]
+
+
+def _gap_status(
+    gap: GapSpec, query: str, profile: dict[str, Any], now: datetime
+) -> tuple[bool, bool, str | None]:
+    """(покрыт запросом, покрыт актуальным профилем, id факта профиля)."""
+    covered_by_query = _has(_norm(query), gap.detect)
+    covered_by_profile = False
+    profile_ref: str | None = None
+    if gap.category:
+        for nuance in profile.get("life_nuances", []) or []:
+            if nuance.get("category") != gap.category:
+                continue
+            is_current = nuance.get("is_current")
+            if is_current is None and nuance.get("expires_at"):
+                try:
+                    is_current = datetime.fromisoformat(
+                        str(nuance["expires_at"]).replace("Z", "+00:00")
+                    ) > now
+                except ValueError:
+                    is_current = True
+            if is_current:
+                covered_by_profile = True
+                profile_ref = nuance.get("id")
+                break
+    return covered_by_query, covered_by_profile, profile_ref
+
+
+def _select_gaps(
+    domain: DomainSpec, query: str, profile: dict[str, Any], now: datetime
+) -> list[GapSpec]:
+    def rank(gap: GapSpec) -> tuple[int, int, int]:
+        priority = domain.gap_priority.index(gap.id) if gap.id in domain.gap_priority else 99
+        return (priority, IMPACT_RANK.get(gap.impact, 9), 0)
+
+    uncovered: list[GapSpec] = []
+    covered_by_query: list[GapSpec] = []
+    covered_by_profile: list[GapSpec] = []
+
+    for gap in GAPS:
+        in_query, in_profile, _ = _gap_status(gap, query, profile, now)
+        if in_query:
+            covered_by_query.append(gap)
+        elif in_profile:
+            covered_by_profile.append(gap)
+        else:
+            uncovered.append(gap)
+
+    selected = sorted(uncovered, key=rank)[:5]
+    # контракт 3–5: если запрос сам закрыл почти всё, добираем теми пробелами,
+    # которые запрос не покрывает, но профиль формально закрывает (в UI они не станут вопросами)
+    if len(selected) < 3:
+        selected += sorted(covered_by_query, key=rank)[: 3 - len(selected)]
+    if len(selected) < 3:
+        selected += sorted(covered_by_profile, key=rank)[: 3 - len(selected)]
+    return selected[:5]
+
+
+def _stakes(domain: DomainSpec, query: str) -> str:
+    if _has(_norm(query), ("деньг", "доход", "зарплат", "кредит", "ипотек", "долг")):
+        return "Заявленные ставки — деньги и доход. Но в запросе не сказано, какой конкретно суммой и на каком горизонте ты рискуешь."
+    if domain.key == "family":
+        return "Ставка — отношения и обязательства перед близкими. Формально она не измерена: что именно ты потеряешь при худшем исходе, не названо."
+    if domain.key == "health":
+        return "Ставка — физический ресурс, и он уже частично потрачен. Это не тот случай, где можно «дотерпеть»."
+    if domain.key == "career":
+        return "Ставка — карьерный трек и месяцы, которые уходят на поддержание текущего положения. Цена бездействия не названа вовсе."
+    return "Ставки в запросе не названы. Это и есть главный пробел: непонятно, что именно защищается решением."
+
+
+def _situation_oneline(domain: DomainSpec, stuck: StuckSpec, urgency: str) -> str:
+    urgency_text = {
+        "critical": "срок — дни",
+        "high": "срок — недели",
+        "medium": "срок размыт, но существует",
+        "low": "срока нет",
+    }[urgency]
+    first_clause = stuck.note.split(".")[0].strip()
+    if first_clause:
+        first_clause = first_clause[0].upper() + first_clause[1:]
+    return f"{domain.label.capitalize()}. {first_clause}. {urgency_text.capitalize()}."
+
+
+def _select_questions(
+    domain: DomainSpec, stuck: StuckSpec, query: str
+) -> list[QuestionSpec]:
+    scored: list[tuple[float, int, QuestionSpec]] = []
+    for index, question in enumerate(QUESTIONS):
+        score = question.weight
+        if domain.key in question.domains:
+            score += 2.0
+        if stuck.value in question.stuck_types:
+            score += 3.0
+        scored.append((score, -index, question))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    count = 1 if len(query) > 420 else 2
+    return [item[2] for item in scored[:count]]
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def _intro(groups: list[GapSpec]) -> str:
+    names = ", ".join(g.parameter.lower() for g in groups)
+    word = _plural(len(groups), "параметр", "параметра", "параметров")
+    return (
+        f"{len(groups)} {word}, которые меняют вес решения ({names}). "
+        "Остальное — вкус. Отвечай по факту, а не по желаемому: агент считает не то, что ты хочешь сказать, а то, что есть."
+    )
+
+
+# ─────────────────────────────── генерация ───────────────────────────────────
+
+
+def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — сигнатура как у реального клиента
+    query = _extract_query(user_prompt)
+    profile = _extract_profile(user_prompt)
+    now = _today(user_prompt)
+    lowered = _norm(query)
+
+    domain = _detect_domain(lowered)
+    stuck = _detect_stuck(lowered)
+    urgency, urgency_note = _detect_urgency(lowered)
+    selected_gaps = _select_gaps(domain, query, profile, now)
+    questions = _select_questions(domain, stuck, query)
+
+    markers = _markers(query)
+    contradictions = _contradictions(query, profile)
+    known = _known_from_profile(profile, domain, now)
+    stale_known = [k for k in known if k["stale"]]
+    fresh_profile_refs = {k["source_id"] for k in known if not k["stale"]}
+
+    gaps_payload = []
+    for gap in selected_gaps:
+        in_query, in_profile, _ = _gap_status(gap, query, profile, now)
+        gaps_payload.append(
+            {
+                "id": gap.id,
+                "gap": gap.gap_text,
+                "why_it_matters": gap.why,
+                "impact": gap.impact,
+                "covered_by_profile": bool(in_profile),
+            }
+        )
+
+    groups_payload = [
+        {
+            "id": gap.id,
+            "parameter": gap.parameter,
+            "why_it_matters": gap.why,
+            "mode": gap.mode,
+            "options": [{"id": oid, "label": label} for oid, label in gap.options],
+        }
+        for gap in selected_gaps
+        if not _gap_status(gap, query, profile, now)[1]
+    ]
+    # страховка контракта: 3–5 групп всегда
+    used = {g["id"] for g in groups_payload}
+    fallback = sorted(
+        GAPS,
+        key=lambda g: (bool(_gap_status(g, query, profile, now)[1]), IMPACT_RANK.get(g.impact, 9)),
+    )
+    for gap in fallback:
+        if len(groups_payload) >= 3:
+            break
+        if gap.id in used:
+            continue
+        groups_payload.append(
+            {
+                "id": gap.id,
+                "parameter": gap.parameter,
+                "why_it_matters": gap.why,
+                "mode": gap.mode,
+                "options": [{"id": oid, "label": label} for oid, label in gap.options],
+            }
+        )
+        used.add(gap.id)
+
+    questions_payload = [
+        {
+            "id": q.id,
+            "question": q.question,
+            "why_this_stings": q.probes,
+            "placeholder": q.placeholder,
+        }
+        for q in questions
+    ]
+
+    gaps_for_prompt = [GAPS_BY_ID[g["id"]] for g in groups_payload]
+
+    seed = hashlib.sha256(query.encode("utf-8")).hexdigest()[:6]
+    extraction = {
+        "domain": domain.label,
+        "domain_tags": list(domain.tags),
+        "stuck_type": stuck.value,
+        "stuck_type_note": stuck.note,
+        "urgency": urgency,
+        "urgency_note": urgency_note,
+        "situation_oneline": _situation_oneline(domain, stuck, urgency),
+        "explicit_facts": _explicit_facts(query),
+        "stakes_guess": _stakes(domain, lowered),
+        "linguistic_markers": markers,
+        "contradictions": contradictions,
+        "context_gaps": gaps_payload,
+        "known_from_profile": known,
+    }
+
+    schema = {
+        "intro": _intro(gaps_for_prompt),
+        "chip_groups": groups_payload,
+        "optional_questions": questions_payload,
+    }
+
+    # диагностический хвост помогает отлаживать мок; в контракт не уходит
+    _ = (fresh_profile_refs, stale_known, seed)
+    return json.dumps({"initial_extraction": extraction, "calibration_schema": schema}, ensure_ascii=False)

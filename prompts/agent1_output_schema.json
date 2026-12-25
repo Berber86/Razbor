@@ -1,0 +1,437 @@
+{
+  "$defs": {
+    "CalibrationSchema": {
+      "properties": {
+        "intro": {
+          "description": "Одна строка: зачем эти параметры и почему их мало",
+          "title": "Intro",
+          "type": "string"
+        },
+        "chip_groups": {
+          "items": {
+            "$ref": "#/$defs/ChipGroup"
+          },
+          "maxItems": 5,
+          "minItems": 3,
+          "title": "Chip Groups",
+          "type": "array"
+        },
+        "optional_questions": {
+          "items": {
+            "$ref": "#/$defs/OptionalQuestion"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Optional Questions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "intro",
+        "chip_groups",
+        "optional_questions"
+      ],
+      "title": "CalibrationSchema",
+      "type": "object"
+    },
+    "ChipGroup": {
+      "properties": {
+        "id": {
+          "description": "snake_case, латиница, уникален в рамках сессии",
+          "title": "Id",
+          "type": "string"
+        },
+        "parameter": {
+          "description": "Название параметра реальности, например «Финансовая подушка»",
+          "title": "Parameter",
+          "type": "string"
+        },
+        "why_it_matters": {
+          "description": "Одна жёсткая фраза: как этот параметр меняет решение",
+          "title": "Why It Matters",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "single",
+            "multi"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ChipOption"
+          },
+          "maxItems": 4,
+          "minItems": 2,
+          "title": "Options",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "parameter",
+        "why_it_matters",
+        "mode",
+        "options"
+      ],
+      "title": "ChipGroup",
+      "type": "object"
+    },
+    "ChipOption": {
+      "properties": {
+        "id": {
+          "description": "snake_case, латиница, уникален внутри группы",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "description": "1–3 слова, без знаков препинания в конце",
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "ChipOption",
+      "type": "object"
+    },
+    "ContextGap": {
+      "properties": {
+        "id": {
+          "description": "snake_case, латиница",
+          "title": "Id",
+          "type": "string"
+        },
+        "gap": {
+          "description": "Какой жёсткой вводной не хватает — одной фразой",
+          "title": "Gap",
+          "type": "string"
+        },
+        "why_it_matters": {
+          "description": "Как этот неизвестный факт меняет картину решения",
+          "title": "Why It Matters",
+          "type": "string"
+        },
+        "impact": {
+          "enum": [
+            "critical",
+            "important",
+            "nice_to_know"
+          ],
+          "title": "Impact",
+          "type": "string"
+        },
+        "covered_by_profile": {
+          "default": false,
+          "description": "true, если профиль уже даёт ответ; такой пробел НЕ должен превращаться в вопрос пользователю",
+          "title": "Covered By Profile",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "gap",
+        "why_it_matters",
+        "impact"
+      ],
+      "title": "ContextGap",
+      "type": "object"
+    },
+    "InitialExtraction": {
+      "properties": {
+        "domain": {
+          "description": "Домен проблемы человеческим языком, по-русски",
+          "title": "Domain",
+          "type": "string"
+        },
+        "domain_tags": {
+          "description": "2–4 коротких тега: найм, семья, деньги, продукт",
+          "items": {
+            "type": "string"
+          },
+          "title": "Domain Tags",
+          "type": "array"
+        },
+        "stuck_type": {
+          "enum": [
+            "choice_between_options",
+            "execution_stall",
+            "no_clarity",
+            "fear_block",
+            "negotiation_conflict",
+            "resource_exhaustion",
+            "avoidance"
+          ],
+          "title": "Stuck Type",
+          "type": "string"
+        },
+        "stuck_type_note": {
+          "description": "Тип тупика человеческим языком + на что он указывает",
+          "title": "Stuck Type Note",
+          "type": "string"
+        },
+        "urgency": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "title": "Urgency",
+          "type": "string"
+        },
+        "urgency_note": {
+          "description": "Что говорит запрос о сроке; если срока нет — так и сказать",
+          "title": "Urgency Note",
+          "type": "string"
+        },
+        "situation_oneline": {
+          "description": "Жёсткая переформулировка ситуации в одну строку",
+          "title": "Situation Oneline",
+          "type": "string"
+        },
+        "explicit_facts": {
+          "description": "Только то, что сказано прямо. Без домыслов",
+          "items": {
+            "type": "string"
+          },
+          "title": "Explicit Facts",
+          "type": "array"
+        },
+        "stakes_guess": {
+          "description": "Что поставлено на карту по версии пользователя и где он это преуменьшает",
+          "title": "Stakes Guess",
+          "type": "string"
+        },
+        "linguistic_markers": {
+          "items": {
+            "$ref": "#/$defs/LinguisticMarker"
+          },
+          "title": "Linguistic Markers",
+          "type": "array"
+        },
+        "contradictions": {
+          "items": {
+            "$ref": "#/$defs/ProfileContradiction"
+          },
+          "title": "Contradictions",
+          "type": "array"
+        },
+        "context_gaps": {
+          "items": {
+            "$ref": "#/$defs/ContextGap"
+          },
+          "title": "Context Gaps",
+          "type": "array"
+        },
+        "known_from_profile": {
+          "items": {
+            "$ref": "#/$defs/KnownFact"
+          },
+          "title": "Known From Profile",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain",
+        "stuck_type",
+        "stuck_type_note",
+        "urgency",
+        "urgency_note",
+        "situation_oneline",
+        "stakes_guess"
+      ],
+      "title": "InitialExtraction",
+      "type": "object"
+    },
+    "KnownFact": {
+      "properties": {
+        "source_layer": {
+          "enum": [
+            "traits_and_cognitive",
+            "life_nuances",
+            "contradictions_and_defenses",
+            "blind_spots"
+          ],
+          "title": "Source Layer",
+          "type": "string"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Для life_nuances: finance / dependents / housing / employment / energy / options",
+          "title": "Category"
+        },
+        "fact": {
+          "title": "Fact",
+          "type": "string"
+        },
+        "why_used": {
+          "description": "Почему этот факт профиля использован и почему о нём не спрашиваем",
+          "title": "Why Used",
+          "type": "string"
+        },
+        "stale": {
+          "default": false,
+          "description": "true, если срок актуальности факта истёк и его надо перепроверить",
+          "title": "Stale",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_layer",
+        "source_id",
+        "fact",
+        "why_used"
+      ],
+      "title": "KnownFact",
+      "type": "object"
+    },
+    "LinguisticMarker": {
+      "properties": {
+        "quote": {
+          "description": "Дословный фрагмент запроса пользователя",
+          "title": "Quote",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "passive_voice",
+            "responsibility_shift",
+            "absolutism",
+            "catastrophizing",
+            "hedging",
+            "external_attribution",
+            "omission",
+            "urgency_signal",
+            "self_deprecation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "description": "Короткое название типа маркера по-русски",
+          "title": "Label",
+          "type": "string"
+        },
+        "read": {
+          "description": "Что маркер означает на практике: что человек прячет, перекладывает или преувеличивает",
+          "title": "Read",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote",
+        "kind",
+        "label",
+        "read",
+        "severity"
+      ],
+      "title": "LinguisticMarker",
+      "type": "object"
+    },
+    "OptionalQuestion": {
+      "properties": {
+        "id": {
+          "description": "snake_case, латиница",
+          "title": "Id",
+          "type": "string"
+        },
+        "question": {
+          "description": "Острый открытый микро-вопрос, 1 предложение",
+          "title": "Question",
+          "type": "string"
+        },
+        "why_this_stings": {
+          "description": "Что именно зонд проверяет и какую слепую зону бьёт",
+          "title": "Why This Stings",
+          "type": "string"
+        },
+        "placeholder": {
+          "description": "Подсказка в поле ввода, не подменяющая ответ",
+          "title": "Placeholder",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "why_this_stings",
+        "placeholder"
+      ],
+      "title": "OptionalQuestion",
+      "type": "object"
+    },
+    "ProfileContradiction": {
+      "properties": {
+        "profile_ref": {
+          "description": "Ссылка на профиль, например contradictions_and_defenses.C1",
+          "title": "Profile Ref",
+          "type": "string"
+        },
+        "declared": {
+          "title": "Declared",
+          "type": "string"
+        },
+        "observed": {
+          "title": "Observed",
+          "type": "string"
+        },
+        "note": {
+          "description": "Чем именно запрос задевает это расхождение и что это даёт для понимания ситуации",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile_ref",
+        "declared",
+        "observed",
+        "note"
+      ],
+      "title": "ProfileContradiction",
+      "type": "object"
+    }
+  },
+  "description": "Ровно то, что должна вернуть LLM по JSON Schema.",
+  "properties": {
+    "initial_extraction": {
+      "$ref": "#/$defs/InitialExtraction"
+    },
+    "calibration_schema": {
+      "$ref": "#/$defs/CalibrationSchema"
+    }
+  },
+  "required": [
+    "initial_extraction",
+    "calibration_schema"
+  ],
+  "title": "Agent1Output",
+  "type": "object"
+}
