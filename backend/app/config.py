@@ -33,6 +33,12 @@ PROMPTS_DIR = BASE_DIR / "prompts"
 STATIC_DIR = Path(__file__).resolve().parent / "static"  # собранный фронтенд (vite build)
 
 AGENT1_PROMPT_FILE = PROMPTS_DIR / "context_gap_analyzer.md"
+AGENT2_PROMPT_FILE = PROMPTS_DIR / "swarm_generator.md"
+AGENT3_PROMPT_FILE = PROMPTS_DIR / "info_gain_selector.md"
+
+# Итерация 2: размеры роя и границы цикла зондов.
+HYPOTHESES_COUNTS: tuple[int, ...] = (8, 16, 32)
+DEFAULT_HYPOTHESES_COUNT = 16
 
 
 def _truthy(raw: str | None, default: bool) -> bool:

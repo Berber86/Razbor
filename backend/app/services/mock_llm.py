@@ -783,6 +783,14 @@ def _intro(groups: list[GapSpec]) -> str:
 
 
 def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — сигнатура как у реального клиента
+    # Итерация 2: те же промпты, что уходят в реальную модель, но с детерминированным «мозгом».
+    if "## ПАРАМЕТРЫ РОЯ" in user_prompt:
+        return json.dumps(_swarm_payload(user_prompt), ensure_ascii=False)
+    if "## ГРАНИЦЫ ЦИКЛА" in user_prompt:
+        return json.dumps(_probe_payload(user_prompt), ensure_ascii=False)
+    if "## ОТВЕТ ПОЛЬЗОВАТЕЛЯ (JSON)" in user_prompt:
+        return json.dumps(_verdicts_payload(user_prompt), ensure_ascii=False)
+
     query = _extract_query(user_prompt)
     profile = _extract_profile(user_prompt)
     now = _today(user_prompt)
@@ -884,3 +892,328 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
     # диагностический хвост помогает отлаживать мок; в контракт не уходит
     _ = (fresh_profile_refs, stale_known, seed)
     return json.dumps({"initial_extraction": extraction, "calibration_schema": schema}, ensure_ascii=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Итерация 2: мок-Агент 2 (рой) и мок-Агент 3 (зонды и вердикты)
+# ─────────────────────────────────────────────────────────────────────────────
+
+SWARM_SLICES: tuple[str, ...] = (
+    "reality_and_resources",
+    "strategy_and_mechanics",
+    "attribution_and_illusions",
+    "hidden_context_and_payoff",
+)
+
+# Заготовки гипотез: первые — самые характерные, поэтому для per_slice=2 берётся префикс.
+SWARM_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
+    "reality_and_resources": (
+        (
+            "Денег ровно на один заход",
+            "Подушка меньше стоимости ошибки: провал означает возврат в найм на любых условиях. Решение откладывается не из-за лени, а из-за цены входа.",
+        ),
+        (
+            "Календарь уже переполнен",
+            "Свободного времени на новое нет: всё занято обязательствами, и любой старт вытесняет то, за что придётся отвечать.",
+        ),
+        (
+            "Ключевой компетенции нет",
+            "Не хватает не мотивации, а конкретного навыка, за который платят: без него любой старт упирается в потолок через несколько недель.",
+        ),
+        (
+            "Внешний контракт задаёт потолок",
+            "Договор, виза, кредит или срок контракта формально запрещают манёвр. Это ограничение не психологическое, его нельзя переубедить.",
+        ),
+        (
+            "Ресурс съедает восстановление",
+            "Физический ресурс уходит на восстановление после дней: любое решение, требующее энергии, проигрывает ещё до старта.",
+        ),
+        (
+            "Нет доступа к тому, кто решает",
+            "Решение принимается не тобой: без выхода на реального держателя решения любые действия — имитация контроля.",
+        ),
+        (
+            "Обязательства жёстче, чем озвучено",
+            "На тебе висят люди и договорённости, о которых в запросе нет ни слова: они держат выбор сильнее, чем страх.",
+        ),
+        (
+            "Цена бездействия ниже цены ошибки",
+            "Пока терпеть дешевле, чем рисковать, движение будет откладываться. Это арифметика, а не характер.",
+        ),
+    ),
+    "strategy_and_mechanics": (
+        (
+            "Лечишь симптом, причина в системе",
+            "Меняется тактика, а не правило, которое её порождает: обстоятельства быстро возвращают ситуацию в исходную точку.",
+        ),
+        (
+            "Одна и та же тактика третий круг",
+            "Повторяется ход, который уже не сработал, только настойчивее — и результат воспроизводится тот же.",
+        ),
+        (
+            "Рычаг выбран не тот",
+            "Сила приложена там, где нет сопротивления: усилия уходят в подготовку и обсуждение, а не в точку, где решение реально меняется.",
+        ),
+        (
+            "Нет проверяемого следующего шага",
+            "План существует как настроение: в нём нет действия с датой, критерием и ценой провала, поэтому его нельзя выполнить.",
+        ),
+        (
+            "Переговоры идут не с тем человеком",
+            "Обсуждается тот, кто не принимает решение: разговор ведётся ради облегчения, а не ради результата.",
+        ),
+        (
+            "Ставка на необратимость без теста",
+            "Выбор поставлен как «всё или ничего», поэтому не делается: маленькой проверки, снижающей цену входа, в плане нет.",
+        ),
+        (
+            "Энергия уходит в подготовку",
+            "Бесконечная подготовка даёт ощущение движения и снимает тревогу, но не производит ни одного рыночного сигнала.",
+        ),
+        (
+            "Оптимизируешь там, где нечего оптимизировать",
+            "Улучшается то, что уже работает, потому что настоящее решение требует отказаться от вложенного.",
+        ),
+    ),
+    "attribution_and_illusions": (
+        (
+            "Ждёшь момента, которого не будет",
+            "«Не тот момент» — способ не признавать страх: критерий готовности сформулирован так, что его нельзя достичь.",
+        ),
+        (
+            "Называешь страх расчётом",
+            "Расчёт без чисел — это тревога в деловом костюме: аргументы звучат рационально, но не проверяются и не заканчиваются решением.",
+        ),
+        (
+            "Ответственность отдана обстоятельствам",
+            "Страдательный залог и «так вышло» прячут авторство: ситуация описывается как погода, а не как череда твоих решений.",
+        ),
+        (
+            "Требуешь гарантий до старта",
+            "Пока нет гарантии, что не провалишься, шаг не делается; гарантии не существует, поэтому решение заморожено навсегда.",
+        ),
+        (
+            "Сравниваешь тыл с чужим фасадом",
+            "Мерка — витрина чужих результатов: на таком сравнении любой собственный шаг выглядит недостаточным.",
+        ),
+        (
+            "Держишься за образ разумного человека",
+            "Признать проблему — значит признать, что предыдущие годы были ошибкой. Проще сохранить версию, где всё под контролем.",
+        ),
+        (
+            "Обесцениваешь то, что получается",
+            "Работающее объявляется несерьёзным, чтобы не проверять его на прочность и не узнать реальный потолок.",
+        ),
+        (
+            "Прошлый провал стал объяснением",
+            "Один опыт превращён в закон природы: «у меня так всегда» экономит решение, но закрывает доступ к новым данным.",
+        ),
+    ),
+    "hidden_context_and_payoff": (
+        (
+            "Проблема защищает от одного разговора",
+            "Пока не решено, не нужно говорить то, что может разрушить отношения. Симптом удобнее, чем разговор.",
+        ),
+        (
+            "«Ещё не решил» снимает ответственность",
+            "Неопределённость даёт отсрочку от вины и права требовать: выбор отложен не из-за информации, а из-за последствий.",
+        ),
+        (
+            "Конфликт из другой сферы перенесён сюда",
+            "Настоящая борьба идёт не в этой теме: здесь разыгрывается то, что невозможно сказать там, где заперто.",
+        ),
+        (
+            "Сохраняешь проблему, чтобы сохранить отношения",
+            "Решить — значит изменить баланс в паре или семье: цена решения измеряется не деньгами, а чужим недовольством.",
+        ),
+        (
+            "Усталость как легальный отказ",
+            "Ресурс объявлен исчерпанным раньше, чем кончился: это социально приемлемая форма «я не буду», за которую не наказывают.",
+        ),
+        (
+            "Роль жертвы обстоятельств даёт внимание",
+            "Жалоба приносит поддержку, которую иначе пришлось бы просить прямо. Выздоровление отняло бы этот канал.",
+        ),
+        (
+            "Держишь паузу, чтобы не выбирать себя",
+            "Любое решение требует поставить свои интересы выше чужих ожиданий — пауза избавляет от этого выбора.",
+        ),
+        (
+            "Успех страшнее провала",
+            "Победа обяжет соответствовать и повторить; провал разрешён и понятен, поэтому выбирается неявно.",
+        ),
+    ),
+}
+
+SWARM_TOTAL_RE = re.compile(r"total_count:\s*(\d+)")
+SWARM_PER_RE = re.compile(r"per_slice:\s*(\d+)")
+CONTEXT_JSON_RE = re.compile(r"##\s*ФИНАЛЬНЫЙ КОНТЕКСТ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+ACTIVE_JSON_RE = re.compile(r"##\s*АКТИВНЫЕ ГИПОТЕЗЫ \(JSON\)\s*\n(\[.*?\])\n\s*\n##", re.DOTALL)
+HISTORY_JSON_RE = re.compile(r"##\s*ИСТОРИЯ ЗОНДОВ \(JSON\)\s*\n(\[.*?\])\n\s*\n##", re.DOTALL)
+PROBE_JSON_RE = re.compile(r"##\s*ЗОНД \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+ANSWER_JSON_RE = re.compile(r"##\s*ОТВЕТ ПОЛЬЗОВАТЕЛЯ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+STEP_RE = re.compile(r"step:\s*(\d+)")
+
+
+def _json_block(pattern: re.Pattern[str], text: str, fallback):
+    match = pattern.search(text)
+    if not match:
+        return fallback
+    try:
+        return json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return fallback
+
+
+def _swarm_payload(user_prompt: str) -> dict[str, Any]:
+    total_match = SWARM_TOTAL_RE.search(user_prompt)
+    per_match = SWARM_PER_RE.search(user_prompt)
+    total = int(total_match.group(1)) if total_match else 16
+    per_slice = int(per_match.group(1)) if per_match else max(2, total // 4)
+
+    context = _json_block(CONTEXT_JSON_RE, user_prompt, {})
+    profile = _extract_profile(user_prompt)
+    contradictions = profile.get("contradictions_and_defenses") or []
+    blind_spots = profile.get("blind_spots") or []
+
+    hypotheses: list[dict[str, Any]] = []
+    for slice_index, slice_key in enumerate(SWARM_SLICES):
+        templates = SWARM_TEMPLATES[slice_key][: max(2, min(per_slice, 8))]
+        for idx, (title, description) in enumerate(templates):
+            anchor: str | None = None
+            if slice_key == "attribution_and_illusions" and contradictions:
+                anchor = f"contradictions_and_defenses.{contradictions[idx % len(contradictions)].get('id', 'C1')}"
+            elif slice_key == "hidden_context_and_payoff" and blind_spots:
+                anchor = f"blind_spots.{blind_spots[idx % len(blind_spots)].get('id', 'B1')}"
+            priority = 9 - ((idx + slice_index * 2) % 5)
+            hypotheses.append(
+                {
+                    "slice": slice_key,
+                    "title": title,
+                    "description": description,
+                    "initial_priority": priority,
+                    "profile_anchor": anchor,
+                }
+            )
+
+    domain = str(context.get("domain") or "решение")
+    return {
+        "swarm_note": (
+            f"Рой разложен на {len(hypotheses)} версий по четырём срезам: в домене «{domain}» "
+            "масса сначала у верхних, но воронка должна проверить и неудобные версии."
+        ),
+        "hypotheses": hypotheses,
+    }
+
+
+def _probe_payload(user_prompt: str) -> dict[str, Any]:
+    step_match = STEP_RE.search(user_prompt)
+    step = int(step_match.group(1)) if step_match else 1
+    active = _json_block(ACTIVE_JSON_RE, user_prompt, [])
+    if not isinstance(active, list) or not active:
+        raise RuntimeError("mock probe: no active hypotheses in prompt")
+    living = sorted(active, key=lambda h: float(h.get("weight") or 0), reverse=True)
+    history = _json_block(HISTORY_JSON_RE, user_prompt, [])
+    asked = {str(item.get("question", "")).strip() for item in history if isinstance(item, dict)}
+
+    cards_probe = len(living) >= 3 and step % 2 == 1
+    if cards_probe:
+        question = "Что из этого ближе к правде, даже если признавать неприятно?"
+        if step > 1:
+            question = "Какой из этих механизмов реально держит ситуацию — без варианта «всё понемногу»?"
+        if question in asked:
+            question = "Что из перечисленного ты бы стал отрицать первым?"
+        options = [
+            {
+                "id": f"card_{index + 1}",
+                "label": str(card.get("title", ""))[:180],
+                "target_hypothesis_ids": [str(card.get("id"))],
+            }
+            for index, card in enumerate(living[:3])
+        ]
+        return {
+            "probe_type": "provocation_cards",
+            "question": question,
+            "why_this_split": "Три верхние версии держат основную массу: выбор карточки делит её между разными механизмами.",
+            "target_hypothesis_ids": [str(card.get("id")) for card in living[:3]],
+            "options": options,
+        }
+
+    target = living[0]
+    question = f"Проверяем дерзкую версию: {str(target.get('title', '')).lower()}. Это про тебя?"
+    if question in asked:
+        question = f"Ставим на то, что главное — «{str(target.get('title', '')).lower()}». Попал?"
+    return {
+        "probe_type": "direct_fork",
+        "question": question,
+        "why_this_split": "Лидер по весу проверяется напрямую: один ответ либо подтверждает его, либо сносит.",
+        "target_hypothesis_ids": [str(target.get("id"))],
+        "options": [
+            {"id": "hit", "label": "Попал в точку", "target_hypothesis_ids": [str(target.get("id"))]},
+            {"id": "partial", "label": "Частично", "target_hypothesis_ids": [str(target.get("id"))]},
+            {"id": "miss", "label": "Вообще мимо", "target_hypothesis_ids": [str(target.get("id"))]},
+        ],
+    }
+
+
+def _verdicts_payload(user_prompt: str) -> dict[str, Any]:
+    probe = _json_block(PROBE_JSON_RE, user_prompt, {})
+    answer = _json_block(ANSWER_JSON_RE, user_prompt, {})
+    targets = [str(hid) for hid in (probe.get("target_hypothesis_ids") or [])]
+    options = probe.get("options") or []
+    chosen = [str(oid) for oid in (answer.get("option_ids") or [])]
+    free_text = str(answer.get("free_text") or "").strip()
+    nothing_fits = bool(answer.get("nothing_fits"))
+
+    verdicts: list[dict[str, Any]] = []
+
+    def add(hypothesis_id: str, verdict: str, note: str) -> None:
+        if hypothesis_id and all(item["hypothesis_id"] != hypothesis_id for item in verdicts):
+            verdicts.append({"hypothesis_id": hypothesis_id, "verdict": verdict, "note": note})
+
+    if nothing_fits:
+        for hid in targets:
+            add(hid, "refute_hard", "Ни один вариант не подошёл")
+        return {
+            "read": "Ни один вариант не подошёл: развилка промахнулась мимо реальной причины.",
+            "verdicts": verdicts,
+            "next_focus": "сменить ось раскола — проверенные механизмы не объясняют ситуацию",
+        }
+
+    if not chosen:
+        if free_text:
+            for hid in targets[:2]:
+                add(hid, "support_soft", "Свой вариант пользователя частично совпал")
+            return {
+                "read": f"Свой вариант «{free_text[:80]}» частично совпал с проверяемой версией.",
+                "verdicts": verdicts,
+                "next_focus": "уточнить, какая часть версии подтвердилась",
+            }
+        return {
+            "read": "Ответ без выбора варианта: сигнала нет, веса не двигаются.",
+            "verdicts": [],
+            "next_focus": "повторить раскол в более узкой формулировке",
+        }
+
+    hit_targets: list[str] = []
+    chosen_labels: list[str] = []
+    for option in options:
+        if str(option.get("id")) not in chosen:
+            continue
+        chosen_labels.append(str(option.get("label", "")))
+        for hid in option.get("target_hypothesis_ids") or []:
+            hid = str(hid)
+            if hid not in hit_targets:
+                hit_targets.append(hid)
+
+    for hid in targets:
+        if hid in hit_targets:
+            add(hid, "support_hard", "Выбранный вариант прямо указывает на этот механизм")
+        else:
+            add(hid, "refute_soft", "Выбор ушёл от этой версии")
+
+    labels = "; ".join(chosen_labels)[:160]
+    read = f"Выбрано: «{labels}». Проверяемые версии разошлись: одна подтвердилась, остальные ослабли."
+    if free_text:
+        read += f" Свой текст: «{free_text[:80]}»."
+    return {"read": read, "verdicts": verdicts, "next_focus": "проверить оставшуюся верхнюю гипотезу напрямую"}

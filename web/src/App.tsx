@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
+import { RadarPanel } from './components/RadarPanel'
 import {
   DEFAULT_SETTINGS,
   PROVIDERS,
@@ -9,25 +10,39 @@ import {
   saveSettings,
   toRequestSettings,
 } from './lib/llm-settings'
+import {
+  HYPOTHESES_HINT,
+  HYPOTHESES_OPTIONS,
+  loadHypothesesCount,
+  perSlice,
+  saveHypothesesCount,
+} from './lib/swarm-settings'
 import type {
   CalibratePayload,
   Health,
+  HypothesesCount,
   LLMSettings,
+  ProbeAnswerPayload,
+  ProbeAnswerResponse,
   ProvidersCatalog,
   SessionFile,
   StartResponse,
+  SwarmInitResponse,
 } from './types'
 import { CalibrationScreen } from './screens/CalibrationScreen'
+import { DiagnosisScreen } from './screens/DiagnosisScreen'
 import { InputScreen } from './screens/InputScreen'
-import { InspectorScreen } from './screens/InspectorScreen'
 import { LoadingScreen } from './screens/LoadingScreen'
+import { ProbeScreen } from './screens/ProbeScreen'
+import { SynthesisScreen } from './screens/SynthesisScreen'
 
-type Step = 'input' | 'loading' | 'calibrate' | 'result'
+type Step = 'input' | 'loading' | 'calibrate' | 'synthesizing' | 'probes' | 'diagnosis'
 
 const STEPS = [
   { id: 'input', label: 'вход' },
   { id: 'calibrate', label: 'калибровка' },
-  { id: 'result', label: 'инспектор' },
+  { id: 'swarm', label: 'рой' },
+  { id: 'diagnosis', label: 'итог' },
 ] as const
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -41,6 +56,9 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [start, setStart] = useState<StartResponse | null>(null)
   const [session, setSession] = useState<SessionFile | null>(null)
+  const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(16)
+  const [swarm, setSwarm] = useState<SwarmInitResponse | null>(null)
+  const [answer, setAnswer] = useState<ProbeAnswerResponse | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<string[]>([])
@@ -48,6 +66,7 @@ export default function App() {
 
   useEffect(() => {
     setSettings(loadSettings())
+    setHypothesesCount(loadHypothesesCount())
     api
       .health()
       .then(setHealth)
@@ -96,6 +115,37 @@ export default function App() {
     }
   }
 
+  /** Запуск Агента 2 сразу после калибровки: «Синтез N гипотез…» без ручного шага. */
+  const runSwarm = useCallback(
+    async (snapshot: SessionFile, count: HypothesesCount) => {
+      setBusy(true)
+      setError(null)
+      setStep('synthesizing')
+      try {
+        const [response] = await Promise.all([
+          api.initSwarm(snapshot.session_id, count, toRequestSettings(settings), snapshot),
+          sleep(600),
+        ])
+        setSwarm(response)
+        setAnswer(null)
+        setSession({
+          ...snapshot,
+          stage: response.stage,
+          hypotheses_count: response.hypotheses_count,
+          hypotheses_swarm: response.hypotheses_swarm,
+          current_probe: response.probe,
+        })
+        setStep('probes')
+      } catch (unknown) {
+        fail(unknown)
+        setStep('calibrate')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [fail, settings],
+  )
+
   const handleCalibrate = async (payload: CalibratePayload) => {
     if (!start) return
     setBusy(true)
@@ -111,7 +161,35 @@ export default function App() {
         },
       })
       setSession(response)
-      setStep('result')
+      setBusy(false)
+      await runSwarm(response, hypothesesCount)
+    } catch (unknown) {
+      fail(unknown)
+      setBusy(false)
+    }
+  }
+
+  const handleSkip = () => handleCalibrate({ selected_chips: {}, optional_answers: {}, skipped: true })
+
+  /** Ответ на зонд: бэкенд пересчитывает веса, мы держим свежий снапшот сессии. */
+  const handleProbeAnswer = async (payload: ProbeAnswerPayload) => {
+    const sessionId = session?.session_id ?? swarm?.session_id
+    if (!session || !sessionId) return
+    setBusy(true)
+    setError(null)
+    try {
+      const response = await api.answerProbe(sessionId, payload, toRequestSettings(settings), session)
+      setAnswer(response)
+      setSession({
+        ...session,
+        stage: response.stage,
+        hypotheses_count: response.hypotheses_count,
+        hypotheses_swarm: response.hypotheses_swarm,
+        current_probe: response.next_probe,
+        diagnosis_summary: response.diagnosis_summary,
+        probes_history: [...(session.probes_history ?? []), response.applied],
+      })
+      if (response.diagnosis_summary) setStep('diagnosis')
     } catch (unknown) {
       fail(unknown)
     } finally {
@@ -119,7 +197,9 @@ export default function App() {
     }
   }
 
-  const handleSkip = () => handleCalibrate({ selected_chips: {}, optional_answers: {}, skipped: true })
+  const handleCount = (next: HypothesesCount) => {
+    setHypothesesCount(saveHypothesesCount(next))
+  }
 
   const handleSaveSettings = (next: LLMSettings) => {
     setSettings(saveSettings(next))
@@ -129,6 +209,8 @@ export default function App() {
   const reset = () => {
     setStart(null)
     setSession(null)
+    setSwarm(null)
+    setAnswer(null)
     setQuery('')
     setError(null)
     setErrorDetails([])
@@ -136,13 +218,20 @@ export default function App() {
     setStep('input')
   }
 
-  const activeStage = step === 'loading' ? 'calibrate' : step
+  const activeStage =
+    step === 'loading' ? 'calibrate' : step === 'synthesizing' || step === 'probes' ? 'swarm' : step
   const activeIndex = STEPS.findIndex((item) => item.id === activeStage)
+  const swarmLocked = step === 'synthesizing' || step === 'probes' || step === 'diagnosis'
 
   const providerMeta = PROVIDERS[settings.provider]
   const envConfigured = catalog?.providers.find((item) => item.id === settings.provider)?.env_key_configured
   const keyReady = activeKey(settings).length > 0 || Boolean(envConfigured)
   const serverMock = health?.llm_mode === 'mock'
+
+  const currentSwarm = answer?.hypotheses_swarm ?? swarm?.hypotheses_swarm ?? []
+  const currentProbe = answer?.next_probe ?? swarm?.probe ?? null
+  const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? 0
+  const activeCount = currentSwarm.filter((item) => item.status !== 'eliminated').length
 
   return (
     <div className="app">
@@ -153,7 +242,11 @@ export default function App() {
           <div className="brand__mark">Р</div>
           <div className="brand__text">
             <span className="brand__name">РАЗБОР</span>
-            <span className="brand__sub">stage 01 · context collection</span>
+            <span className="brand__sub">
+              {step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
+                ? `stage 02 · swarm ${hypothesesCount}`
+                : 'stage 01 · context collection'}
+            </span>
           </div>
         </div>
 
@@ -170,6 +263,24 @@ export default function App() {
         </nav>
 
         <div className="badges">
+          <div className="swarm-pick" role="group" aria-label="размер роя гипотез">
+            <span className="swarm-pick__label">рой</span>
+            {HYPOTHESES_OPTIONS.map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={`swarm-pick__btn${option === hypothesesCount ? ' swarm-pick__btn--on' : ''}`}
+                aria-pressed={option === hypothesesCount}
+                disabled={swarmLocked || busy}
+                title={HYPOTHESES_HINT[option]}
+                onClick={() => handleCount(option)}
+              >
+                {option}
+              </button>
+            ))}
+            <span className="swarm-pick__hint">{perSlice(hypothesesCount)} на срез</span>
+          </div>
+
           {health ? (
             <span className={`badge ${serverMock ? 'badge--warn' : 'badge--live'}`}>
               {serverMock ? 'mock llm' : 'live llm'}
@@ -219,7 +330,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="main">
+      <main className={`main${step === 'probes' ? ' main--wide' : ''}`}>
         {step === 'input' && (
           <InputScreen health={health} busy={busy} initialQuery={query} onSubmit={handleStart} />
         )}
@@ -227,7 +338,48 @@ export default function App() {
         {step === 'calibrate' && start && (
           <CalibrationScreen start={start} busy={busy} onSubmit={handleCalibrate} onSkip={handleSkip} />
         )}
-        {step === 'result' && session && <InspectorScreen session={session} onReset={reset} />}
+        {step === 'synthesizing' && (
+          <SynthesisScreen count={hypothesesCount} perSlice={perSlice(hypothesesCount)} />
+        )}
+
+        {step === 'probes' && session && currentProbe && (
+          <div className="split">
+            <div className="split__main">
+              <ProbeScreen
+                session={session}
+                probe={currentProbe}
+                swarm={currentSwarm}
+                hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
+                probesUsed={probesUsed}
+                minProbes={answer?.min_probes ?? swarm?.min_probes ?? 1}
+                maxProbes={answer?.max_probes ?? swarm?.max_probes ?? 3}
+                lastRead={answer?.applied.read ?? null}
+                lastUpdates={answer?.applied.weight_updates ?? []}
+                busy={busy}
+                error={error}
+                onSubmit={handleProbeAnswer}
+              />
+            </div>
+
+            {currentSwarm.length > 0 && (
+              <RadarPanel
+                swarm={currentSwarm}
+                hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
+                probesUsed={probesUsed}
+              />
+            )}
+          </div>
+        )}
+
+        {step === 'diagnosis' && answer?.diagnosis_summary && (
+          <DiagnosisScreen
+            swarm={currentSwarm}
+            summary={answer.diagnosis_summary}
+            probes={session?.probes_history ?? []}
+            hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
+            onReset={reset}
+          />
+        )}
       </main>
 
       <footer className="statusbar">
@@ -237,6 +389,11 @@ export default function App() {
         <span className="statusbar__item statusbar__llm">
           llm {providerMeta.label} / {settings.model} ·{' '}
           {activeKey(settings) ? 'ключ в браузере' : envConfigured ? 'ключ на сервере' : 'ключа нет'}
+        </span>
+        <span className="statusbar__item statusbar__swarm">
+          {step === 'probes' || step === 'diagnosis'
+            ? `рой ${hypothesesCount} · живых ${activeCount} · зондов ${probesUsed}`
+            : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
         </span>
         <span className="statusbar__item statusbar__grow">
           {session ? `сохранено · ${session.stage}` : start ? start.stage : 'ожидание запроса'}

@@ -46,6 +46,19 @@ StuckType = Literal[
 
 Urgency = Literal["low", "medium", "high", "critical"]
 
+# ── Итерация 2: рой гипотез, зонды, веса ─────────────────────────────────────
+SwarmSlice = Literal[
+    "reality_and_resources",
+    "strategy_and_mechanics",
+    "attribution_and_illusions",
+    "hidden_context_and_payoff",
+]
+HypothesisStatus = Literal["active", "eliminated", "winner"]
+HypothesesCount = Literal[8, 16, 32]
+ProbeType = Literal["provocation_cards", "direct_fork"]
+Verdict = Literal["refute_hard", "refute_soft", "neutral", "support_soft", "support_hard"]
+StopStatus = Literal["completed_early", "max_probes_reached"]
+
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -269,6 +282,149 @@ class FinalContextPayload(BaseModel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Слой 3.5. Итерация 2 — рой гипотез (Агент 2) и зонды (Агент 3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class SwarmHypothesisDraft(BaseModel):
+    """Гипотеза в том виде, в котором её возвращает Агент 2. Весов модель не считает."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    slice: SwarmSlice
+    title: str = Field(min_length=3, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    description: str = Field(min_length=10, max_length=600, description="Суть гипотезы, 1–2 предложения")
+    initial_priority: int = Field(ge=1, le=10, description="Стартовый приоритет: 10 — самая правдоподобная версия")
+    profile_anchor: str | None = Field(
+        default=None,
+        description="На что опирается гипотеза в профиле: contradictions_and_defenses.C1 / blind_spots.B2",
+    )
+
+
+class SwarmHypothesis(BaseModel):
+    """Гипотеза в состоянии роя: вес, предыдущий вес, статус."""
+
+    id: str = Field(pattern=r"^H\d{2}$")
+    slice: SwarmSlice
+    title: str
+    description: str
+    weight: float = Field(ge=0.0, le=1.0)
+    previous_weight: float = Field(ge=0.0, le=1.0)
+    status: HypothesisStatus = "active"
+    initial_priority: int = Field(default=5, ge=1, le=10)
+    profile_anchor: str | None = None
+
+
+class ProbeOption(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9_]{2,32}$")
+    label: str = Field(min_length=3, max_length=180)
+    target_hypothesis_ids: list[str] = Field(default_factory=list)
+
+
+class Probe(BaseModel):
+    """Один микро-зонд. 3–4 варианта ответа, открытых вопросов нет."""
+
+    step: int = Field(ge=1, le=10)
+    probe_type: ProbeType
+    question: str = Field(min_length=5, max_length=240)
+    why_this_split: str = Field(default="", max_length=400)
+    options: list[ProbeOption] = Field(min_length=3, max_length=4)
+    target_hypothesis_ids: list[str] = Field(default_factory=list)
+    allow_free_text: bool = True
+
+    @field_validator("options")
+    @classmethod
+    def _unique_options(cls, options: list[ProbeOption]) -> list[ProbeOption]:
+        ids = [o.id for o in options]
+        if len(ids) != len(set(ids)):
+            raise ValueError("probe option ids must be unique")
+        return options
+
+
+class Agent2Output(BaseModel):
+    """Контракт Агента 2. Точное число гипотез проверяет фабрика в swarm_generator."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    swarm_note: str = Field(default="", max_length=400, description="Одна жёсткая строка о том, что показывает разложение")
+    hypotheses: list[SwarmHypothesisDraft] = Field(default_factory=list)
+
+
+class Agent3ProbeOutput(BaseModel):
+    """Контракт Агента 3 в режиме генерации зонда."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    probe_type: ProbeType
+    question: str = Field(min_length=5, max_length=240)
+    why_this_split: str = Field(default="", max_length=400)
+    target_hypothesis_ids: list[str] = Field(default_factory=list)
+    options: list[ProbeOption] = Field(min_length=3, max_length=4)
+
+
+class VerdictEntry(BaseModel):
+    """Дискретный вердикт Агента 3 по одной гипотезе. Дроби считает только бэкенд."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    hypothesis_id: str = Field(pattern=r"^H\d{2}$")
+    verdict: Verdict
+    note: str | None = Field(default=None, max_length=240)
+
+
+class Agent3VerdictsOutput(BaseModel):
+    """Контракт Агента 3 в режиме оценки ответа пользователя."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    read: str = Field(min_length=3, max_length=600, description="Что ответ говорит о ситуации, одной жёсткой фразой")
+    verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=32)
+    next_focus: str | None = Field(default=None, max_length=240)
+
+
+class ProbeAnswer(BaseModel):
+    option_ids: list[str] = Field(default_factory=list, max_length=4)
+    free_text: str = Field(default="", max_length=400)
+    nothing_fits: bool = False
+
+    @field_validator("free_text")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+
+class WeightUpdate(BaseModel):
+    """Результат детерминированного пересчёта по одной гипотезе."""
+
+    hypothesis_id: str
+    verdict: Verdict
+    multiplier: float
+    weight_before: float
+    weight_after: float
+    eliminated: bool = False
+
+
+class ProbeStep(BaseModel):
+    """Шаг зондирования: что спросили, что ответили, что это дало весам."""
+
+    step: int
+    probe: Probe
+    answer: ProbeAnswer
+    read: str
+    weight_updates: list[WeightUpdate] = Field(default_factory=list)
+    at: datetime = Field(default_factory=utc_now)
+
+
+class DiagnosisSummary(BaseModel):
+    status: StopStatus
+    winner_ids: list[str] = Field(default_factory=list)
+    reason: str
+    probes_used: int
+    active_left: int
+    finished_at: datetime = Field(default_factory=utc_now)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Слой 4. Файл сессии
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -308,13 +464,26 @@ class SessionFile(BaseModel):
     session_id: str
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
-    stage: Literal["initial_analysis", "awaiting_calibration", "context_collected"] = "initial_analysis"
+    stage: Literal[
+        "initial_analysis",
+        "awaiting_calibration",
+        "context_collected",
+        "swarm_ready",
+        "probing",
+        "diagnosed",
+    ] = "initial_analysis"
     raw_query: str
     llm: LLMRunInfo | None = None
     initial_extraction: InitialExtraction | None = None
     calibration_schema: CalibrationSchema | None = None
     calibration_answers: CalibrationAnswers | None = None
     final_context_payload: FinalContextPayload | None = None
+    # ── Итерация 2 ──
+    hypotheses_count: HypothesesCount | None = None
+    hypotheses_swarm: list[SwarmHypothesis] = Field(default_factory=list)
+    current_probe: Probe | None = None
+    probes_history: list[ProbeStep] = Field(default_factory=list)
+    diagnosis_summary: DiagnosisSummary | None = None
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -385,3 +554,60 @@ class StartSessionResponse(BaseModel):
     calibration_schema: CalibrationSchema
     profile_summary: ProfileSummary
     llm: LLMRunInfo
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 5.5. HTTP-контракты Итерации 2
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class SwarmInitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hypotheses_count: HypothesesCount | None = Field(default=None, description="8 | 16 | 32; по умолчанию из настроек")
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = Field(
+        default=None,
+        description="Состояние сессии с клиента: страховка для serverless, где нет общего диска",
+    )
+
+
+class SwarmInitResponse(BaseModel):
+    session_id: str
+    stage: str
+    hypotheses_count: HypothesesCount
+    hypotheses_swarm: list[SwarmHypothesis]
+    probe: Probe
+    probes_used: int
+    max_probes: int
+    min_probes: int
+    llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
+class ProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    option_ids: list[str] = Field(default_factory=list, max_length=4)
+    free_text: str = Field(default="", max_length=400)
+    nothing_fits: bool = False
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+    @field_validator("free_text")
+    @classmethod
+    def _strip_free_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ProbeResponse(BaseModel):
+    session_id: str
+    stage: str
+    hypotheses_count: HypothesesCount
+    hypotheses_swarm: list[SwarmHypothesis]
+    applied: ProbeStep
+    next_probe: Probe | None = None
+    diagnosis_summary: DiagnosisSummary | None = None
+    probes_used: int
+    max_probes: int
+    min_probes: int
+    llm: list[LLMRunInfo] = Field(default_factory=list)
