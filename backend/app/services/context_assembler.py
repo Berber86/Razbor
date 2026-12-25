@@ -1,0 +1,391 @@
+"""Сборка итогового SessionContextPayload.
+
+Здесь нет вызова LLM: этап 1 обязан быть детерминированным. Мы валидируем
+ответы калибровки, склеиваем их с запросом, первичным разбором и релевантными
+фактами профиля, считаем полноту контекста и пишем заметки для следующего этапа.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from ..schemas import (
+    CalibrationAnswers,
+    CalibrationSchema,
+    Completeness,
+    ConstraintEntry,
+    FinalContextPayload,
+    InitialExtraction,
+    OpenAnswerRead,
+    ProfileFactInPlay,
+    UserProfile,
+    utc_now,
+)
+
+IMPACT_WEIGHT = {"critical": 3, "important": 2, "nice_to_know": 1}
+
+CATEGORY_PARAMETER: dict[str, str] = {
+    "finance": "Финансовая подушка",
+    "dependents": "Кто зависит от дохода",
+    "housing": "Жилищные обязательства",
+    "employment": "Текущая занятость",
+    "energy": "Реальный ресурс",
+    "options": "План Б",
+}
+
+
+class CalibrationValidationError(ValueError):
+    def __init__(self, message: str, details: list[str] | None = None):
+        super().__init__(message)
+        self.details = details or []
+
+
+def validate_answers(schema: CalibrationSchema, answers: CalibrationAnswers) -> None:
+    """Строгая проверка: чужие группы, чужие опции, лишние выборы в single-choice."""
+    errors: list[str] = []
+    groups = {g.id: g for g in schema.chip_groups}
+
+    if answers.skipped:
+        return
+
+    for group_id, option_ids in answers.selected_chips.items():
+        group = groups.get(group_id)
+        if group is None:
+            errors.append(f"неизвестная группа чипсов: {group_id!r}")
+            continue
+        valid = {o.id for o in group.options}
+        unknown = [oid for oid in option_ids if oid not in valid]
+        if unknown:
+            errors.append(f"{group_id}: неизвестные варианты {unknown}; допустимо {sorted(valid)}")
+        if group.mode == "single" and len(option_ids) > 1:
+            errors.append(f"{group_id}: single-choice, получено {len(option_ids)} ответов")
+        if len(set(option_ids)) != len(option_ids):
+            errors.append(f"{group_id}: повторяющиеся варианты")
+
+    question_ids = {q.id for q in schema.optional_questions}
+    for question_id in answers.optional_answers:
+        if question_id not in question_ids:
+            errors.append(f"неизвестный опциональный вопрос: {question_id!r}")
+
+    if errors:
+        raise CalibrationValidationError("calibration answers failed validation", errors)
+
+
+def _stem_word(word: str) -> str:
+    return word[:5]
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem_word(t) for t in re.findall(r"[а-яёa-z0-9]+", text.lower()) if len(t) > 2}
+
+
+def _relevant_blind_spots(profile: UserProfile, query: str, extraction: InitialExtraction) -> list[ProfileFactInPlay]:
+    """Слепые зоны попадают в payload только если запрос их реально задевает."""
+    query_stems = _stems(query) | _stems(extraction.domain) | _stems(extraction.stuck_type_note)
+    result: list[ProfileFactInPlay] = []
+    for spot in profile.blind_spots:
+        if not (query_stems & _stems(f"{spot.domain} {spot.note}")):
+            continue
+        result.append(
+            ProfileFactInPlay(
+                layer="blind_spots",
+                id=spot.id,
+                headline=f"Слепая зона: {spot.domain}",
+                detail=spot.note,
+                weight=None,
+                why_it_matters="Это подозрение из прошлых касаний, а не факт. Проверяется открытым зондом, не считается данностью.",
+            )
+        )
+    return result[:2]
+
+
+def _profile_facts(
+    profile: UserProfile, extraction: InitialExtraction, query: str
+) -> tuple[list[ProfileFactInPlay], list[ConstraintEntry]]:
+    facts: list[ProfileFactInPlay] = []
+    constraints: list[ConstraintEntry] = []
+    nuances = {n.id: n for n in profile.life_nuances}
+    traits = {t.id: t for t in profile.traits_and_cognitive}
+    contradictions = {c.id: c for c in profile.contradictions_and_defenses}
+
+    for known in extraction.known_from_profile:
+        if known.source_layer == "life_nuances":
+            nuance = nuances.get(known.source_id)
+            facts.append(
+                ProfileFactInPlay(
+                    layer="life_nuances",
+                    id=known.source_id,
+                    headline=known.fact,
+                    detail=f"актуально до {nuance.expires_at.date().isoformat()}" if nuance else None,
+                    weight=f"impact {nuance.impact_weight}/5" if nuance else None,
+                    why_it_matters=known.why_used,
+                    stale=known.stale,
+                )
+            )
+            if not known.stale:
+                constraints.append(
+                    ConstraintEntry(
+                        parameter=CATEGORY_PARAMETER.get(known.category or "", known.category or "Факт профиля"),
+                        parameter_id=f"profile_{known.source_id}",
+                        answers=[known.fact],
+                        source="profile",
+                        answered=True,
+                        note=f"взято из профиля ({known.source_id}), пользователь не переспрашивается",
+                    )
+                )
+        elif known.source_layer == "traits_and_cognitive":
+            trait = traits.get(known.source_id)
+            facts.append(
+                ProfileFactInPlay(
+                    layer="traits_and_cognitive",
+                    id=known.source_id,
+                    headline=known.fact,
+                    detail=f"confidence {trait.confidence:.2f}" if trait else None,
+                    weight=None,
+                    why_it_matters=known.why_used,
+                )
+            )
+        elif known.source_layer == "contradictions_and_defenses":
+            item = contradictions.get(known.source_id)
+            facts.append(
+                ProfileFactInPlay(
+                    layer="contradictions_and_defenses",
+                    id=known.source_id,
+                    headline=known.fact,
+                    detail=item.observed_pattern if item else None,
+                    weight=None,
+                    why_it_matters=known.why_used,
+                )
+            )
+
+    facts.extend(_relevant_blind_spots(profile, query, extraction))
+    return facts, constraints
+
+
+def _calibration_constraints(
+    schema: CalibrationSchema, answers: CalibrationAnswers
+) -> tuple[list[ConstraintEntry], list[str], list[str]]:
+    """Возвращает (подтверждённые параметры, параметры без ответа, человеческие ярлыки без ответа)."""
+    constraints: list[ConstraintEntry] = []
+    unanswered: list[str] = []
+    unanswered_labels: list[str] = []
+
+    for group in schema.chip_groups:
+        chosen = answers.selected_chips.get(group.id, []) if not answers.skipped else []
+        label_map = {o.id: o.label for o in group.options}
+        labels = [label_map[oid] for oid in chosen if oid in label_map]
+
+        if labels:
+            constraints.append(
+                ConstraintEntry(
+                    parameter=group.parameter,
+                    parameter_id=group.id,
+                    answers=labels,
+                    source="calibration",
+                    answered=True,
+                )
+            )
+        else:
+            unanswered.append(group.id)
+            unanswered_labels.append(group.parameter)
+            constraints.append(
+                ConstraintEntry(
+                    parameter=group.parameter,
+                    parameter_id=group.id,
+                    answers=[],
+                    source="calibration",
+                    answered=False,
+                    note="пропущено пользователем" if answers.skipped else "не выбрано",
+                )
+            )
+
+    return constraints, unanswered, unanswered_labels
+
+
+def _open_answers(
+    schema: CalibrationSchema, answers: CalibrationAnswers
+) -> list[OpenAnswerRead]:
+    result: list[OpenAnswerRead] = []
+    for question in schema.optional_questions:
+        raw = None if answers.skipped else answers.optional_answers.get(question.id)
+        answer = raw.strip() if raw else None
+        if answer:
+            read = "Ответ зафиксирован дословно. Это первичный материал для зонда, интерпретация — на следующем этапе."
+        elif answers.skipped:
+            read = "Калибровка пропущена целиком — зонд не сработал, слепая зона остаётся непроверенной."
+        else:
+            read = "Вопрос оставлен пустым. Тишина на прямой зонд — тоже сигнал, его нельзя записывать как «нет проблемы»."
+        result.append(
+            OpenAnswerRead(
+                question_id=question.id,
+                question=question.question,
+                answer=answer,
+                probes=question.why_this_stings,
+                read=read,
+            )
+        )
+    return result
+
+
+def _completeness(
+    extraction: InitialExtraction,
+    constraints: list[ConstraintEntry],
+    skipped: bool,
+) -> Completeness:
+    answered_groups = {
+        c.parameter_id for c in constraints if c.source == "calibration" and c.answered
+    }
+
+    total = 0
+    covered = 0
+    missing: list[str] = []
+    for gap in extraction.context_gaps:
+        weight = IMPACT_WEIGHT.get(gap.impact, 1)
+        total += weight
+        is_covered = gap.covered_by_profile or gap.id in answered_groups
+        if is_covered:
+            covered += weight
+        else:
+            missing.append(gap.gap)
+
+    score = round(100 * covered / total) if total else 0
+    level = "high" if score >= 75 else "medium" if score >= 45 else "low"
+
+    profile_anchor = len([c for c in constraints if c.source == "profile"])
+    if skipped:
+        summary = (
+            f"Калибровка пропущена: ни один из параметров реальности не подтверждён ({score}%). "
+            f"Опорой остаются только запрос и профиль ({profile_anchor} актуальных фактов). "
+            f"Без ответов остались: {', '.join(missing) if missing else '—'}. "
+            "Следующий этап обязан работать с ними как с неизвестными, а не как с допущениями по умолчанию."
+        )
+    elif score >= 75:
+        summary = f"Контекст закрыт на {score}%. Ключевые параметры реальности подтверждены пользователем, можно передавать дальше."
+    elif score >= 45:
+        summary = f"Контекст закрыт на {score}%. Часть критичных вводных всё ещё неизвестна: {', '.join(missing) if missing else '—'}."
+    else:
+        summary = f"Контекст закрыт на {score}%. Собрана рамка ситуации, но решать на этих данных нельзя: {', '.join(missing) if missing else '—'}."
+
+    return Completeness(score=score, level=level, skipped=skipped, summary=summary)
+
+
+def _situation_framing(
+    extraction: InitialExtraction,
+    constraints: list[ConstraintEntry],
+    skipped: bool,
+) -> str:
+    parts = [
+        extraction.situation_oneline,
+        f"Ставки: {extraction.stakes_guess}",
+    ]
+    calibration = [c for c in constraints if c.source == "calibration" and c.answered]
+    if calibration:
+        confirmed = "; ".join(f"{c.parameter} — {', '.join(c.answers)}" for c in calibration)
+        parts.append(f"Подтверждено пользователем: {confirmed}.")
+    elif skipped:
+        parts.append("Калибровка пропущена: параметры реальности не подтверждены, их нельзя считать известными.")
+    else:
+        parts.append("Параметры реальности не подтверждены: пользователь не выбрал ни одного чипа.")
+
+    profile_facts = [c for c in constraints if c.source == "profile"]
+    if profile_facts:
+        parts.append(
+            "Из профиля подтянуто без переспрашивания: "
+            + "; ".join(f"{c.parameter} — {c.answers[0]}" for c in profile_facts[:3])
+            + "."
+        )
+    return " ".join(p.rstrip() for p in parts)
+
+
+def _handoff_notes(
+    extraction: InitialExtraction,
+    constraints: list[ConstraintEntry],
+    open_answers: list[OpenAnswerRead],
+    profile_facts: list[ProfileFactInPlay],
+    skipped: bool,
+) -> list[str]:
+    notes: list[str] = []
+    missing = [
+        c.parameter for c in constraints if c.source == "calibration" and not c.answered
+    ]
+
+    if skipped:
+        notes.append(
+            "Калибровка пропущена пользователем. Не считать известными: "
+            + (", ".join(missing) if missing else "параметры реальности")
+            + "."
+        )
+    elif missing:
+        notes.append(
+            "Без ответа остались параметры: " + ", ".join(missing) + ". Любое решение, опирающееся на них, — допущение."
+        )
+
+    stale = [f for f in profile_facts if f.stale]
+    if stale:
+        notes.append(
+            "Истёкшие факты профиля ("
+            + ", ".join(f.id for f in stale)
+            + ") использовать нельзя: перепроверить в начале следующего этапа."
+        )
+
+    contradicted = [c for c in extraction.contradictions]
+    if contradicted:
+        notes.append(
+            "Учитывать расхождения профиля: "
+            + ", ".join(c.profile_ref.split(".")[-1] for c in contradicted)
+            + ". Предложения, которые их игнорируют, будут отвергнуты пользователем."
+        )
+
+    if extraction.urgency == "low":
+        notes.append("Срок не задан: первым шагом следующего этапа должно быть назначение дедлайна, иначе решение не проверяемо.")
+
+    if any(a.answer for a in open_answers):
+        notes.append("Открытые ответы пользователя важнее чипсов: при конфликте данных приоритет у дословного текста.")
+    elif not skipped:
+        notes.append("Ни один открытый зонд не заполнен: слепые зоны не проверены, не выдавать их за факты.")
+
+    notes.append("Этот этап собирает контекст. Он не содержит выводов, вариантов и рекомендаций.")
+    return notes
+
+
+def assemble(
+    *,
+    raw_query: str,
+    extraction: InitialExtraction,
+    schema: CalibrationSchema,
+    answers: CalibrationAnswers,
+    profile: UserProfile,
+    now: datetime | None = None,
+) -> FinalContextPayload:
+    now = now or utc_now()
+    validate_answers(schema, answers)
+
+    calibration_constraints, unanswered_ids, _ = _calibration_constraints(schema, answers)
+    profile_facts, profile_constraints = _profile_facts(profile, extraction, raw_query)
+    constraints = calibration_constraints + profile_constraints
+    open_answers = _open_answers(schema, answers)
+
+    remaining = [
+        gap.gap
+        for gap in extraction.context_gaps
+        if not gap.covered_by_profile and gap.id in unanswered_ids
+    ]
+
+    return FinalContextPayload(
+        situation_framing=_situation_framing(extraction, constraints, answers.skipped),
+        domain=extraction.domain,
+        domain_tags=extraction.domain_tags,
+        stuck_type=extraction.stuck_type,
+        urgency=extraction.urgency,
+        confirmed_constraints=constraints,
+        profile_facts_in_play=profile_facts,
+        linguistic_flags=extraction.linguistic_markers,
+        contradictions_in_play=list(extraction.contradictions),
+        open_answers=open_answers,
+        remaining_unknowns=remaining,
+        completeness=_completeness(extraction, constraints, answers.skipped),
+        handoff_notes=_handoff_notes(
+            extraction, constraints, open_answers, profile_facts, answers.skipped
+        ),
+    )

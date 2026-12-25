@@ -1,0 +1,69 @@
+import type { CalibratePayload, Health, SessionFile, StartResponse } from './types'
+
+const BASE = '/api'
+
+export class ApiError extends Error {
+  status: number
+  details: string[]
+
+  constructor(message: string, status: number, details: string[] = []) {
+    super(message)
+    this.status = status
+    this.details = details
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+    })
+  } catch {
+    throw new ApiError('Сервер недоступен. Проверь, что uvicorn запущен на порту 8000.', 0)
+  }
+
+  const text = await response.text()
+  const payload = text ? safeJson(text) : null
+
+  if (!response.ok) {
+    const detail = payload?.detail
+    if (typeof detail === 'string') throw new ApiError(detail, response.status)
+    if (detail && typeof detail === 'object') {
+      const message = detail.message ?? 'Запрос отклонён валидацией.'
+      const errors: string[] = Array.isArray(detail.errors) ? detail.errors : []
+      throw new ApiError(String(message), response.status, errors)
+    }
+    if (Array.isArray(payload?.detail)) {
+      throw new ApiError(
+        'Запрос не прошёл валидацию.',
+        response.status,
+        payload.detail.map((item: { msg?: string; loc?: unknown[] }) => `${item.loc?.join('.') ?? ''}: ${item.msg ?? ''}`),
+      )
+    }
+    throw new ApiError(`Ошибка ${response.status}`, response.status)
+  }
+
+  return payload as T
+}
+
+function safeJson(text: string): any {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+export const api = {
+  health: () => request<Health>('/health'),
+  startSession: (query: string) =>
+    request<StartResponse>('/session/start', { method: 'POST', body: JSON.stringify({ query }) }),
+  calibrate: (sessionId: string, payload: CalibratePayload) =>
+    request<SessionFile>(`/session/${sessionId}/calibrate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSession: (sessionId: string) => request<SessionFile>(`/session/${sessionId}`),
+}

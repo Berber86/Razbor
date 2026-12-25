@@ -1,0 +1,25 @@
+# python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# env
+.env
+
+# node / build output
+node_modules/
+web/dist/
+backend/app/static/
+
+# runtime session logs (шаг 1 системы, не версионируются)
+data/sessions/*.json
+!data/sessions/.gitkeep
+
+# os / editor
+.DS_Store
+*.log
+
+# typescript
+*.tsbuildinfo

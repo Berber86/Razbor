@@ -1,0 +1,80 @@
+"""Точка входа FastAPI.
+
+Один процесс обслуживает и API, и собранный фронтенд:
+    .venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import config
+from .api import router as api_router
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("razbor")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    config.ensure_dirs()
+    logger.info(
+        "RAZBOR stage 01 | LLM mode=%s | profile=%s | sessions=%s",
+        "mock" if config.use_mock_llm() else "live",
+        config.PROFILE_PATH,
+        config.SESSIONS_DIR,
+    )
+    yield
+
+
+app = FastAPI(
+    title="RAZBOR · Stage 01 — Context Collection",
+    version="1.0.0",
+    description="Приём запроса, первичный разбор Агентом 1 и блиц-калибровка контекста.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # локальная разработка: vite dev server + preview-домены
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_router)
+
+
+# ─────────────────────────── собранный фронтенд ──────────────────────────────
+
+if config.STATIC_DIR.exists() and (config.STATIC_DIR / "index.html").exists():
+    assets_dir = config.STATIC_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str):
+        # фронтенд не должен подменять 404 у API: опечатка в маршруте обязана быть видна
+        if full_path.startswith(("api/", "api")):
+            raise HTTPException(status_code=404, detail="Unknown API route")
+        candidate = (config.STATIC_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and str(candidate).startswith(str(config.STATIC_DIR.resolve())):
+            return FileResponse(candidate)
+        return FileResponse(config.STATIC_DIR / "index.html")
+
+else:
+
+    @app.get("/", include_in_schema=False)
+    def no_frontend() -> JSONResponse:
+        return JSONResponse(
+            {
+                "service": "razbor-stage-01",
+                "api": "/api/health, /api/session/start, /api/session/{id}/calibrate, /docs",
+                "hint": "Фронтенд не собран. Выполни: cd web && npm install && npm run build",
+            }
+        )

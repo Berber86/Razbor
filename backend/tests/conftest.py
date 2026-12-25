@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from backend.app import config  # noqa: E402
+from backend.app.main import app  # noqa: E402
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """Изолирует логи сессий во временной папке и жёстко фиксирует режим мок-LLM."""
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "SESSIONS_DIR", sessions_dir)
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    with TestClient(app) as test_client:
+        test_client.sessions_dir = sessions_dir  # type: ignore[attr-defined]
+        yield test_client
+
+
+CAREER_QUERY = (
+    "Хочу уйти из найма и делать свой продукт, но третий год не могу начать. "
+    "Кажется, что сейчас не тот момент, и я всегда нахожу причину подождать."
+)
+
+FAMILY_QUERY = (
+    "Мать не хочет переезжать в пансионат, а я не могу с ней об этом говорить. "
+    "Так вышло, что я всегда всё решаю за всех."
+)
