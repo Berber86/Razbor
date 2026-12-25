@@ -31,79 +31,80 @@ cd web && npm install && npm run dev   # vite :5173, /api проксируетс
 ### Тесты
 
 ```bash
-.venv/bin/python -m pytest backend/tests -q     # 15 тестов: весь поток, валидация, пропуск, guard профиля
+.venv/bin/python -m pytest backend/tests -q     # 26 тестов: поток, валидация, пропуск, guard профиля, LLM-слой
 ```
 
 ---
 
 ## Подключение реальной LLM
 
-Сейчас по умолчанию `USE_MOCK_LLM=true`: весь поток работает на детерминированном мок-мозге без сети и ключей.
-Интерфейс, файлы сессий, валидация и инспектор при этом полностью живые.
+Устроено как в SEXTANT (и синхронно с каталогом CAD):
 
-**Единственная точка интеграции** — функция `_call_real_llm` в
-[`backend/app/services/llm_client.py`](backend/app/services/llm_client.py).
+* каталог OpenAI-совместимых провайдеров — **Hydra AI / OpenRouter / RouterAI** с base URL, дефолтной моделью и env-ключом;
+* провайдер, модель и **API-ключ** выбираются в окне настроек LLM в шапке;
+* ключи лежат в **localStorage браузера** под `razbor.llm-settings.v1` и уходят на сервер только вместе с LLM-запросом;
+* серверный env-ключ (`HYDRA_API_KEY` / `OPENROUTER_API_KEY` / `ROUTERAI_API_KEY`) — fallback, если в браузере ключа нет;
+* ключ не попадает ни в файлы сессий, ни в логи: в `llm` пишутся только `mode`, `provider`, `model`, `response_format`, `request_id`.
 
-```python
-# backend/app/services/llm_client.py
-def _call_real_llm(system_prompt: str, user_prompt: str, json_schema: dict) -> str:
-    """Замени тело своим вызовом. Верни СЫРОЙ текст ответа модели (JSON-объект)."""
-```
-
-Сигнатура модуля, которой пользуется агент:
-
-```python
-from backend.app.services import llm_client
-
-result = llm_client.call_structured(
-    system_prompt=...,   # prompts/context_gap_analyzer.md + приложенная JSON Schema
-    user_prompt=...,     # запрос + профиль + дата
-    json_schema=...,     # Agent1Output.model_json_schema()
-    schema_model=Agent1Output,   # необязательно: сразу валидирует и возвращает dict
-)
-result.data          # dict, прошедший валидацию по схеме
-result.mode          # "mock" | "live"
-result.latency_ms    # для лога сессии
-```
-
-Что уже сделано за тебя в этом слое:
-
-- `USE_MOCK_LLM` читается на **каждый** вызов — можно переключать режим без перезапуска кода;
-- ответ модели чистится от markdown-обёрток (` ```json `), ищется первый валидный JSON-объект;
-- ответ валидируется Pydantic-моделью `Agent1Output`; при нарушении контракта в live-режиме делается **один ремонт-ретрай**
-  с сообщением модели, что именно сломано;
-- ошибки разведены: `LLMNotConfigured` → HTTP 503, `LLMContractError` → HTTP 502;
-- метаданные вызова (`mode`, `model`, `latency_ms`, `attempts`) пишутся в файл сессии.
-
-Точная схема ответа лежит в [`prompts/agent1_output_schema.json`](prompts/agent1_output_schema.json) — её же получает и
-модель (как JSON Schema), и валидатор.
-
-### Порядок переключения
+По умолчанию стоит `USE_MOCK_LLM=true` — весь поток, файлы сессий и интерфейс живут без сети и ключей.
+Чтобы пойти в реальную модель:
 
 ```bash
 cp .env.example .env
 # .env
 USE_MOCK_LLM=false
-LLM_MODEL=твоя-модель
-LLM_API_KEY=...
-LLM_BASE_URL=https://твой-эндпоинт/v1
 ```
 
-Затем реализуй `_call_real_llm` (в файле уже лежит рабочий набросок для OpenAI-совместимого `chat/completions`
-со `response_format: json_schema`). Если провайдер не поддерживает structured outputs — ничего страшного:
-`llm_client` сам распарсит JSON из текста и провалидирует его.
+и вписать ключ в окне «Настройки LLM» (кнопка `⚿ Hydra AI / grok-4.7` в шапке). Перезапуск не нужен.
 
-Системный промпт Агента 1 правится в [`prompts/context_gap_analyzer.md`](prompts/context_gap_analyzer.md). JSON Schema
-подмешивается в конец system-промпта автоматически из Pydantic-моделей — менять схему в двух местах не нужно.
+### Что происходит в live-режиме
 
----
+`POST /api/session/start` принимает вместе с запросом `llm: {provider, model, api_key}`. Дальше `llm_client`:
+
+1. разрешает провайдера/модель по каталогу (`backend/app/services/providers.py`), чистит ключ (у Hydra срезается суффикс `$$`,
+   как в CAD `clean_provider_key`), берёт ключ из запроса, иначе из env;
+2. зовёт `${base_url}/chat/completions` с цепочкой форматов: `json_schema` → `json_object` → обычный текст.
+   Если модель каталога не принимает `response_format`, вызов не падает — деградирует и пробует следующий формат;
+   для OpenRouter добавляются `HTTP-Referer` / `X-Title` и ограничение reasoning;
+3. вытаскивает JSON из ответа (fenced-блок, сбалансированный объект, JSON-в-строке) и валидирует по `Agent1Output`;
+   при нарушении контракта — один ремонт-ретрай с описанием ошибки;
+4. при ошибке провайдера отдаёт человеческое сообщение и диагностику без ключа (`safe_detail` вырезает `Bearer …`,
+   `sk-…`, сам ключ).
+
+| что случилось | HTTP | что видит пользователь |
+|---|---|---|
+| нет ключа ни в браузере, ни в env | `400` | «Для Hydra AI нужен API-ключ…» + какой env-ключ ожидался |
+| неизвестный провайдер / кривое имя модели | `422` | список доступных провайдеров или требования к имени модели |
+| 401/402/403/429/5xx, таймаут, пустой `content` | `502` | причина + `provider`, `model`, `HTTP`, `request_id`, `finish_reason`, испробованные форматы |
+| ответ модели не прошёл схему | `502` | текст ошибки валидации |
+
+Диагностика показывается в интерфейсе под сообщением о сбое — как в SEXTANT.
+
+### Точки замены
+
+* **транспорт** — `_post_json(url, headers, payload, timeout)` в `backend/app/services/llm_client.py`:
+  верни `(status, headers, body_text)`, и весь остальной слой (форматы, диагностика, валидация) останется прежним;
+* **сборка запроса** — `_call_real_llm(...)`, если нужен нестандартный payload;
+* **каталог провайдеров** — `PROVIDERS` в `backend/app/services/providers.py` (источник правды; фронтенд получает его
+  через `GET /api/llm/providers`, офлайн-зеркало для мгновенного открытия окна — `web/src/lib/llm-settings.ts`);
+* **схема ответа** — Pydantic-модели в `backend/app/schemas.py`; JSON Schema для модели собирается из них автоматически
+  (артефакт — `prompts/agent1_output_schema.json`).
+
+Системный промпт Агента 1 — `prompts/context_gap_analyzer.md` (JSON Schema подмешивается в конец автоматически).
+
+### Безопасность
+
+Ключ в localStorage — это компромисс удобства и риска, как в SEXTANT: любой скрипт на этой странице и любое расширение
+браузера могут его прочитать. Не вводите ключ на общем компьютере; для продакшена задавайте env-ключи на сервере
+(тогда браузерный ввод не нужен). Кнопка «очистить» в окне настроек удаляет ключ выбранного провайдера из localStorage.
 
 ## API
 
 | метод | путь | что делает |
 |---|---|---|
 | `GET` | `/api/health` | режим LLM, модель, статус профиля |
-| `POST` | `/api/session/start` | `{ "query": "..." }` → `session_id`, `initial_extraction`, `calibration_schema` |
+| `GET` | `/api/llm/providers` | каталог провайдеров, дефолты, флаг наличия env-ключа (без значений) |
+| `POST` | `/api/session/start` | `{ "query": "...", "llm": {"provider","model","api_key"} }` → `session_id`, `initial_extraction`, `calibration_schema` |
 | `POST` | `/api/session/{id}/calibrate` | `{ "selected_chips": {...}, "optional_answers": {...}, "skipped": bool }` → полный файл сессии с `final_context_payload` |
 | `GET` | `/api/session/{id}` | прочитать сохранённую сессию |
 | `GET` | `/api/sessions` | последние сессии |
@@ -172,6 +173,10 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
    ответы, оставшиеся белые пятна, handoff-заметки, журнал сессии, сырой JSON (просмотр/копирование/скачивание) и
    `Новая проверка`.
 
+В шапке — кнопка настроек LLM (`⚿ Hydra AI / grok-4.7`): провайдер по каталогу CAD, модель (список + ручной ввод),
+API-ключ с показом/очисткой. Ключи хранятся в localStorage, точка у кнопки показывает, есть ли ключ в браузере
+или на сервере.
+
 ---
 
 ## Структура
@@ -184,19 +189,22 @@ backend/app/
   schemas.py              # контракты: Agent1Output, SessionFile, FinalContextPayload
   store.py                # профиль (read-only), атомарная запись сессий, события
   services/
-    llm_client.py         # ← единственная точка подключения провайдера
+    providers.py          # каталог провайдеров, разрешение ключа (env-fallback, чистка $$)
+    llm_client.py         # OpenAI-совместимый вызов, форматы, ошибки, redaction
     mock_llm.py           # детерминированный мок-анализ запроса и профиля
     prompts.py            # system + user prompt, JSON Schema из Pydantic
     context_gap_analyzer.py  # Агент 1 + guard профиля + санитайзер контракта
     context_assembler.py  # валидация ответов, сборка final_context_payload, полнота, handoff
-backend/tests/            # 15 тестов потока
+backend/tests/            # 26 тестов: поток + LLM-слой
 prompts/
   context_gap_analyzer.md # системный промпт Агента 1
   agent1_output_schema.json
 data/
   user_profile.json       # read-only профиль (тестовый пример)
   sessions/               # логи сессий (в git не попадают)
-web/                      # React + TS + Vite
+web/
+  src/lib/llm-settings.ts # настройки LLM в localStorage (razbor.llm-settings.v1)
+  src/components/LlmSettingsDialog.tsx
 ```
 
 ---
@@ -213,9 +221,12 @@ web/                      # React + TS + Vite
   неотработанные, handoff запрещает считать параметры известными; чипсы, присланные вместе со `skipped`, игнорируются;
 - guard профиля: агент не спрашивает про подушку/ипотеку, но спрашивает про истёкший оффер;
 - валидация: неизвестная опция, два ответа в single-choice, неизвестная/некорректная сессия, короткий запрос → 422/404;
-- live-режим без провайдера → 503, сломанный JSON модели → 502.
+- live-режим: ключ из запроса уходит в `Authorization` и не пишется в файл сессии, env-fallback и чистка `$$`,
+  деградация `json_schema → json_object`, 401 с вырезанным ключом, пустой `content`, таймаут, кривой провайдер/модель;
+- mock-режим игнорирует присланный ключ и не сохраняет его; сломанный JSON модели → 502.
 
-Ручной чек-лист в браузере: введи запрос → панель калибровки (проверь один tap и multi) → `Передать контекст` →
+Ручной чек-лист в браузере: открой `⚿ Настройки LLM` → переключи провайдера, сохрани ключ → перезагрузи страницу
+(ключ и модель должны восстановиться из localStorage) → введи запрос → панель калибровки (проверь один tap и multi) → `Передать контекст` →
 инспектор → `Сырой JSON` → `Новая проверка` → тот же запрос → `Пропустить калибровку` → инспектор с баннером о пропуске.
 
 ---

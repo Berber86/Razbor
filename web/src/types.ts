@@ -3,10 +3,46 @@ export type Impact = 'critical' | 'important' | 'nice_to_know'
 export type ChipMode = 'single' | 'multi'
 export type Urgency = 'low' | 'medium' | 'high' | 'critical'
 
+export type LLMProviderId = 'hydra' | 'openrouter' | 'routerai'
+
+export interface ProviderInfo {
+  id: string
+  label: string
+  base_url: string
+  default_model: string
+  env_key: string
+  models: string[]
+  env_key_configured: boolean
+}
+
+export interface ProvidersCatalog {
+  providers: ProviderInfo[]
+  defaults: { provider: string; model: string }
+  mock_mode: boolean
+  model_pattern: string
+  notes: string[]
+}
+
+/** То, что лежит в localStorage браузера (ключи по провайдерам). */
+export interface LLMSettings {
+  provider: LLMProviderId
+  model: string
+  keys: Record<LLMProviderId, string>
+}
+
+/** То, что уходит на бэкенд вместе с запросом и НЕ сохраняется на диске. */
+export interface LLMRequestSettings {
+  provider: string
+  model: string
+  api_key: string
+}
+
 export interface Health {
   status: string
   llm_mode: 'mock' | 'live'
   model: string
+  default_llm?: { provider: string; model: string }
+  providers?: string[]
   profile_loaded: boolean
   profile_user_id: string | null
   sessions_dir: string
@@ -98,9 +134,12 @@ export interface ProfileSummary {
 
 export interface LlmRunInfo {
   mode: 'mock' | 'live'
+  provider: string | null
   model: string
   latency_ms: number
   attempts: number
+  response_format: string | null
+  request_id: string | null
 }
 
 export interface StartResponse {

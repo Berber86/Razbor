@@ -154,7 +154,9 @@ export function InspectorScreen({ session, onReset }: Props) {
           </span>
           {session.llm && (
             <span>
-              llm <b>{session.llm.mode}</b> · {session.llm.model} · {session.llm.latency_ms} мс
+              llm <b>{session.llm.mode}</b>
+              {session.llm.provider ? ` · ${session.llm.provider}` : ''} · {session.llm.model}
+              {session.llm.response_format ? ` · ${session.llm.response_format}` : ''} · {session.llm.latency_ms} мс
             </span>
           )}
         </div>

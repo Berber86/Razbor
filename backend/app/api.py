@@ -15,7 +15,7 @@ from .schemas import (
     StartSessionResponse,
     utc_now,
 )
-from .services import context_assembler, context_gap_analyzer, llm_client
+from .services import context_assembler, context_gap_analyzer, llm_client, providers
 
 logger = logging.getLogger("razbor.api")
 router = APIRouter(prefix="/api", tags=["session"])
@@ -47,11 +47,28 @@ def health() -> dict:
         "status": "ok",
         "llm_mode": "mock" if config.use_mock_llm() else "live",
         "model": config.llm_model_label(),
+        "default_llm": providers.defaults(),
+        "providers": [p["id"] for p in providers.catalog()],
         "profile_loaded": profile is not None,
         "profile_user_id": profile.user_id if profile else None,
         "sessions_dir": str(config.SESSIONS_DIR),
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
         "stage": "01_context_collection",
+    }
+
+
+@router.get("/llm/providers")
+def llm_providers() -> dict:
+    """Каталог провайдеров для окна настроек: без значений ключей, только флаги наличия в env."""
+    return {
+        "providers": providers.catalog(),
+        "defaults": providers.defaults(),
+        "mock_mode": config.use_mock_llm(),
+        "model_pattern": providers.MODEL_RE.pattern,
+        "notes": [
+            "Ключ хранится только в localStorage браузера и приходит вместе с запросом.",
+            "Серверный env-ключ используется, если в браузере ключ пустой.",
+        ],
     }
 
 
@@ -61,16 +78,32 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
     query = payload.query.strip()
 
     try:
-        analyzed, run_info, dropped_groups = context_gap_analyzer.analyze(query, profile)
-    except llm_client.LLMNotConfigured as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        analyzed, run_info, dropped_groups = context_gap_analyzer.analyze(query, profile, payload.llm)
+    except providers.MissingApiKey as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": str(exc), "diagnostics": exc.diagnostics},
+        ) from exc
+    except providers.ProviderConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "diagnostics": getattr(exc, "diagnostics", [])},
+        ) from exc
+    except llm_client.LLMProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": str(exc), "diagnostics": exc.diagnostics},
+        ) from exc
     except llm_client.LLMContractError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Модель вернула невалидный ответ: {exc}",
+            detail={"message": f"Модель вернула невалидный ответ: {exc}", "diagnostics": []},
         ) from exc
     except context_gap_analyzer.AgentContractError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": str(exc), "diagnostics": []},
+        ) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
@@ -83,10 +116,13 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
         calibration_schema=analyzed.calibration_schema,
     )
     store.touch(session, "session_created", "Сессия создана, профиль прочитан (read-only).")
+    provider_note = f"{run_info.provider} / " if run_info.provider else ""
+    format_note = f", формат {run_info.response_format}" if run_info.response_format else ""
     store.touch(
         session,
         "agent1_analysis",
-        f"Агент 1 вызван в режиме {run_info.mode} ({run_info.model}), {run_info.latency_ms} мс, попыток: {run_info.attempts}.",
+        f"Агент 1 вызван в режиме {run_info.mode} ({provider_note}{run_info.model}){format_note}, "
+        f"{run_info.latency_ms} мс, попыток: {run_info.attempts}.",
     )
     if dropped_groups:
         store.touch(

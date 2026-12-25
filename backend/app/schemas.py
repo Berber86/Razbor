@@ -273,11 +273,28 @@ class FinalContextPayload(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+class LLMSettings(BaseModel):
+    """Настройки вызова, которые фронтенд присылает вместе с запросом.
+
+    ``api_key`` НЕ сохраняется ни в сессии, ни в логах: он живёт в localStorage
+    браузера и передаётся только на время вызова LLM (как в SEXTANT).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(default="hydra", max_length=40)
+    model: str = Field(default="", max_length=120)
+    api_key: str = Field(default="", max_length=4096, repr=False)
+
+
 class LLMRunInfo(BaseModel):
     mode: Literal["mock", "live"]
+    provider: str | None = None
     model: str
     latency_ms: int
     attempts: int = 1
+    response_format: str | None = Field(default=None, description="какой формат ответа принял провайдер")
+    request_id: str | None = None
 
 
 class SessionEvent(BaseModel):
@@ -309,6 +326,10 @@ class SessionFile(BaseModel):
 class StartSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=8, max_length=4000, description="Короткий запрос пользователя, 1–3 предложения")
+    llm: LLMSettings | None = Field(
+        default=None,
+        description="Провайдер/модель/ключ из настроек браузера. В mock-режиме игнорируется.",
+    )
 
     @field_validator("query")
     @classmethod

@@ -215,11 +215,29 @@ def test_session_can_be_read_back(client):
     assert response.json()["final_context_payload"] is not None
 
 
-def test_real_mode_without_provider_returns_503(client, monkeypatch):
+def test_real_mode_without_key_returns_400(client, monkeypatch):
     monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.delenv("HYDRA_API_KEY", raising=False)
     response = client.post("/api/session/start", json={"query": CAREER_QUERY})
-    assert response.status_code == 503
-    assert "USE_MOCK_LLM" in response.text
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "API-ключ" in detail["message"]
+    assert any("HYDRA_API_KEY" in line for line in detail["diagnostics"])
+
+
+def test_mock_mode_never_persists_api_key(client):
+    response = client.post(
+        "/api/session/start",
+        json={
+            "query": CAREER_QUERY,
+            "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": "mock-key-must-not-leak"},
+        },
+    )
+    assert response.status_code == 200
+    session_id = response.json()["session_id"]
+    raw = (client.sessions_dir / f"{session_id}.json").read_text(encoding="utf-8")
+    assert "mock-key-must-not-leak" not in raw
+    assert response.json()["llm"]["mode"] == "mock"
 
 
 def test_broken_llm_output_returns_502(client, monkeypatch):

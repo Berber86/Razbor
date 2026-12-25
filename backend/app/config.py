@@ -40,7 +40,13 @@ def use_mock_llm() -> bool:
 
 
 def llm_model_label() -> str:
-    default = "mock-analyst-v1" if use_mock_llm() else "unconfigured-live-model"
+    """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
+    if use_mock_llm():
+        default = "mock-analyst-v1"
+    else:
+        from .services import providers  # локально: без цикла на импорте
+
+        default = providers.defaults()["model"]
     return os.getenv("LLM_MODEL", default) or default
 
 

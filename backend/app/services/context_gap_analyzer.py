@@ -17,6 +17,7 @@ from ..schemas import (
     CalibrationSchema,
     ChipGroup,
     LLMRunInfo,
+    LLMSettings,
     UserProfile,
     utc_now,
 )
@@ -120,7 +121,9 @@ def _sanitize(output: Agent1Output) -> Agent1Output:
     return output.model_copy(update={"calibration_schema": clean_schema})
 
 
-def analyze(query: str, profile: UserProfile) -> tuple[Agent1Output, LLMRunInfo, list[str]]:
+def analyze(
+    query: str, profile: UserProfile, settings: LLMSettings | None = None
+) -> tuple[Agent1Output, LLMRunInfo, list[str]]:
     """Возвращает (разбор, метаданные вызова, список защитных срабатываний)."""
     system_prompt = prompts.agent1_system_prompt()
     user_prompt = prompts.agent1_user_prompt(query, profile)
@@ -131,6 +134,7 @@ def analyze(query: str, profile: UserProfile) -> tuple[Agent1Output, LLMRunInfo,
         user_prompt=user_prompt,
         json_schema=json_schema,
         schema_model=Agent1Output,
+        settings=settings,
     )
 
     output = _sanitize(Agent1Output.model_validate(result.data))
@@ -139,8 +143,11 @@ def analyze(query: str, profile: UserProfile) -> tuple[Agent1Output, LLMRunInfo,
 
     run_info = LLMRunInfo(
         mode=result.mode,
+        provider=result.provider,
         model=result.model,
         latency_ms=max(result.latency_ms, 1),
         attempts=result.attempts,
+        response_format=result.response_format,
+        request_id=result.request_id,
     )
     return output, run_info, dropped
