@@ -48,6 +48,7 @@ def health() -> dict:
         "llm_mode": "mock" if config.use_mock_llm() else "live",
         "model": config.llm_model_label(),
         "default_llm": providers.defaults(),
+        "llm_timeout_seconds": config.llm_timeout_seconds(),
         "providers": [p["id"] for p in providers.catalog()],
         "profile_loaded": profile is not None,
         "profile_user_id": profile.user_id if profile else None,

@@ -196,7 +196,7 @@ def _call_real_llm(
     )
     # 170 с при лимите функции 180 с: собственный таймаут должен срабатывать раньше,
     # иначе платформа убьёт запрос и пользователь получит 504 без диагностики.
-    timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", "170"))
+    timeout = config.llm_timeout_seconds()
     max_tokens = int(os.getenv("LLM_MAX_TOKENS", "4096"))
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.45"))
 
