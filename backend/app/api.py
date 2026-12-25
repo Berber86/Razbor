@@ -150,12 +150,34 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
     )
 
 
+def _restore_from_snapshot(session_id: str, payload: CalibrateRequest) -> SessionFile:
+    """Serverless-фолбэк: файла сессии нет (другой инстанс, /tmp пуст), но клиент прислал снимок."""
+    if payload.session_snapshot is None or not store.SESSION_ID_RE.match(session_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}")
+    snapshot = payload.session_snapshot
+    session = SessionFile(
+        session_id=session_id,
+        raw_query=snapshot.raw_query,
+        stage="awaiting_calibration",
+        llm=snapshot.llm,
+        initial_extraction=snapshot.initial_extraction,
+        calibration_schema=snapshot.calibration_schema,
+    )
+    logger.warning("session %s restored from client snapshot (no session file on this instance)", session_id)
+    store.touch(
+        session,
+        "session_restored",
+        "Файл сессии недоступен на этом инстансе — состояние восстановлено из снимка клиента.",
+    )
+    return session
+
+
 @router.post("/session/{session_id}/calibrate", response_model=SessionFile)
 def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile:
     try:
         session = store.load_session(session_id)
-    except store.SessionNotFound as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}") from exc
+    except store.SessionNotFound:
+        session = _restore_from_snapshot(session_id, payload)
     except store.SessionCorrupted as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 

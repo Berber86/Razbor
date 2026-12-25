@@ -1,0 +1,18 @@
+# Не отправлять на платформу то, что там не нужно или пересобирается
+.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+node_modules
+**/node_modules
+web/dist
+web/.smoke
+backend/app/static
+data/sessions
+examples
+.env
+*.log
+.DS_Store
+*.tsbuildinfo

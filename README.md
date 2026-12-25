@@ -105,7 +105,7 @@ USE_MOCK_LLM=false
 | `GET` | `/api/health` | режим LLM, модель, статус профиля |
 | `GET` | `/api/llm/providers` | каталог провайдеров, дефолты, флаг наличия env-ключа (без значений) |
 | `POST` | `/api/session/start` | `{ "query": "...", "llm": {"provider","model","api_key"} }` → `session_id`, `initial_extraction`, `calibration_schema` |
-| `POST` | `/api/session/{id}/calibrate` | `{ "selected_chips": {...}, "optional_answers": {...}, "skipped": bool }` → полный файл сессии с `final_context_payload` |
+| `POST` | `/api/session/{id}/calibrate` | `{ "selected_chips": {...}, "optional_answers": {...}, "skipped": bool, "session_snapshot": {...}? }` → полный файл сессии с `final_context_payload` |
 | `GET` | `/api/session/{id}` | прочитать сохранённую сессию |
 | `GET` | `/api/sessions` | последние сессии |
 | `GET` | `/api/profile` | профиль (только чтение) |
@@ -113,6 +113,10 @@ USE_MOCK_LLM=false
 `selected_chips` — словарь `group_id → [option_id, ...]`. Для группы в режиме `single` допускается только один id.
 Неизвестные группы/опции, лишние выборы в single-choice и посторонние `optional_questions` возвращают **422** с
 человеческим списком ошибок. `skipped: true` игнорирует переданные ответы и фиксирует честный пропуск.
+
+`session_snapshot` — необязательный снимок состояния сессии (то, что вернул `/start`). Нужен только на
+serverless, где между запросами нет общего диска: если файла сессии нет, шаг восстанавливается из снимка и в
+`events` появляется `session_restored`. Когда файл на месте, снимок игнорируется.
 
 Пример без интерфейса:
 
@@ -127,6 +131,39 @@ SID=$(python3 -c "import json;print(json.load(open('/tmp/start.json'))['session_
 curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: application/json' \
   -d '{"selected_chips":{"deadline":["within_month"]},"optional_answers":{},"skipped":false}'
 ```
+
+---
+
+## Деплой на Vercel
+
+На платформе живут две вещи: статика `web/dist` и то же FastAPI-приложение как функция `api/index.py` — FastAPI отдаётся
+как ASGI-app (Vercel ищет в файле `api/` именно `app` или класс `handler`, поэтому обёртки вроде Mangum его только сбивают). Всё прописано в `vercel.json`, угадывать ничего не нужно:
+
+| шаг | значение |
+|---|---|
+| install | `npm ci --prefix web` |
+| build | `npm run build --prefix web` (при `VERCEL=1` vite пишет в `web/dist`) |
+| output | `web/dist` |
+| API | `api/index.py`, на неё переписывается `/api/*`; остальные пути → `index.html` |
+
+Почему раньше деплой не открывался: проект собирался с `framework: null`, без `buildCommand` и `outputDirectory`.
+Лог показывал `Build Completed in /vercel/output [53ms]` — Vercel ничего не устанавливал и не собирал, отдавать было
+нечего. Фронтенд лежит в `web/`, а не в корне, и собирается в `web/dist`, поэтому корневой конфиг обязателен.
+
+Что важно про платформу:
+
+- **Файловая система только для чтения.** Профиль читается из `data/user_profile.json` (попадает в бандл функции через
+  `includeFiles`), логи сессий пишутся в `/tmp/razbor/sessions` — путь переопределяется `RAZBOR_SESSIONS_DIR`. Общего
+  диска между инстансами нет, поэтому клиент присылает `session_snapshot` вместе с калибровкой.
+- **`USE_MOCK_LLM`** по умолчанию `true`: деплой работает без ключей и без env. Для live-режима добавьте
+  `USE_MOCK_LLM=false` в Environment Variables — ключи провайдеров браузер присылает сам (см. «Подключение реальной LLM»).
+- **Vercel Authentication** в проекте включён (`all_except_custom_domains`): пока он включён, внешний посетитель видит
+  экран логина вместо приложения. Отключается в Settings → Deployment Protection.
+- **Таймаут функции** — 60 с (`maxDuration`), поэтому в live-режиме держите `LLM_TIMEOUT_SECONDS` ниже этого.
+- Деплой запускается пушем в `main`; если интеграция с GitHub не создаёт деплой, используйте Redeploy в панели
+  или `vercel deploy --prod`.
+
+Проверка после деплоя: `/api/health` → `{"status":"ok","llm_mode":"mock","profile_loaded":true}`, корень — HTML с `#root`.
 
 ---
 
@@ -195,7 +232,12 @@ backend/app/
     prompts.py            # system + user prompt, JSON Schema из Pydantic
     context_gap_analyzer.py  # Агент 1 + guard профиля + санитайзер контракта
     context_assembler.py  # валидация ответов, сборка final_context_payload, полнота, handoff
-backend/tests/            # 26 тестов: поток + LLM-слой
+backend/tests/            # 29 тестов: поток, LLM-слой, serverless-фолбэк
+api/
+  index.py                # вход для Vercel: FastAPI отдаётся как ASGI-app
+  requirements.txt        # зависимости функции
+vercel.json               # install/build/output + функции + rewrite'ы
+.vercelignore
 prompts/
   context_gap_analyzer.md # системный промпт Агента 1
   agent1_output_schema.json

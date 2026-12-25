@@ -231,8 +231,18 @@ export interface SessionFile {
   events: SessionEvent[]
 }
 
+// Снимок состояния сессии: страхует калибровку на serverless, где между запросами
+// может не быть общего диска (Vercel). Локально бэкенд просто читает файл сессии.
+export interface SessionSnapshot {
+  raw_query: string
+  initial_extraction: InitialExtraction
+  calibration_schema: CalibrationSchema
+  llm: LlmRunInfo | null
+}
+
 export interface CalibratePayload {
   selected_chips: Record<string, string[]>
   optional_answers: Record<string, string>
   skipped: boolean
+  session_snapshot?: SessionSnapshot
 }

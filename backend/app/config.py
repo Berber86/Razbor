@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,8 +21,14 @@ def _path_env(name: str, default: Path) -> Path:
 
 
 DATA_DIR = _path_env("RAZBOR_DATA_DIR", BASE_DIR / "data")
-SESSIONS_DIR = DATA_DIR / "sessions"
 PROFILE_PATH = DATA_DIR / "user_profile.json"
+
+# Где лежат пошаговые логи сессий. На Vercel корень проекта только для чтения,
+# пишем в /tmp (единственный writable-каталог функции); путь можно переопределить.
+_default_sessions = DATA_DIR / "sessions"
+if os.getenv("VERCEL") and not os.getenv("RAZBOR_SESSIONS_DIR"):
+    _default_sessions = Path(tempfile.gettempdir()) / "razbor" / "sessions"
+SESSIONS_DIR = _path_env("RAZBOR_SESSIONS_DIR", _default_sessions)
 PROMPTS_DIR = BASE_DIR / "prompts"
 STATIC_DIR = Path(__file__).resolve().parent / "static"  # собранный фронтенд (vite build)
 

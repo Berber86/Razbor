@@ -340,11 +340,26 @@ class StartSessionRequest(BaseModel):
         return cleaned
 
 
+class SessionSnapshot(BaseModel):
+    """Копия состояния сессии, которую клиент уже получил от /start.
+
+    Нужна только там, где между двумя запросами нет общего диска (serverless на Vercel):
+    если файл сессии недоступен, бэкенд восстанавливает шаг из этого снимка и не теряет поток.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    raw_query: str = Field(min_length=1, max_length=4000)
+    initial_extraction: InitialExtraction
+    calibration_schema: CalibrationSchema
+    llm: LLMRunInfo | None = None
+
+
 class CalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chips: dict[str, list[str]] = Field(default_factory=dict)
     optional_answers: dict[str, str] = Field(default_factory=dict)
     skipped: bool = False
+    session_snapshot: SessionSnapshot | None = None
 
     @field_validator("optional_answers")
     @classmethod

@@ -1,11 +1,17 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-// Собранный фронтенд кладётся в backend/app/static и раздаётся тем же uvicorn-процессом.
+// tsc проверяет и этот файл, а @types/node в проекте нет — объявляем только то, что нужно.
+declare const process: { env: Record<string, string | undefined> }
+
+// Локально собранный фронтенд кладётся в backend/app/static и раздаётся тем же uvicorn-процессом.
+// На Vercel (VERCEL=1) сборка идёт в web/dist — статикой занимается платформа, см. vercel.json.
+const outDir = process.env.RAZBOR_OUT_DIR ?? (process.env.VERCEL ? 'dist' : '../backend/app/static')
+
 export default defineConfig({
   plugins: [react()],
   build: {
-    outDir: '../backend/app/static',
+    outDir,
     emptyOutDir: true,
   },
   server: {
