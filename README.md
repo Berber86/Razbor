@@ -136,8 +136,8 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
 
 ## Деплой на Vercel
 
-На платформе живут две вещи: статика `web/dist` и то же FastAPI-приложение как функция `api/index.py` (ASGI-адаптер
-Mangum). Всё прописано в `vercel.json`, угадывать ничего не нужно:
+На платформе живут две вещи: статика `web/dist` и то же FastAPI-приложение как функция `api/index.py` — FastAPI отдаётся
+как ASGI-app (Vercel ищет в файле `api/` именно `app` или класс `handler`, поэтому обёртки вроде Mangum его только сбивают). Всё прописано в `vercel.json`, угадывать ничего не нужно:
 
 | шаг | значение |
 |---|---|
@@ -234,7 +234,7 @@ backend/app/
     context_assembler.py  # валидация ответов, сборка final_context_payload, полнота, handoff
 backend/tests/            # 29 тестов: поток, LLM-слой, serverless-фолбэк
 api/
-  index.py                # вход для Vercel: FastAPI под Mangum
+  index.py                # вход для Vercel: FastAPI отдаётся как ASGI-app
   requirements.txt        # зависимости функции
 vercel.json               # install/build/output + функции + rewrite'ы
 .vercelignore

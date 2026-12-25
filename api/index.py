@@ -1,9 +1,10 @@
-"""Serverless-вход для Vercel: то же FastAPI-приложение под ASGI-адаптером Mangum.
+"""Serverless-вход для Vercel.
 
-Нужен только платформе — она ищет функции в каталоге `api/` и вызывает экспортированный
-`handler`. Локально приложение запускается напрямую:
+Платформа считает файл в `api/` функцией только тогда, когда видит на верхнем уровне либо
+класс `handler(...)`, либо ASGI-приложение `app`. FastAPI уже ASGI, поэтому отдаём его напрямую:
+Mangum-обёртка здесь не нужна и только мешает автодетекту.
 
-    .venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+Локальный запуск не меняется: uvicorn backend.app.main:app.
 """
 
 from __future__ import annotations
@@ -15,9 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from mangum import Mangum  # noqa: E402  — импорт после правки sys.path
+from backend.app.main import app as _fastapi_app  # noqa: E402  — импорт после правки sys.path
 
-from backend.app.main import app as fastapi_app  # noqa: E402
-
-# lifespan="off": платформа не вызывает ASGI-startup, а store создаёт каталоги сессий лениво.
-handler = Mangum(fastapi_app, lifespan="off")
+# Имя `app` на верхнем уровне — точка входа, по ней Vercel находит функцию.
+app = _fastapi_app
