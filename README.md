@@ -155,11 +155,13 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
 - **Файловая система только для чтения.** Профиль читается из `data/user_profile.json` (попадает в бандл функции через
   `includeFiles`), логи сессий пишутся в `/tmp/razbor/sessions` — путь переопределяется `RAZBOR_SESSIONS_DIR`. Общего
   диска между инстансами нет, поэтому клиент присылает `session_snapshot` вместе с калибровкой.
-- **`USE_MOCK_LLM`** по умолчанию `true`: деплой работает без ключей и без env. Для live-режима добавьте
-  `USE_MOCK_LLM=false` в Environment Variables — ключи провайдеров браузер присылает сам (см. «Подключение реальной LLM»).
+- **`USE_MOCK_LLM`** задаётся в Environment Variables проекта. На текущем деплое включён live-режим
+  (`USE_MOCK_LLM=false`): Агент 1 ходит в реальную модель, ключ провайдера браузер присылает сам из localStorage
+  (кнопка `⚿` в шапке). Без ключа старт вернёт 400 с человеческим текстом, а не молча уйдёт в мок.
 - **Vercel Authentication** в проекте включён (`all_except_custom_domains`): пока он включён, внешний посетитель видит
   экран логина вместо приложения. Отключается в Settings → Deployment Protection.
-- **Таймаут функции** — 60 с (`maxDuration`), поэтому в live-режиме держите `LLM_TIMEOUT_SECONDS` ниже этого.
+- **Таймаут функции** — 180 с (`maxDuration` в `vercel.json`). Таймаут самого LLM-вызова — `LLM_TIMEOUT_SECONDS`
+  (по умолчанию 170): он должен срабатывать раньше лимита платформы, иначе вместо диагностики придёт 504.
 - Деплой запускается пушем в `main`; если интеграция с GitHub не создаёт деплой, используйте Redeploy в панели
   или `vercel deploy --prod`.
 

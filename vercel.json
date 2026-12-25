@@ -6,7 +6,7 @@
   "functions": {
     "api/index.py": {
       "includeFiles": "{backend/**,prompts/**,data/**}",
-      "maxDuration": 60
+      "maxDuration": 180
     }
   },
   "rewrites": [

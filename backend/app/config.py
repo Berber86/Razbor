@@ -46,6 +46,11 @@ def use_mock_llm() -> bool:
     return _truthy(os.getenv("USE_MOCK_LLM"), default=True)
 
 
+def llm_timeout_seconds() -> float:
+    """Таймаут одного вызова провайдера. Ниже лимита функции на Vercel (180 с), см. vercel.json."""
+    return float(os.getenv("LLM_TIMEOUT_SECONDS", "170"))
+
+
 def llm_model_label() -> str:
     """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
     if use_mock_llm():
