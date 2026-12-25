@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, status
 
@@ -10,12 +11,25 @@ from . import config, store
 from .schemas import (
     CalibrateRequest,
     CalibrationAnswers,
+    ProbeRequest,
+    ProbeResponse,
     SessionFile,
     StartSessionRequest,
     StartSessionResponse,
+    SwarmInitRequest,
+    SwarmInitResponse,
     utc_now,
 )
-from .services import context_assembler, context_gap_analyzer, llm_client, providers
+from .services import (
+    context_assembler,
+    context_gap_analyzer,
+    info_gain_selector,
+    llm_client,
+    providers,
+    swarm_flow,
+    swarm_generator,
+    weight_engine,
+)
 
 logger = logging.getLogger("razbor.api")
 router = APIRouter(prefix="/api", tags=["session"])
@@ -36,6 +50,58 @@ def _load_profile_or_500():
         ) from exc
 
 
+@contextmanager
+def _llm_errors():
+    """Единая карта ошибок LLM-слоя для агентов Итерации 2."""
+    try:
+        yield
+    except providers.MissingApiKey as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": str(exc), "diagnostics": exc.diagnostics},
+        ) from exc
+    except providers.ProviderConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "diagnostics": getattr(exc, "diagnostics", [])},
+        ) from exc
+    except llm_client.LLMProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": str(exc), "diagnostics": exc.diagnostics},
+        ) from exc
+    except llm_client.LLMContractError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": f"Модель вернула невалидный ответ: {exc}", "diagnostics": []},
+        ) from exc
+    except (swarm_generator.Agent2ContractError, info_gain_selector.Agent3ContractError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": str(exc), "diagnostics": []},
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+
+def _session_or_snapshot(session_id: str, snapshot: SessionFile | None) -> SessionFile:
+    """Файл сессии, а если его нет на этом инстансе — снимок, присланный клиентом."""
+    try:
+        return store.load_session(session_id)
+    except store.SessionNotFound:
+        if snapshot is None or snapshot.session_id != session_id or not store.SESSION_ID_RE.match(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}"
+            ) from None
+        logger.warning("session %s restored from client snapshot (no session file on this instance)", session_id)
+        store.touch(
+            snapshot,
+            "session_restored",
+            "Файл сессии недоступен на этом инстансе — состояние восстановлено из снимка клиента.",
+        )
+        return snapshot
+
+
 @router.get("/health")
 def health() -> dict:
     profile_ok = config.PROFILE_PATH.exists()
@@ -49,6 +115,9 @@ def health() -> dict:
         "model": config.llm_model_label(),
         "default_llm": providers.defaults(),
         "llm_timeout_seconds": config.llm_timeout_seconds(),
+        "hypotheses_counts": list(config.HYPOTHESES_COUNTS),
+        "default_hypotheses_count": config.DEFAULT_HYPOTHESES_COUNT,
+        "probe_limits": {str(n): list(weight_engine.probe_limits(n)) for n in config.HYPOTHESES_COUNTS},
         "providers": [p["id"] for p in providers.catalog()],
         "profile_loaded": profile is not None,
         "profile_user_id": profile.user_id if profile else None,
@@ -232,6 +301,85 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
     )
     store.save_session(session)
     return session
+
+
+@router.post("/session/{session_id}/swarm/init", response_model=SwarmInitResponse, tags=["swarm"])
+def swarm_init(session_id: str, payload: SwarmInitRequest) -> SwarmInitResponse:
+    """Агент 2 собирает рой N гипотез, Агент 3 сразу отдаёт зонд №1."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+    count = int(payload.hypotheses_count or session.hypotheses_count or config.DEFAULT_HYPOTHESES_COUNT)
+
+    try:
+        with _llm_errors():
+            session, runs = swarm_flow.init_swarm(session, profile, count, payload.llm)
+    except swarm_flow.SwarmNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    store.save_session(session)
+    min_probes, max_probes = weight_engine.probe_limits(count)
+    if session.current_probe is None:  # страховка контракта: init всегда отдаёт зонд
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Рой собран, но зонд не сгенерирован."
+        )
+    return SwarmInitResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        hypotheses_count=count,  # type: ignore[arg-type]
+        hypotheses_swarm=session.hypotheses_swarm,
+        probe=session.current_probe,
+        probes_used=len(session.probes_history),
+        max_probes=max_probes,
+        min_probes=min_probes,
+        llm=runs,
+    )
+
+
+@router.post("/session/{session_id}/probe", response_model=ProbeResponse, tags=["swarm"])
+def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
+    """Ответ на текущий зонд: вердикты Агента 3 → детерминированные веса → следующий зонд или итог."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    from .schemas import ProbeAnswer  # локально: не раздувать шапку импортов
+
+    profile = _load_profile_or_500()
+    answer = ProbeAnswer(
+        option_ids=payload.option_ids,
+        free_text=payload.free_text,
+        nothing_fits=payload.nothing_fits,
+    )
+    if payload.nothing_fits:
+        answer.option_ids = []
+
+    try:
+        with _llm_errors():
+            session, step, stop_reason, runs = swarm_flow.apply_probe_answer(session, profile, answer, payload.llm)
+    except swarm_flow.SwarmNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (swarm_flow.SwarmAlreadyFinished, swarm_flow.ProbeNotFound) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except swarm_flow.ProbeAnswerRejected as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "errors": exc.details},
+        ) from exc
+
+    store.save_session(session)
+    count = int(session.hypotheses_count or len(session.hypotheses_swarm) or config.DEFAULT_HYPOTHESES_COUNT)
+    min_probes, max_probes = weight_engine.probe_limits(count)
+    _ = stop_reason  # причина уже внутри diagnosis_summary и в событиях сессии
+    return ProbeResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        hypotheses_count=count,  # type: ignore[arg-type]
+        hypotheses_swarm=session.hypotheses_swarm,
+        applied=step,
+        next_probe=session.current_probe,
+        diagnosis_summary=session.diagnosis_summary,
+        probes_used=len(session.probes_history),
+        max_probes=max_probes,
+        min_probes=min_probes,
+        llm=runs,
+    )
 
 
 @router.get("/session/{session_id}", response_model=SessionFile)

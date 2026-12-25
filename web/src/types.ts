@@ -5,6 +5,104 @@ export type Urgency = 'low' | 'medium' | 'high' | 'critical'
 
 export type LLMProviderId = 'hydra' | 'openrouter' | 'routerai'
 
+/** ── Итерация 2: рой гипотез, зонды, веса ── */
+export type SwarmSlice =
+  | 'reality_and_resources'
+  | 'strategy_and_mechanics'
+  | 'attribution_and_illusions'
+  | 'hidden_context_and_payoff'
+export type HypothesisStatus = 'active' | 'eliminated' | 'winner'
+export type HypothesesCount = 8 | 16 | 32
+export type ProbeType = 'provocation_cards' | 'direct_fork'
+export type Verdict = 'refute_hard' | 'refute_soft' | 'neutral' | 'support_soft' | 'support_hard'
+
+export interface SwarmHypothesis {
+  id: string
+  slice: SwarmSlice
+  title: string
+  description: string
+  weight: number
+  previous_weight: number
+  status: HypothesisStatus
+  initial_priority: number
+  profile_anchor: string | null
+}
+
+export interface ProbeOption {
+  id: string
+  label: string
+  target_hypothesis_ids: string[]
+}
+
+export interface Probe {
+  step: number
+  probe_type: ProbeType
+  question: string
+  why_this_split: string
+  options: ProbeOption[]
+  target_hypothesis_ids: string[]
+  allow_free_text: boolean
+}
+
+export interface WeightUpdate {
+  hypothesis_id: string
+  verdict: Verdict
+  multiplier: number
+  weight_before: number
+  weight_after: number
+  eliminated: boolean
+}
+
+export interface ProbeAnswerPayload {
+  option_ids: string[]
+  free_text: string
+  nothing_fits: boolean
+}
+
+export interface ProbeStep {
+  step: number
+  probe: Probe
+  answer: ProbeAnswerPayload
+  read: string
+  weight_updates: WeightUpdate[]
+  at: string
+}
+
+export interface DiagnosisSummary {
+  status: 'completed_early' | 'max_probes_reached'
+  winner_ids: string[]
+  reason: string
+  probes_used: number
+  active_left: number
+  finished_at: string
+}
+
+export interface SwarmInitResponse {
+  session_id: string
+  stage: string
+  hypotheses_count: HypothesesCount
+  hypotheses_swarm: SwarmHypothesis[]
+  probe: Probe
+  probes_used: number
+  max_probes: number
+  min_probes: number
+  llm: LlmRunInfo[]
+}
+
+export interface ProbeAnswerResponse {
+  session_id: string
+  stage: string
+  hypotheses_count: HypothesesCount
+  hypotheses_swarm: SwarmHypothesis[]
+  applied: ProbeStep
+  next_probe: Probe | null
+  diagnosis_summary: DiagnosisSummary | null
+  probes_used: number
+  max_probes: number
+  min_probes: number
+  llm: LlmRunInfo[]
+}
+
 export interface ProviderInfo {
   id: string
   label: string
@@ -41,6 +139,9 @@ export interface Health {
   status: string
   llm_mode: 'mock' | 'live'
   model: string
+  hypotheses_counts?: HypothesesCount[]
+  default_hypotheses_count?: HypothesesCount
+  probe_limits?: Record<string, [number, number]>
   default_llm?: { provider: string; model: string }
   providers?: string[]
   profile_loaded: boolean
@@ -228,6 +329,11 @@ export interface SessionFile {
   calibration_schema: CalibrationSchema | null
   calibration_answers: CalibrationAnswers | null
   final_context_payload: FinalContextPayload | null
+  hypotheses_count?: HypothesesCount | null
+  hypotheses_swarm?: SwarmHypothesis[]
+  current_probe?: Probe | null
+  probes_history?: ProbeStep[]
+  diagnosis_summary?: DiagnosisSummary | null
   events: SessionEvent[]
 }
 

@@ -1,10 +1,14 @@
 import type {
   CalibratePayload,
   Health,
+  HypothesesCount,
   LLMRequestSettings,
+  ProbeAnswerPayload,
+  ProbeAnswerResponse,
   ProvidersCatalog,
   SessionFile,
   StartResponse,
+  SwarmInitResponse,
 } from './types'
 
 const BASE = '/api'
@@ -81,4 +85,31 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getSession: (sessionId: string) => request<SessionFile>(`/session/${sessionId}`),
+
+  // ── Итерация 2 ──
+  initSwarm: (
+    sessionId: string,
+    hypothesesCount: HypothesesCount,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<SwarmInitResponse>(`/session/${sessionId}/swarm/init`, {
+      method: 'POST',
+      body: JSON.stringify({
+        hypotheses_count: hypothesesCount,
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
+
+  answerProbe: (
+    sessionId: string,
+    answer: ProbeAnswerPayload,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<ProbeAnswerResponse>(`/session/${sessionId}/probe`, {
+      method: 'POST',
+      body: JSON.stringify({ ...answer, ...(llm ? { llm } : {}), ...(snapshot ? { session_snapshot: snapshot } : {}) }),
+    }),
 }
