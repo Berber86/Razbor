@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "profile_updated_at": "2026-12-20T00:00:00+00:00",
+  "traits_and_cognitive": [
+    {
+      "id": "trait-overthinker",
+      "label": "Гиперанализ вместо действия",
+      "confidence": 0.91
+    },
+    {
+      "id": "trait-pleaser",
+      "label": "Склонен к угодничеству перед авторитетами",
+      "confidence": 0.78
+    },
+    {
+      "id": "trait-contrarian",
+      "label": "Остро реагирует на давление — включает контр-атаку или ступор",
+      "confidence": 0.66
+    },
+    {
+      "id": "trait-optimism-bias",
+      "label": "Систематически недооценивает сроки и риски",
+      "confidence": 0.83
+    }
+  ],
+  "life_nuances": [
+    {
+      "id": "nuance-finances",
+      "category": "finance",
+      "fact": "Финансовая подушка — около 2 месяцев расходов, без источника пополнения.",
+      "impact_weight": 0.9,
+      "expires_at": "2027-06-01T00:00:00+00:00"
+    },
+    {
+      "id": "nuance-dependents",
+      "category": "family",
+      "fact": "На иждивении двое детей, партнёр в декрете до конца года.",
+      "impact_weight": 0.95,
+      "expires_at": "2026-12-31T00:00:00+00:00"
+    },
+    {
+      "id": "nuance-energy",
+      "category": "health",
+      "fact": "Энергия на исходе: хронический недосып, первые признаки выгорания.",
+      "impact_weight": 0.8,
+      "expires_at": "2027-03-01T00:00:00+00:00"
+    },
+    {
+      "id": "nuance-decider",
+      "category": "decision-power",
+      "fact": "Реально решает не он: ключевые решения по деньгам принимает партнёр.",
+      "impact_weight": 0.7,
+      "expires_at": "2027-01-01T00:00:00+00:00"
+    }
+  ],
+  "contradictions_and_defenses": [
+    {
+      "id": "contradiction-action",
+      "declared": "Я хочу всё бросить и начать своё дело",
+      "observed_pattern": "Уже 3 года 'готовится' и не сделал ни одного шага к запуску",
+      "defense_mechanism": "Рационализация: 'сейчас неподходящий момент'"
+    },
+    {
+      "id": "contradiction-boundaries",
+      "declared": "Я умею говорить 'нет'",
+      "observed_pattern": "Берёт сверхурочные, которые не оплачивают, из страха испортить отношения",
+      "defense_mechanism": "Угодничество под маской 'я просто ответственный'"
+    }
+  ],
+  "blind_spots": [
+    {
+      "id": "blind-secondary-gain",
+      "domain": "career",
+      "note": "Подозрение: статус 'загруженного профессионала' даёт ему социальное одобрение, поэтому он бессознательно держит перегруз."
+    },
+    {
+      "id": "blind-control",
+      "domain": "relationships",
+      "note": "Подозрение: жалобы на партнёра могут быть способом не брать на себя ответственность за общие решения."
+    },
+    {
+      "id": "blind-identity",
+      "domain": "life-decision",
+      "note": "Подозрение: 'поиск себя' используется как вечная отсрочка взрослых обязательств."
+    }
+  ]
+}
