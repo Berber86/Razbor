@@ -101,7 +101,15 @@ export default function App() {
     setBusy(true)
     setError(null)
     try {
-      const response = await api.calibrate(start.session_id, payload)
+      const response = await api.calibrate(start.session_id, {
+        ...payload,
+        session_snapshot: {
+          raw_query: start.raw_query,
+          initial_extraction: start.initial_extraction,
+          calibration_schema: start.calibration_schema,
+          llm: start.llm ?? null,
+        },
+      })
       setSession(response)
       setStep('result')
     } catch (unknown) {
