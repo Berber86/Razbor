@@ -9,8 +9,12 @@ from fastapi import APIRouter, HTTPException, status
 
 from . import config, store
 from .schemas import (
+    DOSSIER_BLOCK_IDS,
     CalibrateRequest,
     CalibrationAnswers,
+    DossierGenerateRequest,
+    DossierReactRequest,
+    DossierResponse,
     ProbeRequest,
     ProbeResponse,
     SessionFile,
@@ -23,6 +27,8 @@ from .schemas import (
 from .services import (
     context_assembler,
     context_gap_analyzer,
+    dossier_flow,
+    dossier_generator,
     info_gain_selector,
     llm_client,
     providers,
@@ -75,7 +81,11 @@ def _llm_errors():
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"message": f"Модель вернула невалидный ответ: {exc}", "diagnostics": []},
         ) from exc
-    except (swarm_generator.Agent2ContractError, info_gain_selector.Agent3ContractError) as exc:
+    except (
+        swarm_generator.Agent2ContractError,
+        info_gain_selector.Agent3ContractError,
+        dossier_generator.Agent4ContractError,
+    ) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"message": str(exc), "diagnostics": []},
@@ -123,7 +133,8 @@ def health() -> dict:
         "profile_user_id": profile.user_id if profile else None,
         "sessions_dir": str(config.SESSIONS_DIR),
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
-        "stage": "01_context_collection",
+        "dossier_block_ids": list(DOSSIER_BLOCK_IDS),
+        "stage": "03_dossier",
     }
 
 
@@ -378,6 +389,75 @@ def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
         probes_used=len(session.probes_history),
         max_probes=max_probes,
         min_probes=min_probes,
+        llm=runs,
+    )
+
+
+@router.post("/session/{session_id}/dossier/generate", response_model=DossierResponse, tags=["dossier"])
+def dossier_generate(session_id: str, payload: DossierGenerateRequest) -> DossierResponse:
+    """Агент 4 собирает стратегическое досье из контекста, роя и истории зондов."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, runs, cached = dossier_flow.generate_dossier(session, profile, payload.llm)
+    except dossier_flow.DossierNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if session.dossier is None:  # страховка контракта: успешный синтез всегда даёт досье
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Досье не собралось: пустой результат Агента 4."
+        )
+    store.save_session(session)
+    return DossierResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        dossier=session.dossier,
+        llm=runs,
+        cached=cached,
+    )
+
+
+@router.post(
+    "/session/{session_id}/dossier/block/{block_id}/react",
+    response_model=DossierResponse,
+    tags=["dossier"],
+)
+def dossier_react(session_id: str, block_id: str, payload: DossierReactRequest) -> DossierResponse:
+    """Подтверждение, углубление или оспаривание блока. Каждая реакция остаётся в файле сессии."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, block, interaction, runs = dossier_flow.react_to_block(
+                session,
+                profile,
+                block_id,
+                payload.action,
+                payload.user_note,
+                payload.llm,
+            )
+    except (dossier_flow.DossierNotReady, dossier_flow.DossierMissing) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except dossier_flow.DossierBlockNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except dossier_flow.DossierActionRejected as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "errors": exc.details},
+        ) from exc
+
+    if session.dossier is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Досье пропало из сессии.")
+    store.save_session(session)
+    return DossierResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        dossier=session.dossier,
+        block=block,
+        interaction=interaction,
         llm=runs,
     )
 

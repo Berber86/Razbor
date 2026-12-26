@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION = "1.0.0"
 
@@ -58,6 +58,36 @@ HypothesesCount = Literal[8, 16, 32]
 ProbeType = Literal["provocation_cards", "direct_fork"]
 Verdict = Literal["refute_hard", "refute_soft", "neutral", "support_soft", "support_hard"]
 StopStatus = Literal["completed_early", "max_probes_reached"]
+
+# ── Итерация 3: стратегическое досье и его оспаривание ──────────────────────
+DossierBlockId = Literal[
+    "verdict",
+    "reality_vs_strategy",
+    "self_deception",
+    "hidden_context",
+    "leverage_action",
+]
+DossierStatus = Literal["pending", "ready"]
+DossierFeedback = Literal["hit", "challenged"]
+DossierAction = Literal["hit", "deep_dive", "challenge"]
+DossierInteractionType = Literal["challenge", "deep_dive"]
+# вердикт кросс-экзамена: сопротивление пользователя или промах модели
+CrossExamMode = Literal["resistance", "model_miss"]
+
+DOSSIER_BLOCK_IDS: tuple[str, ...] = (
+    "verdict",
+    "reality_vs_strategy",
+    "self_deception",
+    "hidden_context",
+    "leverage_action",
+)
+DOSSIER_BLOCK_TITLES: dict[str, str] = {
+    "verdict": "Вердикт: истинный источник боли",
+    "reality_vs_strategy": "Конфликт реальности и стратегии",
+    "self_deception": "Анатомия ловушки и самообмана",
+    "hidden_context": "Скрытый контекст и вторичная выгода",
+    "leverage_action": "Стратегический рычаг",
+}
 
 
 def utc_now() -> datetime:
@@ -471,6 +501,7 @@ class SessionFile(BaseModel):
         "swarm_ready",
         "probing",
         "diagnosed",
+        "dossier_ready",
     ] = "initial_analysis"
     raw_query: str
     llm: LLMRunInfo | None = None
@@ -484,6 +515,8 @@ class SessionFile(BaseModel):
     current_probe: Probe | None = None
     probes_history: list[ProbeStep] = Field(default_factory=list)
     diagnosis_summary: DiagnosisSummary | None = None
+    # ── Итерация 3 ──
+    dossier: "Dossier | None" = None
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -610,4 +643,151 @@ class ProbeResponse(BaseModel):
     probes_used: int
     max_probes: int
     min_probes: int
+    llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 4. Итерация 3: стратегическое досье Агента 4 (Tough_Strategist)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class DossierInteraction(BaseModel):
+    """Дочернее уточнение по блоку: углубление или разбор возражения."""
+
+    type: DossierInteractionType
+    user_note: str | None = Field(default=None, max_length=1200)
+    strategist_reply: str = Field(description="Ответ стратега: markdown, без воды")
+    updated_content: str | None = Field(
+        default=None, description="Новая редакция блока, если стратег признал промах модели"
+    )
+    mode: CrossExamMode | None = Field(default=None, description="Вердикт кросс-экзамена, только для challenge")
+    timestamp: datetime = Field(default_factory=utc_now)
+
+
+class DossierBlock(BaseModel):
+    """Один смысловой блок досье с реакцией пользователя и тредом уточнений."""
+
+    id: DossierBlockId
+    title: str = Field(min_length=3, max_length=120)
+    content: str = Field(min_length=40, max_length=6000)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=8)
+    feedback: DossierFeedback | None = None
+    interactions: list[DossierInteraction] = Field(default_factory=list)
+
+
+class Dossier(BaseModel):
+    """Досье сессии: ровно пять блоков в фиксированном порядке."""
+
+    status: DossierStatus = "pending"
+    generated_at: datetime | None = None
+    strategist_note: str = Field(default="", max_length=400)
+    blocks: list[DossierBlock] = Field(default_factory=list)
+
+    def block(self, block_id: str) -> DossierBlock:
+        for item in self.blocks:
+            if item.id == block_id:
+                return item
+        raise KeyError(block_id)
+
+
+class Agent4Block(BaseModel):
+    """Блок в том виде, в котором его возвращает LLM."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: DossierBlockId
+    title: str = Field(min_length=3, max_length=120, description="Жёсткий заголовок блока")
+    content: str = Field(
+        min_length=120,
+        max_length=4000,
+        description="Markdown: абзацы, короткие списки, **акценты**. Без общих советов.",
+    )
+    evidence_refs: list[str] = Field(
+        min_length=1,
+        max_length=8,
+        description="Короткие ссылки на факты: калибровка.deadline, профиль.contradictions_and_defenses.C1, зонд.2, гипотеза.H03",
+    )
+
+
+class Agent4DossierOutput(BaseModel):
+    """Контракт Агента 4 в режиме синтеза досье. Пять блоков проверяет фабрика схемы."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    strategist_note: str = Field(default="", max_length=300, description="Одна жёсткая строка о том, что видно в целом")
+    blocks: list[Agent4Block] = Field(default_factory=list)
+
+
+class Agent4DeepDiveOutput(BaseModel):
+    """Контракт Агента 4 в режиме углубления одного блока."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    strategist_reply: str = Field(
+        min_length=120,
+        max_length=4000,
+        description="Углублённый разбор: механика, сценарий провала/выхода, острый проверочный вопрос",
+    )
+    updated_content: str | None = Field(default=None, max_length=4000)
+
+
+class Agent4CrossExamOutput(BaseModel):
+    """Контракт Агента 4 в режиме разбора возражения (Cross-Examination)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    verdict: CrossExamMode
+    strategist_reply: str = Field(min_length=120, max_length=4000)
+    updated_content: str | None = Field(
+        default=None,
+        description="Новая редакция блока — обязательна при verdict=model_miss, иначе null",
+    )
+
+    @model_validator(mode="after")
+    def _require_rewrite(self) -> "Agent4CrossExamOutput":
+        # промах модели без новой редакции — невалидный ответ: ремонт-ретрай попросит переписать блок
+        if self.verdict == "model_miss" and not (self.updated_content and len(self.updated_content.strip()) >= 120):
+            raise ValueError("verdict=model_miss требует updated_content — полную новую редакцию блока (>= 120 знаков)")
+        return self
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 5.6. HTTP-контракты Итерации 3
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class DossierGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = Field(
+        default=None,
+        description="Состояние сессии с клиента: страховка для serverless, где нет общего диска",
+    )
+
+
+class DossierReactRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: DossierAction
+    user_note: str | None = Field(default=None, max_length=1200)
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+    @field_validator("user_note")
+    @classmethod
+    def _strip_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class DossierResponse(BaseModel):
+    session_id: str
+    stage: str
+    dossier: Dossier
+    block: DossierBlock | None = Field(default=None, description="Блок, к которому было применено действие")
+    interaction: DossierInteraction | None = Field(default=None, description="Новое уточнение, если оно было")
+    cached: bool = Field(default=False, description="Досье уже было собрано — LLM повторно не вызывалась")
     llm: list[LLMRunInfo] = Field(default_factory=list)

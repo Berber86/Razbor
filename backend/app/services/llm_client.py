@@ -176,6 +176,7 @@ def _call_real_llm(
     json_schema: dict[str, Any],
     settings: LLMSettings | None,
     timeout_seconds: float | None = None,
+    max_tokens: int | None = None,
 ) -> RawCall:
     """Реальный вызов провайдера. Ключ берётся из запроса, иначе из env-фолбэка."""
     provider = providers.resolve_provider(settings.provider if settings else None)
@@ -199,7 +200,7 @@ def _call_real_llm(
     # иначе платформа убьёт запрос и пользователь получит 504 без диагностики.
     # Агенты 2/3 просят меньший бюджет: за один HTTP-запрос они ходят в LLM дважды.
     timeout = timeout_seconds or config.llm_timeout_seconds()
-    max_tokens = int(os.getenv("LLM_MAX_TOKENS", "4096"))
+    max_tokens = max_tokens or int(os.getenv("LLM_MAX_TOKENS", "4096"))
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.45"))
 
     attempted: list[str] = []
@@ -425,6 +426,7 @@ class LLMClient:
         schema_model: type[SchemaT] | None = None,
         settings: LLMSettings | None = None,
         timeout_seconds: float | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResult:
         started = time.perf_counter()
         mode = "mock" if config.use_mock_llm() else "live"
@@ -441,7 +443,7 @@ class LLMClient:
                         response_format="mock",
                     )
                 else:
-                    raw = _call_real_llm(system_prompt, prompt, json_schema, settings, timeout_seconds)
+                    raw = _call_real_llm(system_prompt, prompt, json_schema, settings, timeout_seconds, max_tokens)
 
                 payload = _extract_json(raw.text)
                 data = (
@@ -490,7 +492,8 @@ def call_structured(
     schema_model: type[SchemaT] | None = None,
     settings: LLMSettings | None = None,
     timeout_seconds: float | None = None,
+    max_tokens: int | None = None,
 ) -> LLMResult:
     return _default_client.call_structured(
-        system_prompt, user_prompt, json_schema, schema_model, settings, timeout_seconds
+        system_prompt, user_prompt, json_schema, schema_model, settings, timeout_seconds, max_tokens
     )
