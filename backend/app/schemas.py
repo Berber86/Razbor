@@ -441,6 +441,7 @@ class ConstraintEntry(BaseModel):
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
     source: Literal["calibration", "profile"]
     answered: bool = True
+    status: Literal["confirmed", "not_provided"] = "confirmed"
     note: str | None = None
 
 
@@ -460,6 +461,26 @@ class OpenAnswerRead(BaseModel):
     answer: str | None = None
     probes: str
     read: str
+
+
+NOT_PROVIDED_STATUS = "NOT_PROVIDED_BY_USER"
+
+
+class NotProvidedField(BaseModel):
+    """Пропуск в калибровке, сериализованный явно.
+
+    Ключевая идея фикс-итерации: «пользователь не ответил» — это неизвестность,
+    а не ноль и не отрицательный факт. Поле нельзя молча выкидывать из контекста.
+    """
+
+    field: str = Field(description="id группы чипсов или открытого вопроса")
+    parameter: str = Field(description="Человеческое название параметра или текст вопроса")
+    kind: Literal["calibration_chip", "open_question"]
+    status: Literal["NOT_PROVIDED_BY_USER"] = NOT_PROVIDED_STATUS
+    meaning: str = (
+        "Пользователь не указал данные. НЕ считать нулем, отсутствием или отрицательным ответом: "
+        "это неизвестность, которую нельзя достраивать за него."
+    )
 
 
 class Completeness(BaseModel):
@@ -482,6 +503,10 @@ class FinalContextPayload(BaseModel):
     linguistic_flags: list[LinguisticMarker] = Field(default_factory=list)
     contradictions_in_play: list[ProfileContradiction] = Field(default_factory=list)
     open_answers: list[OpenAnswerRead] = Field(default_factory=list)
+    not_provided: list[NotProvidedField] = Field(
+        default_factory=list,
+        description="Пропущенные параметры и пустые открытые вопросы со статусом NOT_PROVIDED_BY_USER",
+    )
     remaining_unknowns: list[str] = Field(default_factory=list)
     completeness: Completeness
     handoff_notes: list[str] = Field(default_factory=list, description="Что следующему этапу нельзя предполагать и что проверять первым")
@@ -525,6 +550,10 @@ class ProbeOption(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_]{2,32}$")
     label: str = Field(min_length=3, max_length=180)
     target_hypothesis_ids: list[str] = Field(default_factory=list)
+    linked_hypothesis_ids: list[str] = Field(
+        default_factory=list,
+        description="Гипотезы, которые эта карточка представляет: выбор карточки подтверждает их, отказ — ослабляет",
+    )
 
 
 class Probe(BaseModel):

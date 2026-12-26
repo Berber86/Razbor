@@ -89,6 +89,17 @@ def agent2_system_prompt() -> str:
     return _with_schema(base, Agent2Output.model_json_schema())
 
 
+def not_provided_payload(context: FinalContextPayload) -> str:
+    """Явный блок пропусков: агенты обязаны видеть их как неизвестность, а не как ноль."""
+    if not context.not_provided:
+        return "[]  # пропусков нет: все параметры калибровки и открытые вопросы заполнены"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.not_provided],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
@@ -102,6 +113,8 @@ def agent2_user_prompt(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## ПАРАМЕТРЫ РОЯ\n"
         f"total_count: {total_count}\n"
         f"per_slice: {per_slice}\n\n"
@@ -110,6 +123,8 @@ def agent2_user_prompt(
         "## НАПОМИНАНИЕ\n"
         f"Нужно ровно {total_count} гипотез: по {per_slice} на каждый из 4 срезов, без дублей и без банальностей. "
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
+        "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
+        "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
         "Верни только JSON по схеме."
     )
 
@@ -178,11 +193,14 @@ def agent3_probe_user_prompt(
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_history_as_prompt_json(history)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## ГРАНИЦЫ ЦИКЛА\n"
         f"step: {step}\n"
         f"min_probes: {min_probes}\n"
         f"max_probes: {max_probes}\n\n"
         "## НАПОМИНАНИЕ\n"
+        "Пропуск в калибровке — неизвестность: проверяй параметр, а не утверждай, что его нет. "
         "Твой зонд должен расколоть массу верхних гипотез, а не хвоста. "
         "Если активных много и они близки по весу — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
@@ -197,12 +215,26 @@ def agent3_verdicts_user_prompt(
     swarm: list[SwarmHypothesis],
 ) -> str:
     living = [h for h in swarm if h.status == "active"]
+    chosen_labels = [
+        option.label for option in probe.options if option.id in set(answer.get("option_ids") or [])
+    ]
+    not_chosen = [
+        {"option_id": option.id, "label": option.label, "linked_hypothesis_ids": option.target_hypothesis_ids}
+        for option in probe.options
+        if option.id not in set(answer.get("option_ids") or [])
+    ]
     return (
         "## РЕЖИМ\n\nverdicts\n\n"
         "## ЗОНД (JSON)\n"
         f"{json.dumps(probe.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ОТВЕТ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{json.dumps(answer, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## ВЫБРАННЫЕ КАРТОЧКИ / ВАРИАНТЫ\n"
+        f"{json.dumps(chosen_labels, ensure_ascii=False)}\n\n"
+        "## НЕВЫБРАННЫЕ ВАРИАНТЫ (их гипотезы обязаны ослабнуть, а не остаться neutral)\n"
+        f"{json.dumps(not_chosen, ensure_ascii=False)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
@@ -210,7 +242,11 @@ def agent3_verdicts_user_prompt(
         "## НАПОМИНАНИЕ\n"
         "Оцени только те гипотезы, которые действительно затронуты ответом, дискретными вердиктами. "
         "Дробей не считай, их посчитает бэкенд. support_hard — максимум двум гипотезам. "
-        "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. Верни только JSON по схеме verdicts."
+        "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. "
+        "Правила жёсткие: гипотезы выбранных карточек — support_soft/support_hard; гипотезы невыбранных "
+        "карточек — refute_soft/refute_hard, никогда neutral; при `partial` с текстом, отрицающим причину "
+        "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
+        "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. Верни только JSON по схеме verdicts."
     )
 
 

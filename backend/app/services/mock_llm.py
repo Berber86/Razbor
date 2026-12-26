@@ -1138,6 +1138,23 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
                 }
             )
 
+    # Пропуски калибровки — неизвестность, а не ноль: не утверждаем «денег нет».
+    not_provided = context.get("not_provided") or []
+    np_text = " ".join(
+        f"{item.get('parameter', '')} {item.get('field', '')}"
+        for item in not_provided
+        if isinstance(item, dict)
+    ).lower()
+    if any(key in np_text for key in ("подушк", "runway", "финанс", "деньг", "plan_b", "downside", "план б")):
+        for hypothesis in hypotheses:
+            if hypothesis["slice"] == "reality_and_resources" and hypothesis["title"].startswith("Денег ровно"):
+                hypothesis["title"] = "Запас может быть меньше цены ошибки"
+                hypothesis["description"] = (
+                    "Пользователь не указал финансовую подушку (NOT_PROVIDED_BY_USER): это неизвестность, "
+                    "а не ноль. Версия проверяет, хватает ли запаса на один заход."
+                )
+                break
+
     domain = str(context.get("domain") or "решение")
     return {
         "swarm_note": (
@@ -1170,6 +1187,7 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
                 "id": f"card_{index + 1}",
                 "label": str(card.get("title", ""))[:180],
                 "target_hypothesis_ids": [str(card.get("id"))],
+                "linked_hypothesis_ids": [str(card.get("id"))],
             }
             for index, card in enumerate(living[:3])
         ]
@@ -1191,21 +1209,52 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
         "why_this_split": "Лидер по весу проверяется напрямую: один ответ либо подтверждает его, либо сносит.",
         "target_hypothesis_ids": [str(target.get("id"))],
         "options": [
-            {"id": "hit", "label": "Попал в точку", "target_hypothesis_ids": [str(target.get("id"))]},
-            {"id": "partial", "label": "Частично", "target_hypothesis_ids": [str(target.get("id"))]},
-            {"id": "miss", "label": "Вообще мимо", "target_hypothesis_ids": [str(target.get("id"))]},
+            {
+                "id": oid,
+                "label": label,
+                "target_hypothesis_ids": [str(target.get("id"))],
+                "linked_hypothesis_ids": [str(target.get("id"))],
+            }
+            for oid, label in (("hit", "Попал в точку"), ("partial", "Частично"), ("miss", "Вообще мимо"))
         ],
     }
+
+
+def _match_hypotheses_by_text(text: str, active: list[dict[str, Any]], limit: int = 2) -> list[str]:
+    """Какому механизму соответствует свободный текст: пересечение стемов с заголовком/описанием."""
+    text_stems = _stems(text)
+    if not text_stems:
+        return []
+    scored: list[tuple[int, str]] = []
+    for item in active:
+        hid = str(item.get("id"))
+        body_stems = _stems(f"{item.get('title', '')} {item.get('description', '')}")
+        overlap = len(text_stems & body_stems)
+        if overlap >= 2:
+            scored.append((overlap, hid))
+    scored.sort(reverse=True)
+    return [hid for _, hid in scored[:limit]]
+
+
+def _card_links(option: dict[str, Any]) -> list[str]:
+    """Кого представляет карточка: новое linked-поле, иначе старое target-поле."""
+    linked = [str(hid) for hid in (option.get("linked_hypothesis_ids") or [])]
+    return linked or [str(hid) for hid in (option.get("target_hypothesis_ids") or [])]
 
 
 def _verdicts_payload(user_prompt: str) -> dict[str, Any]:
     probe = _json_block(PROBE_JSON_RE, user_prompt, {})
     answer = _json_block(ANSWER_JSON_RE, user_prompt, {})
+    probe_type = str(probe.get("probe_type") or "provocation_cards")
     targets = [str(hid) for hid in (probe.get("target_hypothesis_ids") or [])]
     options = probe.get("options") or []
     chosen = [str(oid) for oid in (answer.get("option_ids") or [])]
     free_text = str(answer.get("free_text") or "").strip()
     nothing_fits = bool(answer.get("nothing_fits"))
+    active = _json_block(ACTIVE_JSON_RE, user_prompt, [])
+    if not isinstance(active, list):
+        active = []
+    active = [item for item in active if isinstance(item, dict)]
 
     verdicts: list[dict[str, Any]] = []
 
@@ -1214,51 +1263,94 @@ def _verdicts_payload(user_prompt: str) -> dict[str, Any]:
             verdicts.append({"hypothesis_id": hypothesis_id, "verdict": verdict, "note": note})
 
     if nothing_fits:
+        if probe_type == "provocation_cards":
+            for option in options:
+                for hid in _card_links(option):
+                    add(hid, "refute_hard", "Ни одна карточка не подошла: предложенные механизмы отвергнуты")
+            return {
+                "read": "Ни одна карточка не подошла: все предложенные механизмы отвергнуты, ось раскола нужно менять.",
+                "verdicts": verdicts,
+                "next_focus": "сменить ось раскола — предложенные механизмы не объясняют ситуацию",
+            }
         for hid in targets:
-            add(hid, "refute_hard", "Ни один вариант не подошёл")
+            add(hid, "refute_hard", "Развилка промахнулась: проверяемая версия отвергнута")
         return {
             "read": "Ни один вариант не подошёл: развилка промахнулась мимо реальной причины.",
             "verdicts": verdicts,
             "next_focus": "сменить ось раскола — проверенные механизмы не объясняют ситуацию",
         }
 
-    if not chosen:
-        if free_text:
-            for hid in targets[:2]:
-                add(hid, "support_soft", "Свой вариант пользователя частично совпал")
+    if probe_type == "provocation_cards":
+        offered: dict[str, str] = {}
+        for option in options:
+            for hid in _card_links(option):
+                offered.setdefault(hid, str(option.get("id")))
+        chosen_links = {hid for option in options if str(option.get("id")) in chosen for hid in _card_links(option)}
+
+        if not chosen:
+            # «свой вариант»: карточки отвергнуты, текст может подтвердить часть роя
+            for hid in offered:
+                if hid in chosen_links:
+                    continue
+                add(hid, "refute_soft", "Пользователь написал свой вариант вместо карточек")
+            matched = _match_hypotheses_by_text(free_text, active, limit=2)
+            for hid in matched:
+                if hid not in chosen_links:
+                    add(hid, "support_soft", "Свой текст пользователя совпал с этим механизмом")
+            read = "Пользователь отверг все карточки и сформулировал свой вариант"
+            if free_text:
+                read += f": «{free_text[:80]}»"
             return {
-                "read": f"Свой вариант «{free_text[:80]}» частично совпал с проверяемой версией.",
+                "read": read + ". Предложенные механизмы ослабли, сигнал ушёл по тексту.",
                 "verdicts": verdicts,
-                "next_focus": "уточнить, какая часть версии подтвердилась",
+                "next_focus": "проверить версию из свободного текста напрямую",
             }
-        return {
-            "read": "Ответ без выбора варианта: сигнала нет, веса не двигаются.",
-            "verdicts": [],
-            "next_focus": "повторить раскол в более узкой формулировке",
-        }
 
-    hit_targets: list[str] = []
-    chosen_labels: list[str] = []
-    for option in options:
-        if str(option.get("id")) not in chosen:
-            continue
-        chosen_labels.append(str(option.get("label", "")))
-        for hid in option.get("target_hypothesis_ids") or []:
-            hid = str(hid)
-            if hid not in hit_targets:
-                hit_targets.append(hid)
+        chosen_labels: list[str] = []
+        for option in options:
+            if str(option.get("id")) in chosen:
+                chosen_labels.append(str(option.get("label", "")))
+        for hid in offered:
+            if hid in chosen_links:
+                add(hid, "support_hard", "Выбранная карточка прямо указывает на этот механизм")
+            else:
+                add(hid, "refute_soft", "Карточку не выбрали — механизм отклонён в пользу другого")
+        labels = "; ".join(chosen_labels)[:160]
+        read = f"Выбрано: «{labels}». Карточки-конкуренты ослабли, выбранный механизм подтверждён."
+        if free_text:
+            read += f" Свой текст: «{free_text[:80]}»."
+        return {"read": read, "verdicts": verdicts, "next_focus": "проверить оставшуюся верхнюю гипотезу напрямую"}
 
-    for hid in targets:
-        if hid in hit_targets:
-            add(hid, "support_hard", "Выбранный вариант прямо указывает на этот механизм")
-        else:
-            add(hid, "refute_soft", "Выбор ушёл от этой версии")
+    # direct_fork: цели берутся из самого зонда
+    targets = targets or [hid for option in options for hid in _card_links(option)]
+    targets = list(dict.fromkeys(targets))
+    chosen_set = set(chosen)
+    matched = _match_hypotheses_by_text(free_text, active, limit=2) if free_text else []
 
-    labels = "; ".join(chosen_labels)[:160]
-    read = f"Выбрано: «{labels}». Проверяемые версии разошлись: одна подтвердилась, остальные ослабли."
-    if free_text:
-        read += f" Свой текст: «{free_text[:80]}»."
-    return {"read": read, "verdicts": verdicts, "next_focus": "проверить оставшуюся верхнюю гипотезу напрямую"}
+    if "hit" in chosen_set:
+        for hid in targets:
+            add(hid, "support_hard", "Пользователь подтвердил развилку")
+        read = "Пользователь попал в точку: проверяемая версия подтверждена."
+    elif "miss" in chosen_set:
+        for hid in targets:
+            add(hid, "refute_hard", "Пользователь отверг развилку целиком")
+        read = "Развилка промахнулась: проверяемая версия отвергнута."
+    else:
+        # «Частично»: буст только тому, что подтверждает текст, цель — максимум neutral
+        for hid in targets:
+            add(hid, "neutral", "«Частично» без подтверждения конкретной причины — цель не растёт")
+        for hid in matched:
+            if hid not in targets:
+                add(hid, "support_soft", "Свободный текст подтверждает именно этот механизм")
+        read = "«Частично»: основная причина из вопроса не подтверждена"
+        if free_text:
+            read += f", текст «{free_text[:80]}» указывает на другой механизм"
+        read += "."
+
+    if free_text and matched:
+        for hid in matched:
+            add(hid, "support_soft", "Свободный текст совпал с этим механизмом")
+    return {"read": read, "verdicts": verdicts, "next_focus": "уточнить, какой механизм подтвердил текст"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

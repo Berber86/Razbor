@@ -112,7 +112,7 @@ def apply_probe_answer(
         raise ProbeAnswerRejected("Нужен ответ: выбери вариант, нажми «всё мимо» или напиши три слова.")
 
     count = session.hypotheses_count or len(session.hypotheses_swarm) or config.DEFAULT_HYPOTHESES_COUNT
-    verdicts_output, run_eval, verdicts = info_gain_selector.evaluate_answer(
+    verdicts_output, run_eval, verdicts, guard_notes = info_gain_selector.evaluate_answer(
         context, probe, answer, session.hypotheses_swarm, settings
     )
 
@@ -125,6 +125,12 @@ def apply_probe_answer(
         weight_updates=updates,
     )
     session.probes_history.append(step)
+    if guard_notes:
+        store.touch(
+            session,
+            "verdict_guard",
+            "Правила карточек/развилки дочинили вердикты модели: " + "; ".join(guard_notes[:6]),
+        )
     probes_done = len(session.probes_history)
     session.hypotheses_swarm = swarm
 

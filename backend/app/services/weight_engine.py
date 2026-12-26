@@ -9,16 +9,18 @@ from __future__ import annotations
 
 from ..schemas import SwarmHypothesis, SwarmHypothesisDraft, Verdict, WeightUpdate
 
-# Вердикт → множитель веса (см. ТЗ Итерации 2, п.4).
+# Вердикт → множитель веса. Контраст усилен фикс-итерацией 1:
+# нейтральный ответ ничего не двигает, а жёсткие сигналы реально переворачивают распределение.
 VERDICT_MULTIPLIERS: dict[Verdict, float] = {
-    "refute_hard": 0.05,
-    "refute_soft": 0.35,
+    "refute_hard": 0.03,
+    "refute_soft": 0.25,
     "neutral": 1.0,
-    "support_soft": 2.2,
-    "support_hard": 4.5,
+    "support_soft": 2.5,
+    "support_hard": 5.5,
 }
 
-ELIMINATION_NUMERATOR = 0.15  # порог отсечения = 0.15 / hypotheses_count
+ELIMINATION_NUMERATOR = 0.25  # порог отсечения = 0.25 / hypotheses_count (8 → 0.031, 16 → 0.0156, 32 → 0.0078)
+MIN_ACTIVE_KEEP = 2  # предохранитель: минимум две живые гипотезы остаются всегда
 STRONG_LEADER = 0.55  # вес лидера, при котором пора останавливаться
 STRONG_TOP2 = 0.78  # суммарный вес двух лидеров
 MIN_ACTIVE_EXIT = 2  # осталось столько активных — цикл бессмысленен
@@ -102,9 +104,10 @@ def apply_verdicts(
 
     threshold = elimination_threshold(count)
     doomed = [h for h in living if h.weight < threshold]
-    # предохранитель: рой не должен опустеть из-за одного жёсткого ответа
-    if len(doomed) >= len(living) and living:
-        doomed = sorted(living, key=lambda h: h.weight)[:-1]
+    # предохранитель: воронке всегда нужны минимум две живые версии, иначе сравнивать нечего
+    if living and len(living) - len(doomed) < MIN_ACTIVE_KEEP:
+        keep = {h.id for h in sorted(living, key=lambda h: h.weight, reverse=True)[:MIN_ACTIVE_KEEP]}
+        doomed = [h for h in doomed if h.id not in keep]
 
     eliminated_ids = {h.id for h in doomed}
     for hypothesis in doomed:

@@ -17,6 +17,7 @@ from ..schemas import (
     ConstraintEntry,
     FinalContextPayload,
     InitialExtraction,
+    NotProvidedField,
     OpenAnswerRead,
     ProfileFactInPlay,
     UserProfile,
@@ -200,7 +201,12 @@ def _calibration_constraints(
                     answers=[],
                     source="calibration",
                     answered=False,
-                    note="пропущено пользователем" if answers.skipped else "не выбрано",
+                    status="not_provided",
+                    note=(
+                        "NOT_PROVIDED_BY_USER: калибровка пропущена целиком — значение неизвестно, это не ноль"
+                        if answers.skipped
+                        else "NOT_PROVIDED_BY_USER: параметр не выбран — значение неизвестно, это не ноль"
+                    ),
                 )
             )
 
@@ -230,6 +236,42 @@ def _open_answers(
             )
         )
     return result
+
+
+def _not_provided(schema: CalibrationSchema, answers: CalibrationAnswers) -> list[NotProvidedField]:
+    """Пропуски в явном виде: каждый невыбранный чипс и каждый пустой открытый вопрос.
+
+    Молча выкинуть параметр нельзя: следующий агент обязан увидеть, что это неизвестность,
+    а не «подушки нет» / «срока нет».
+    """
+    items: list[NotProvidedField] = []
+    for group in schema.chip_groups:
+        chosen = [] if answers.skipped else answers.selected_chips.get(group.id, [])
+        if chosen:
+            continue
+        items.append(
+            NotProvidedField(
+                field=group.id,
+                parameter=group.parameter,
+                kind="calibration_chip",
+            )
+        )
+    for question in schema.optional_questions:
+        raw = None if answers.skipped else answers.optional_answers.get(question.id)
+        if raw and raw.strip():
+            continue
+        items.append(
+            NotProvidedField(
+                field=question.id,
+                parameter=question.question,
+                kind="open_question",
+                meaning=(
+                    "Открытый вопрос оставлен без ответа. Слепая зона не проверена: "
+                    "НЕ считать, что проблемы нет или что ответ отрицательный."
+                ),
+            )
+        )
+    return items
 
 
 def _completeness(
@@ -292,6 +334,16 @@ def _situation_framing(
     else:
         parts.append("Параметры реальности не подтверждены: пользователь не выбрал ни одного чипа.")
 
+    not_provided_labels = [
+        c.parameter for c in constraints if c.source == "calibration" and not c.answered
+    ]
+    if not_provided_labels:
+        parts.append(
+            "Неизвестно (NOT_PROVIDED_BY_USER, не ноль): "
+            + ", ".join(not_provided_labels)
+            + "."
+        )
+
     profile_facts = [c for c in constraints if c.source == "profile"]
     if profile_facts:
         parts.append(
@@ -308,11 +360,20 @@ def _handoff_notes(
     open_answers: list[OpenAnswerRead],
     profile_facts: list[ProfileFactInPlay],
     skipped: bool,
+    not_provided: list[NotProvidedField],
 ) -> list[str]:
     notes: list[str] = []
     missing = [
         c.parameter for c in constraints if c.source == "calibration" and not c.answered
     ]
+
+    if not_provided:
+        notes.append(
+            "NOT_PROVIDED_BY_USER (неизвестность, не ноль): "
+            + "; ".join(f"{item.parameter} [{item.field}]" for item in not_provided)
+            + ". Эти значения нельзя превращать в утвердительные негативные факты "
+            "и нельзя достраивать за пользователя — только проверять зондом."
+        )
 
     if skipped:
         notes.append(
@@ -369,6 +430,7 @@ def assemble(
     profile_facts, profile_constraints = _profile_facts(profile, extraction, raw_query)
     constraints = calibration_constraints + profile_constraints
     open_answers = _open_answers(schema, answers)
+    not_provided = _not_provided(schema, answers)
 
     remaining = [
         gap.gap
@@ -387,9 +449,10 @@ def assemble(
         linguistic_flags=extraction.linguistic_markers,
         contradictions_in_play=list(extraction.contradictions),
         open_answers=open_answers,
+        not_provided=not_provided,
         remaining_unknowns=remaining,
         completeness=_completeness(extraction, constraints, answers.skipped),
         handoff_notes=_handoff_notes(
-            extraction, constraints, open_answers, profile_facts, answers.skipped
+            extraction, constraints, open_answers, profile_facts, answers.skipped, not_provided
         ),
     )

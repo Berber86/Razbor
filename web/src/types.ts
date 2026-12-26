@@ -32,6 +32,7 @@ export interface ProbeOption {
   id: string
   label: string
   target_hypothesis_ids: string[]
+  linked_hypothesis_ids?: string[]
 }
 
 export interface Probe {
@@ -282,7 +283,16 @@ export interface ConstraintEntry {
   answers: string[]
   source: 'calibration' | 'profile'
   answered: boolean
+  status?: 'confirmed' | 'not_provided'
   note: string | null
+}
+
+export interface NotProvidedField {
+  field: string
+  parameter: string
+  kind: 'calibration_chip' | 'open_question'
+  status: 'NOT_PROVIDED_BY_USER'
+  meaning: string
 }
 
 export interface ProfileFactInPlay {
@@ -321,6 +331,7 @@ export interface FinalContextPayload {
   linguistic_flags: LinguisticMarker[]
   contradictions_in_play: ProfileContradiction[]
   open_answers: OpenAnswerRead[]
+  not_provided?: NotProvidedField[]
   remaining_unknowns: string[]
   completeness: Completeness
   handoff_notes: string[]
