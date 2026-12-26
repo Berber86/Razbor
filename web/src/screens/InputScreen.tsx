@@ -38,6 +38,12 @@ export function InputScreen({
   const trimmed = value.trim()
   const ready = trimmed.length >= MIN_LENGTH
 
+  const memoryState = health?.profile_modes?.[profileMode]
+  const traits = memoryState?.traits_count ?? 0
+  const facts = memoryState?.current_facts_count ?? 0
+  const blindSpots = memoryState?.blind_spots_count ?? 0
+  const memoryItems = traits + facts + blindSpots
+
   const submit = () => {
     if (!ready || busy) return
     onSubmit(trimmed)
@@ -58,10 +64,17 @@ export function InputScreen({
       <div className={`mode-note mode-note--${profileMode}`}>
         <span className="mode-note__tag">{profileModeMeta(profileMode).label}</span>
         {profileMode === 'fresh' ? (
-          <>
-            Память пуста: агенты не знают о вас ни одного факта и будут спрашивать с нуля. Всё, что поймут в сессиях,
-            останется в этом профиле — его видно в «Рентгене профиля».
-          </>
+          memoryItems > 0 ? (
+            <>
+              Память из прошлых сессий: <b>{traits}</b> черт, <b>{facts}</b> фактов, <b>{blindSpots}</b> слепых зон.
+              Агенты учтут этот контекст и дополнят его после разбора — факты видны в «Рентгене профиля».
+            </>
+          ) : (
+            <>
+              Память пуста: агенты не знают о вас ни одного факта и будут спрашивать с нуля. Всё, что поймут в
+              сессиях, останется в этом профиле — его видно в «Рентгене профиля».
+            </>
+          )
         ) : (
           <>
             Сейчас агенты видят тестовый профиль <code>u_test_001</code>: ипотека, сгоревший оффер, мать в Твери и другие
@@ -76,6 +89,11 @@ export function InputScreen({
         >
           {profileMode === 'fresh' ? 'показать демо-профиль' : 'перейти на чистый лист'}
         </button>
+        <span className="mode-note__memory">
+          {memoryItems > 0
+            ? `в памяти ${memoryItems} записей · сессия восстанавливается после обновления страницы`
+            : 'память пополняется после каждого разбора · сессия восстанавливается после обновления страницы'}
+        </span>
         <span className="mode-note__hint">ключ, провайдер и модель — кнопка ⚿ в шапке</span>
       </div>
 

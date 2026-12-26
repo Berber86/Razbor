@@ -590,3 +590,10 @@ export interface ProfileModeResponse {
   mode: ProfileMode
   message: string
 }
+
+export interface ProfileImportResponse {
+  imported: boolean
+  mode: ProfileMode
+  message: string
+  profile: ProfileView
+}

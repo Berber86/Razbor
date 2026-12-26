@@ -303,6 +303,8 @@ class ProfileView(BaseModel):
     life_nuances: list[LifeNuanceView] = Field(default_factory=list)
     contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
     blind_spots: list[BlindSpot] = Field(default_factory=list)
+    # следы ручных удалений: снимок из браузера не должен воскрешать удалённое
+    deleted_items: list[ProfileTombstone] = Field(default_factory=list)
 
     @classmethod
     def from_profile(
@@ -322,6 +324,7 @@ class ProfileView(BaseModel):
             life_nuances=[LifeNuanceView.from_nuance(nuance, moment) for nuance in profile.life_nuances],
             contradictions_and_defenses=list(profile.contradictions_and_defenses),
             blind_spots=list(profile.blind_spots),
+            deleted_items=list(profile.deleted_items),
         )
 
 
@@ -1298,3 +1301,20 @@ class ProfileModeResponse(BaseModel):
     profile: ProfileView
     mode: ProfileMode
     message: str
+
+
+class ProfileImportRequest(BaseModel):
+    """Снимок памяти из браузера: serverless-инстанс мог потерять /tmp вместе с профилем."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: ProfileView
+    mode: ProfileMode | None = None
+    force: bool = Field(default=False, description="Перезаписать непустую память на сервере")
+
+
+class ProfileImportResponse(BaseModel):
+    imported: bool
+    mode: ProfileMode
+    message: str
+    profile: ProfileView

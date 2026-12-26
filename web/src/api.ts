@@ -9,6 +9,7 @@ import type {
   MemoryConsolidateResponse,
   NuanceCreatePayload,
   ProbeAnswerPayload,
+  ProfileImportResponse,
   ProfileItemPatchPayload,
   ProfileItemResponse,
   ProfileModeResponse,
@@ -157,6 +158,13 @@ export const api = {
   getProfile: () => request<ProfileView>('/profile'),
 
   resetProfile: () => request<ProfileModeResponse>('/profile/reset', { method: 'POST' }),
+
+  // возврат памяти из браузерного снимка: serverless-инстанс мог потерять /tmp
+  importProfile: (profile: ProfileView, mode: ProfileMode, force = false) =>
+    request<ProfileImportResponse>('/profile/import', {
+      method: 'POST',
+      body: JSON.stringify({ profile, mode, force }),
+    }),
 
   createNuance: (payload: NuanceCreatePayload & { expires_at?: string | null }) =>
     request<ProfileItemResponse>('/profile/nuances', {
