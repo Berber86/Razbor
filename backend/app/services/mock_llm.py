@@ -1159,7 +1159,8 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
     return {
         "swarm_note": (
             f"Рой разложен на {len(hypotheses)} версий по четырём срезам: в домене «{domain}» "
-            "масса сначала у верхних, но воронка должна проверить и неудобные версии."
+            "уверенности независимы — несколько факторов могут подтвердиться одновременно, "
+            "но воронка обязана проверить и неудобные версии."
         ),
         "hypotheses": hypotheses,
     }
@@ -1174,9 +1175,34 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     living = sorted(active, key=lambda h: float(h.get("weight") or 0), reverse=True)
     history = _json_block(HISTORY_JSON_RE, user_prompt, [])
     asked = {str(item.get("question", "")).strip() for item in history if isinstance(item, dict)}
+    context = _json_block(CONTEXT_JSON_RE, user_prompt, {})
 
     cards_probe = len(living) >= 3 and step % 2 == 1
     if cards_probe:
+        # Эмпирика прежде метафор: первый зонд обязан проверить твёрдые факты — шаги и цифры,
+        # а не психологические образы. Карточки жёсткие и проверяемые, без трюизмов.
+        empirical = step == 1 and not asked and _empirical_relevant(context)
+        if empirical:
+            targets = _empirical_targets(living)
+            question = "Что из этого — правда про реальные шаги и цифры, без самооценок и планов?"
+            return {
+                "probe_type": "provocation_cards",
+                "question": question,
+                "why_this_split": (
+                    "Сначала проверяются твёрдые факты: были ли реальные шаги и цифры. "
+                    "Без этой базы психологические версии проверять бессмысленно."
+                ),
+                "target_hypothesis_ids": [str(item.get("id")) for item in targets],
+                "options": [
+                    {
+                        "id": f"fact_{index + 1}",
+                        "label": label,
+                        "target_hypothesis_ids": [str(item.get("id"))],
+                        "linked_hypothesis_ids": [str(item.get("id"))],
+                    }
+                    for index, (label, item) in enumerate(zip(EMPIRICAL_CARDS, targets))
+                ],
+            }
         question = "Что из этого ближе к правде, даже если признавать неприятно?"
         if step > 1:
             question = "Какой из этих механизмов реально держит ситуацию — без варианта «всё понемногу»?"
@@ -1194,7 +1220,10 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
         return {
             "probe_type": "provocation_cards",
             "question": question,
-            "why_this_split": "Три верхние версии держат основную массу: выбор карточки делит её между разными механизмами.",
+            "why_this_split": (
+                "Три сильнейшие версии проверяются напрямую: выбор карточки подтверждает один механизм "
+                "и ослабляет только те, что были предложены в этом же зонде."
+            ),
             "target_hypothesis_ids": [str(card.get("id")) for card in living[:3]],
             "options": options,
         }
@@ -1220,6 +1249,50 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     }
 
 
+# Твёрдые факты вместо метафор: зонд 1 проверяет реальные шаги и цифры.
+EMPIRICAL_CARDS: tuple[str, ...] = (
+    "Никому не показывал результат: проверки на реальных людях не было",
+    "Показывал единицам, твёрдых цифр и отказов нет",
+    "Показывал десяткам, есть цифры: сколько дошли, сколько заплатили",
+)
+
+
+MARKET_DOMAIN_WORDS: tuple[str, ...] = (
+    "найм",
+    "работ",
+    "продукт",
+    "проект",
+    "бизнес",
+    "карьер",
+    "деньг",
+    "финанс",
+    "зарплат",
+    "клиент",
+    "продаж",
+    "стартап",
+    "фрилан",
+    "подработ",
+    "доход",
+)
+
+
+def _empirical_relevant(context: dict[str, Any]) -> bool:
+    """Твёрдые факты о рынке уместны только там, где есть продукт, деньги или работа."""
+    tags = context.get("domain_tags") or []
+    text = " ".join(
+        [str(context.get("domain") or ""), str(context.get("situation_framing") or "")]
+        + [str(tag) for tag in tags if isinstance(tag, str)]
+    ).lower()
+    return any(word in text for word in MARKET_DOMAIN_WORDS)
+
+
+def _empirical_targets(living: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Три живые гипотезы для эмпирических карточек: сначала реальность и механика."""
+    preferred = [h for h in living if h.get("slice") in ("reality_and_resources", "strategy_and_mechanics")]
+    ordered = preferred + [h for h in living if h not in preferred]
+    return ordered[:3]
+
+
 def _match_hypotheses_by_text(text: str, active: list[dict[str, Any]], limit: int = 2) -> list[str]:
     """Какому механизму соответствует свободный текст: пересечение стемов с заголовком/описанием."""
     text_stems = _stems(text)
@@ -1242,7 +1315,108 @@ def _card_links(option: dict[str, Any]) -> list[str]:
     return linked or [str(hid) for hid in (option.get("target_hypothesis_ids") or [])]
 
 
+NEW_FACT_WORDS: tuple[str, ...] = (
+    "показ",
+    "юзер",
+    "польз",
+    "клиент",
+    "плат",
+    "продаж",
+    "оплат",
+    "звон",
+    "заявк",
+    "люд",
+    "лендинг",
+    "тест",
+)
+
+
+def _mutated_hypotheses(user_prompt: str) -> list[dict[str, Any]]:
+    """Мутация роя: новый эмпирический факт в свободном ответе рождает 0–2 новые версии."""
+    answer = _json_block(ANSWER_JSON_RE, user_prompt, {})
+    free_text = str(answer.get("free_text") or "").strip()
+    lowered = free_text.lower()
+    if len(free_text) < 15 or not re.search(r"\d", free_text):
+        return []
+    market_fact = any(word in lowered for word in NEW_FACT_WORDS)
+    zero_payers = market_fact and any(
+        token in lowered for token in ("0 плат", "0 оплат", "ноль плат", "нет плат", "не плат", "ни одного плат")
+    )
+    if market_fact:
+        mutants: list[dict[str, Any]] = [
+            {
+                "slice": "strategy_and_mechanics",
+                "title": "Продукт решает бесплатную боль, но не конвертируется в деньги",
+                "description": (
+                    "Новый факт показывает: люди доходят до продукта, но не платят. "
+                    "Значит проблема не в идее, а в отсутствии платного оффера и цены."
+                ),
+            }
+        ]
+        if zero_payers:
+            mutants.append(
+                {
+                    "slice": "strategy_and_mechanics",
+                    "title": "Проверка рынка упёрлась в продажи, а не в продукт",
+                    "description": (
+                        "Показы были, платящих ноль: узкое место — путь от интереса до оплаты "
+                        "и отсутствие прямого предложения купить."
+                    ),
+                }
+            )
+        return mutants
+    if any(word in lowered for word in ("кредит", "долг", "доход", "зарплат", "платёж", "платеж", "руб", "₽")):
+        return [
+            {
+                "slice": "reality_and_resources",
+                "title": "Цифры из ответа меняют цену ошибки",
+                "description": (
+                    "Названные суммы сдвигают допустимый риск: запас и обязательства надо считать "
+                    "по новым цифрам, а не по прежним допущениям."
+                ),
+            }
+        ]
+    return []
+
+
+MARKET_STEMS: tuple[str, ...] = ("провер", "рынок", "спрос", "продаж", "показ", "клиент")
+
+
+def _reevaluate_for_new_fact(user_prompt: str, verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Новый факт требует переоценки всего роя: связанные с рынком версии получают сигнал."""
+    active = _json_block(ACTIVE_JSON_RE, user_prompt, [])
+    if not isinstance(active, list):
+        return verdicts
+    known = {str(item.get("hypothesis_id")) for item in verdicts if isinstance(item, dict)}
+    for item in active:
+        if not isinstance(item, dict):
+            continue
+        hid = str(item.get("id"))
+        body = f"{item.get('title', '')} {item.get('description', '')}".lower()
+        if hid in known or not any(stem in body for stem in MARKET_STEMS):
+            continue
+        verdicts.append(
+            {
+                "hypothesis_id": hid,
+                "verdict": "support_soft",
+                "note": "Новый факт о рынке подтверждает направление этой версии",
+            }
+        )
+        if len(verdicts) >= 6:
+            break
+    return verdicts
+
+
 def _verdicts_payload(user_prompt: str) -> dict[str, Any]:
+    payload = _verdicts_core(user_prompt)
+    mutants = _mutated_hypotheses(user_prompt)
+    payload.setdefault("mutated_hypotheses", mutants)
+    if mutants:
+        payload["verdicts"] = _reevaluate_for_new_fact(user_prompt, list(payload.get("verdicts") or []))
+    return payload
+
+
+def _verdicts_core(user_prompt: str) -> dict[str, Any]:
     probe = _json_block(PROBE_JSON_RE, user_prompt, {})
     answer = _json_block(ANSWER_JSON_RE, user_prompt, {})
     probe_type = str(probe.get("probe_type") or "provocation_cards")
@@ -1460,7 +1634,7 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     contradictions = [c for c in (profile.get("contradictions_and_defenses") or []) if isinstance(c, dict)]
     blind_spots = [b for b in (profile.get("blind_spots") or []) if isinstance(b, dict)]
     flags = [f for f in (context.get("linguistic_flags") or []) if isinstance(f, dict)]
-    hidden_share = float(swarm.get("hidden_context_weight_share") or 0.0)
+    hidden_share = float(swarm.get("hidden_context_max_confidence") or swarm.get("hidden_context_weight_share") or 0.0)
     hidden_eliminated = bool(swarm.get("hidden_context_eliminated"))
     probes_used = int(diagnosis.get("probes_used") or len(history) or 0)
     not_provided = [item for item in (context.get("not_provided") or []) if isinstance(item, dict)]
@@ -1472,14 +1646,14 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     # ── 01 verdict: только корневой структурный диагноз, без фактов реальности и советов ──
     top_line = (
         f"**Твой корень — не дефицит информации, а механизм «{first.get('title', '')}» "
-        f"({_pct(first.get('weight'))} массы роя, срез «{SLICE_RU.get(str(first.get('slice')), 'срез')}»).** "
+        f"(уверенность {_pct(first.get('weight'))}, срез «{SLICE_RU.get(str(first.get('slice')), 'срез')}»).** "
         f"{_first_sentence(first.get('description', ''))}"
         if first
         else "**Твой корень — непроверенное допущение, а не внешнее обстоятельство.** Рой не дал лидера: "
         "ситуация держится на двух равных объяснениях, и зонды не смогли их развести."
     )
     second_line = (
-        f"Рядом держится «{second.get('title', '')}» ({_pct(second.get('weight'))}) — не соперник, "
+        f"Рядом держится «{second.get('title', '')}» ({_pct(second.get('weight'))} уверенности) — не соперник, "
         "а подпорка: без неё верхняя версия не была бы такой устойчивой."
         if second
         else "Второго сопоставимого механизма нет: верх оторвался от хвоста, поэтому лечить нужно одно звено, а не пять."
@@ -1574,7 +1748,7 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         blind_note = str(blind.get("hypothesis") or blind.get("note") or "") if blind else ""
         hidden_content = "\n\n".join(
             [
-                f"Срез «скрытый контекст и выгода» держит {_pct(hidden_share)} массы роя — это уже не шум.",
+                f"Срез «скрытый контекст и выгода» держит уверенность {_pct(hidden_share)} — это уже не шум.",
                 (
                     f"Слепая зона `{blind.get('id', 'B1')}` ({blind.get('domain', 'сфера')}): {blind_note}. "
                     "Именно она объясняет, почему пауза сохраняется, хотя ты её видишь."

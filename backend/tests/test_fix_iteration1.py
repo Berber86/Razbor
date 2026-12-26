@@ -202,7 +202,10 @@ def test_selected_card_raised_and_others_refuted(client):
 
     swarm = {h["id"]: h for h in data["hypotheses_swarm"]}
     assert all(swarm[hid]["weight"] > 0 for hid in linked if swarm[hid]["status"] != "eliminated")
-    assert any(swarm[hid]["status"] == "eliminated" for hid in others)
+    # уверенности независимы: отказ от карточки роняет её фактор, но не обнуляет и не нормирует роя
+    for hid in others:
+        before = next(u for u in data["applied"]["weight_updates"] if u["hypothesis_id"] == hid)
+        assert before["weight_after"] < before["weight_before"]
 
 
 def test_fork_partial_with_text_does_not_boost_target(client):
@@ -218,7 +221,9 @@ def test_fork_partial_with_text_does_not_boost_target(client):
     answer = _answer(client, session["session_id"], ["partial"], free_text=other["title"])
     verdicts = {u["hypothesis_id"]: u["verdict"] for u in answer["applied"]["weight_updates"]}
     for hid in targets:
-        assert verdicts[hid] in {"neutral", "refute_soft", "refute_hard"}, "«частично» с текстом не бустит цель"
+        assert verdicts.get(hid, "neutral") in {"neutral", "refute_soft", "refute_hard"}, (
+            "«частично» с текстом не бустит цель"
+        )
     assert any(v in {"support_soft", "support_hard"} for hid, v in verdicts.items() if hid not in targets), (
         "текст должен поддержать тот механизм, который подтверждает"
     )
@@ -254,7 +259,9 @@ def test_nothing_fits_refutes_all_offered_cards(client):
         assert verdicts[hid] in {"refute_soft", "refute_hard"}
     eliminated = [h for h in data["hypotheses_swarm"] if h["status"] == "eliminated"]
     assert eliminated, "тотальный промах обязан отсечь отвергнутые карточки"
-    assert sum(h["weight"] for h in data["hypotheses_swarm"] if h["status"] == "active") == pytest.approx(1.0, abs=1e-6)
+    # никакой нормировки к 1.0: уверенности независимы, у отсечённых остаётся след для реабилитации
+    assert all(0 < h["weight"] < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
+    assert sum(h["weight"] for h in data["hypotheses_swarm"]) > 1.0
 
 
 def test_guard_fixes_sloppy_model_verdicts():
@@ -325,38 +332,45 @@ def test_guard_fixes_sloppy_model_verdicts():
 
 def test_multipliers_match_fix_spec():
     assert weight_engine.VERDICT_MULTIPLIERS == {
-        "refute_hard": 0.03,
-        "refute_soft": 0.25,
+        "refute_hard": 0.08,
+        "refute_soft": 0.35,
         "neutral": 1.0,
-        "support_soft": 2.5,
-        "support_hard": 5.5,
+        "support_soft": 2.4,
+        "support_hard": 5.0,
     }
     assert info_gain_selector.VERDICT_WEIGHT == weight_engine.VERDICT_MULTIPLIERS
-    assert weight_engine.elimination_threshold(8) == pytest.approx(0.03125)
-    assert weight_engine.elimination_threshold(16) == pytest.approx(0.015625)
-    assert weight_engine.elimination_threshold(32) == pytest.approx(0.0078125)
+    # отсечение больше не зависит от размера роя: порог абсолютный
+    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.15)
+    assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.68)
 
 
-def test_weights_always_keep_two_active():
+def test_eliminated_keep_confidence_and_can_be_resurrected():
+    """Отсечение не обнуляет фактор: уверенность хранится, поэтому правда может вернуться."""
     drafts = [
         SwarmHypothesisDraft(
             slice=SLICES[i % 4],
             title=f"Версия {i}",
-            description="Проверяемая гипотеза для теста предохранителя весов.",
+            description="Проверяемая гипотеза для теста независимых уверенностей.",
             initial_priority=5,
         )
         for i in range(8)
     ]
     swarm = weight_engine.build_swarm(drafts, 8)
-    # семь версий отвергнуты жёстко, одна подтверждена: без предохранителя живой осталась бы одна
     verdicts = {h.id: "refute_hard" for h in swarm[1:]}
     verdicts[swarm[0].id] = "support_hard"
     swarm, updates = weight_engine.apply_verdicts(swarm, verdicts, 8)
-    active = [h for h in swarm if h.status == "active"]
-    assert len(active) == weight_engine.MIN_ACTIVE_KEEP
-    assert sum(h.weight for h in active) == pytest.approx(1.0, abs=1e-6)
-    assert all(h.weight == 0 for h in swarm if h.status == "eliminated")
+
+    eliminated = [h for h in swarm if h.status == "eliminated"]
+    assert len(eliminated) == 7
+    assert all(0 < h.weight < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
+    assert swarm[0].status == "confirmed" and swarm[0].weight >= weight_engine.CONFIRMED_THRESHOLD
     assert any(update.eliminated for update in updates)
+
+    # новый факт реабилитирует вычеркнутую гипотезу: support поднимает её обратно
+    zombie = eliminated[0]
+    swarm, updates = weight_engine.apply_verdicts(swarm, {zombie.id: "support_hard"}, 8)
+    restored = next(h for h in swarm if h.id == zombie.id)
+    assert restored.status in {"active", "confirmed"} and restored.weight > weight_engine.ELIMINATION_THRESHOLD
 
 
 def test_funnel_collapses_and_eliminates_losers(client):
@@ -377,10 +391,11 @@ def test_funnel_collapses_and_eliminates_losers(client):
         payload = {"probe": data["next_probe"], "hypotheses_swarm": data["hypotheses_swarm"]}
 
     assert probes <= 3
-    assert len(eliminated) >= 2, "воронка обязана сносить конкурентов, а не размазывать массу"
-    assert summary["active_left"] <= len(data["hypotheses_swarm"]) - len(eliminated) + 1
+    confirmed = [h for h in data["hypotheses_swarm"] if h["status"] == "confirmed"]
+    assert confirmed, "воронка обязана вывести хотя бы один подтверждённый фактор"
+    assert summary["active_left"] == len([h for h in data["hypotheses_swarm"] if h["status"] == "active"])
     top = max(h["weight"] for h in data["hypotheses_swarm"] if h["status"] != "eliminated")
-    assert top >= 0.55, "лидер после воронки должен держать контрольный пакет массы"
+    assert top >= weight_engine.CONFIRMED_THRESHOLD, "верх роя должен быть подтверждён, а не размазан"
 
 
 def test_probe_output_schema_accepts_linked_ids():

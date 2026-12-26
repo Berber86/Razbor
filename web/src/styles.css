@@ -730,6 +730,16 @@ kbd {
   background: var(--warn-dim);
 }
 
+.tag--new {
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--blue);
+  border-color: rgba(125, 180, 255, 0.32);
+  background: rgba(125, 180, 255, 0.12);
+}
+
 .tag--value {
   color: var(--accent);
   border-color: rgba(85, 238, 180, 0.28);
@@ -2600,12 +2610,51 @@ kbd {
 .radar__group-head {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   padding: 7px 0 3px;
   border-top: 1px solid var(--line-soft);
   font-size: 9.5px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--faint);
+}
+
+.radar__group-strength {
+  display: inline-flex;
+  gap: 8px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.radar__group-strength b {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.radar__delta .tag {
+  margin-right: 5px;
+  padding: 0 4px;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+}
+
+.radar__tag--confirmed {
+  color: var(--accent);
+  border-color: rgba(85, 238, 180, 0.28);
+  background: var(--accent-dim);
+}
+
+.radar__tag--active {
+  color: var(--dim);
+}
+
+.radar__tag--eliminated {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.32);
+  background: var(--danger-dim);
 }
 
 .radar__list {
@@ -2679,6 +2728,32 @@ kbd {
   color: var(--accent);
 }
 
+/* независимая уверенность: зелёная плашка Confirmed, серая Active, перечёркнутая Eliminated */
+.radar__weight--confirmed {
+  color: var(--accent);
+  padding: 0 5px;
+  border: 1px solid rgba(85, 238, 180, 0.28);
+  border-radius: 2px;
+  background: var(--accent-dim);
+}
+
+.radar__weight--active {
+  color: var(--dim);
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg-soft);
+}
+
+.radar__weight--eliminated {
+  color: var(--danger);
+  padding: 0 5px;
+  border: 1px solid rgba(255, 107, 107, 0.28);
+  border-radius: 2px;
+  background: var(--danger-dim);
+  text-decoration: line-through;
+}
+
 .radar__delta {
   grid-area: delta;
   font-size: 10px;
@@ -2714,6 +2789,18 @@ kbd {
 
 .radar__fill--lead {
   background: var(--accent);
+}
+
+.radar__fill--confirmed {
+  background: var(--accent);
+}
+
+.radar__fill--active {
+  background: var(--dim);
+}
+
+.radar__fill--eliminated {
+  background: var(--danger);
 }
 
 .radar__body {
@@ -3343,6 +3430,34 @@ kbd {
 .digest {
   display: grid;
   gap: 12px;
+}
+
+.digest__groups,
+.diag__groups {
+  display: grid;
+  gap: 14px;
+}
+
+.digest__group-head,
+.diag__group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.digest__group-count,
+.diag__group-count {
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
 
 .digest__reason {

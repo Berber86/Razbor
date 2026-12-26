@@ -53,7 +53,7 @@ SwarmSlice = Literal[
     "attribution_and_illusions",
     "hidden_context_and_payoff",
 ]
-HypothesisStatus = Literal["active", "eliminated", "winner"]
+HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
 HypothesesCount = Literal[8, 16, 32]
 ProbeType = Literal["provocation_cards", "direct_fork"]
 Verdict = Literal["refute_hard", "refute_soft", "neutral", "support_soft", "support_hard"]
@@ -534,7 +534,12 @@ class SwarmHypothesisDraft(BaseModel):
 
 
 class SwarmHypothesis(BaseModel):
-    """Гипотеза в состоянии роя: вес, предыдущий вес, статус."""
+    """Гипотеза в состоянии роя.
+
+    ``weight`` — это независимая уверенность фактора 0..1 (0–100%), а не доля массы:
+    сумма по рою больше не нормируется к 1.0, поэтому гипотезы из разных срезов
+    могут быть сильными одновременно.
+    """
 
     id: str = Field(pattern=r"^H\d{2}$")
     slice: SwarmSlice
@@ -545,6 +550,10 @@ class SwarmHypothesis(BaseModel):
     status: HypothesisStatus = "active"
     initial_priority: int = Field(default=5, ge=1, le=10)
     profile_anchor: str | None = None
+    is_mutated: bool = Field(
+        default=False,
+        description="Гипотеза родилась из нового факта в ответе пользователя (мутация роя), а не из Агента 2",
+    )
 
 
 class ProbeOption(BaseModel):
@@ -614,8 +623,28 @@ class Agent3VerdictsOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     read: str = Field(min_length=3, max_length=600, description="Что ответ говорит о ситуации, одной жёсткой фразой")
-    verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=32)
+    verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=40)
+    mutated_hypotheses: list[MutatedHypothesisDraft] = Field(
+        default_factory=list,
+        max_length=2,
+        description="0–2 новые гипотезы под существенно новый эмпирический факт из свободного ответа",
+    )
     next_focus: str | None = Field(default=None, max_length=240)
+
+
+class MutatedHypothesisDraft(BaseModel):
+    """Новая гипотеза, рождённая новым фактом в свободном ответе (мутация роя Агентом 3)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    slice: SwarmSlice
+    title: str = Field(min_length=6, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    description: str = Field(min_length=10, max_length=600, description="Что объясняет новый факт, 1–2 предложения")
+    replaces_hypothesis_id: str | None = Field(
+        default=None,
+        pattern=r"^H\d{2}$",
+        description="Неактуальная гипотеза, вместо которой родилась эта (необязательно)",
+    )
 
 
 class ProbeAnswer(BaseModel):
@@ -648,6 +677,10 @@ class ProbeStep(BaseModel):
     answer: ProbeAnswer
     read: str
     weight_updates: list[WeightUpdate] = Field(default_factory=list)
+    mutated_ids: list[str] = Field(
+        default_factory=list,
+        description="Гипотезы, добавленные мутацией роя на этом шаге",
+    )
     at: datetime = Field(default_factory=utc_now)
 
 

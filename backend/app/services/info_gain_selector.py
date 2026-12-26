@@ -21,6 +21,7 @@ from ..schemas import (
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
+    MutatedHypothesisDraft,
     Probe,
     ProbeAnswer,
     ProbeOption,
@@ -43,6 +44,47 @@ FORK_OPTIONS: tuple[tuple[str, str], ...] = (
 
 OPTION_ID_RE = re.compile(r"[^a-z0-9_]+")
 
+# Мутация разрешена только когда пользователь реально вбросил новый эмпирический факт,
+# а не написал «не знаю» или пару слов эмоций.
+MUTATION_MIN_TEXT = 15
+FACT_MARKERS: tuple[str, ...] = (
+    "показ",
+    "показал",
+    "юзер",
+    "пользовател",
+    "клиент",
+    "плат",
+    "продаж",
+    "оплат",
+    "звон",
+    "отказ",
+    "запуст",
+    "сделал",
+    "отправил",
+    "написал",
+    "опросил",
+    "тест",
+    "лендинг",
+    "заявк",
+    "выручк",
+    "доход",
+    "заработ",
+    "потрат",
+    "кредит",
+    "долг",
+    "нанял",
+    "увол",
+    "переезд",
+    "болезн",
+    "врач",
+    "ребён",
+    "ребен",
+    "декрет",
+    "развод",
+    "месяц",
+    "недел",
+)
+
 
 class Agent3ContractError(RuntimeError):
     """Зонд не удалось привести к рабочему виду."""
@@ -55,6 +97,15 @@ def _slug(raw: str, fallback: str) -> str:
 
 def _active_ids(swarm: list[SwarmHypothesis]) -> list[str]:
     return [h.id for h in swarm if h.status == "active"]
+
+
+def _living_ids(swarm: list[SwarmHypothesis]) -> list[str]:
+    return [h.id for h in swarm if h.status != "eliminated"]
+
+
+def _probe_targets(swarm: list[SwarmHypothesis]) -> list[str]:
+    """Зонд наводится на зону неопределённости; если её нет — на всё живое."""
+    return _active_ids(swarm) or _living_ids(swarm)
 
 
 def _top_ids(swarm: list[SwarmHypothesis], limit: int) -> list[str]:
@@ -76,9 +127,10 @@ def _linked_ids(option: ProbeOption) -> list[str]:
 
 
 def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: int) -> Probe:
-    known = set(_active_ids(swarm))
+    targets_ids = _probe_targets(swarm)
+    known = set(targets_ids)
     if not known:
-        raise Agent3ContractError("нет активных гипотез: зонд не на что наводить")
+        raise Agent3ContractError("нет живых гипотез: зонд не на что наводить")
 
     top = _top_ids(swarm, 4)
     targets = _filter_ids(output.target_hypothesis_ids, known) or top[:3]
@@ -174,8 +226,10 @@ def apply_answer_guards(
     бустить цель при «Частично». Здесь это исправляется без доверия к LLM — сигнал воронки
     не должен зависеть от аккуратности модели.
     """
-    known = {h.id for h in swarm if h.status == "active"}
-    result: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in known}
+    known = {h.id for h in swarm if h.status != "eliminated"}
+    all_ids = {h.id for h in swarm}
+    # вердикты по вычеркнутым сохраняем: support реабилитирует гипотезу, refute/neutral ничего не меняют
+    result: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in all_ids}
     notes: list[str] = []
     selected = [option for option in probe.options if option.id in set(answer.option_ids)]
     unselected = [option for option in probe.options if option.id not in set(answer.option_ids)]
@@ -250,7 +304,7 @@ def evaluate_answer(
     )
     output = Agent3VerdictsOutput.model_validate(result.data)
 
-    known = set(_active_ids(swarm))
+    known = {h.id for h in swarm}
     verdicts: dict[str, Verdict] = {}
     for entry in output.verdicts:
         hid = entry.hypothesis_id.strip().upper()
@@ -263,6 +317,36 @@ def evaluate_answer(
 
     verdicts, guard_notes = apply_answer_guards(probe, answer, swarm, verdicts)
     return output, _run_info(result), verdicts, guard_notes
+
+
+def mutation_allowed(answer: ProbeAnswer) -> bool:
+    """Мутация роя — только под существенно новый факт в свободном тексте."""
+    text = answer.free_text.strip()
+    if len(text) < MUTATION_MIN_TEXT:
+        return False
+    lowered = text.lower()
+    return bool(re.search(r"\d", text)) or any(marker in lowered for marker in FACT_MARKERS)
+
+
+def apply_mutations(
+    swarm: list[SwarmHypothesis],
+    drafts: list[MutatedHypothesisDraft],
+    answer: ProbeAnswer,
+) -> tuple[list[SwarmHypothesis], list[str]]:
+    """Добавляет гипотезы, рождённые новым фактом. Без факта мутация не применяется."""
+    if not drafts:
+        return swarm, []
+    if not mutation_allowed(answer):
+        return swarm, []
+    cleaned: list[MutatedHypothesisDraft] = []
+    for draft in drafts[: weight_engine.MUTATIONS_PER_STEP]:
+        title = re.sub(r"\s+", " ", draft.title.strip())[:120]
+        description = re.sub(r"\s+", " ", draft.description.strip())[:600]
+        if len(title) < 6 or len(description) < 10:
+            continue
+        cleaned.append(draft.model_copy(update={"title": title, "description": description}))
+    swarm, notes = weight_engine.add_mutations(swarm, cleaned)
+    return swarm, notes
 
 
 def _run_info(result) -> LLMRunInfo:

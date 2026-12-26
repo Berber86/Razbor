@@ -11,7 +11,7 @@ export type SwarmSlice =
   | 'strategy_and_mechanics'
   | 'attribution_and_illusions'
   | 'hidden_context_and_payoff'
-export type HypothesisStatus = 'active' | 'eliminated' | 'winner'
+export type HypothesisStatus = 'active' | 'confirmed' | 'eliminated' | 'winner'
 export type HypothesesCount = 8 | 16 | 32
 export type ProbeType = 'provocation_cards' | 'direct_fork'
 export type Verdict = 'refute_hard' | 'refute_soft' | 'neutral' | 'support_soft' | 'support_hard'
@@ -26,6 +26,8 @@ export interface SwarmHypothesis {
   status: HypothesisStatus
   initial_priority: number
   profile_anchor: string | null
+  /** Гипотеза родилась из нового факта в ответе пользователя (мутация роя). */
+  is_mutated?: boolean
 }
 
 export interface ProbeOption {
@@ -66,6 +68,8 @@ export interface ProbeStep {
   answer: ProbeAnswerPayload
   read: string
   weight_updates: WeightUpdate[]
+  /** Гипотезы, добавленные мутацией роя на этом шаге. */
+  mutated_ids?: string[]
   at: string
 }
 
@@ -145,6 +149,15 @@ export interface Health {
   probe_limits?: Record<string, [number, number]>
   default_llm?: { provider: string; model: string }
   providers?: string[]
+  radar?: {
+    model: string
+    normalized_sum: boolean
+    initial_confidence_range: [number, number]
+    elimination_threshold: number
+    confirmed_threshold: number
+    uncertain_range: [number, number]
+    max_mutations_per_session: number
+  }
   profile_loaded: boolean
   profile_user_id: string | null
   profile_mode?: ProfileMode

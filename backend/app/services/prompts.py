@@ -125,6 +125,8 @@ def agent2_user_prompt(
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
         "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
         "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
+        "Уверенности независимы: initial_priority задаёт только стартовую вероятность фактора (25–60%), "
+        "сумма по рою к 100% не нормируется — не бойся, что несколько версий окажутся сильными одновременно. "
         "Верни только JSON по схеме."
     )
 
@@ -148,15 +150,43 @@ def _swarm_as_prompt_json(swarm: list[SwarmHypothesis], include_eliminated: bool
             "slice": h.slice,
             "title": h.title,
             "description": h.description,
-            "weight": round(h.weight, 4),
+            "confidence": round(h.weight, 4),
             "status": h.status,
             "initial_priority": h.initial_priority,
             "profile_anchor": h.profile_anchor,
+            "is_mutated": h.is_mutated,
         }
         for h in swarm
         if include_eliminated or h.status != "eliminated"
     ]
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _eliminated_as_prompt_json(swarm: list[SwarmHypothesis]) -> str:
+    """Вычеркнутые версии: нужны для реабилитации, если новый факт доказывает именно их."""
+    payload = [
+        {"id": h.id, "slice": h.slice, "title": h.title, "confidence": round(h.weight, 4)}
+        for h in swarm
+        if h.status == "eliminated"
+    ]
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def slice_strength(swarm: list[SwarmHypothesis]) -> dict[str, dict[str, float | int]]:
+    """Сила среза: максимум уверенности и число подтверждённых факторов.
+
+    Срезы независимы: несколько срезов могут быть сильными одновременно — это и показывает блок.
+    """
+    result: dict[str, dict[str, float | int]] = {}
+    for h in swarm:
+        bucket = result.setdefault(h.slice, {"max_confidence": 0.0, "confirmed": 0, "living": 0})
+        if h.status == "eliminated":
+            continue
+        bucket["living"] = int(bucket["living"]) + 1
+        bucket["max_confidence"] = max(float(bucket["max_confidence"]), round(h.weight, 4))
+        if h.status in ("confirmed", "winner"):
+            bucket["confirmed"] = int(bucket["confirmed"]) + 1
+    return result
 
 
 def _history_as_prompt_json(history: list[ProbeStep]) -> str:
@@ -191,6 +221,8 @@ def agent3_probe_user_prompt(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
+        "## СИЛА СРЕЗОВ (JSON): уверенность независима, срезы могут сработать одновременно\n"
+        f"{json.dumps(slice_strength(swarm), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_history_as_prompt_json(history)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
@@ -201,8 +233,11 @@ def agent3_probe_user_prompt(
         f"max_probes: {max_probes}\n\n"
         "## НАПОМИНАНИЕ\n"
         "Пропуск в калибровке — неизвестность: проверяй параметр, а не утверждай, что его нет. "
-        "Твой зонд должен расколоть массу верхних гипотез, а не хвоста. "
-        "Если активных много и они близки по весу — провокационные карточки на 3–4 разных механизма. "
+        "Уверенности независимы: сумма к 100% не нормируется, гипотезы из разных срезов могут быть сильны одновременно. "
+        "Эмпирика прежде метафор: если не хватает твёрдых фактов (сколько людей видели продукт, какие шаги сделаны, "
+        "какие цифры на кону) — зонд 1 или 2 обязан проверить именно их, а не психологические образы. "
+        "Карточки без трюизмов: каждая обязана проверять конкретную причину или механизм, а не банальность. "
+        "Если активных много и они в зоне неопределённости — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
         "Не повторяй вопросы из истории. Открытые вопросы запрещены. Верни только JSON по схеме режима probe."
     )
@@ -237,6 +272,8 @@ def agent3_verdicts_user_prompt(
         f"{not_provided_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
+        "## ВЫЧЕРКНУТЫЕ ГИПОТЕЗЫ (JSON): support-вердикт реабилитирует, если новый факт доказывает именно её\n"
+        f"{_eliminated_as_prompt_json(swarm)}\n\n"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## НАПОМИНАНИЕ\n"
@@ -246,7 +283,12 @@ def agent3_verdicts_user_prompt(
         "Правила жёсткие: гипотезы выбранных карточек — support_soft/support_hard; гипотезы невыбранных "
         "карточек — refute_soft/refute_hard, никогда neutral; при `partial` с текстом, отрицающим причину "
         "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
-        "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. Верни только JSON по схеме verdicts."
+        "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. "
+        "Штрафы только внутри этого зонда: гипотезы, которые в зонде не участвовали, получают neutral. "
+        "Если свободный ответ содержит существенно новый эмпирический факт (числа, реальные шаги, реакция рынка) — "
+        "переоцени ВСЕ живые гипотезы строго относительно этого факта и верни `mutated_hypotheses`: 0–2 новые версии "
+        "под новую картину (стартовую уверенность посчитает бэкенд). Без нового факта список мутаций пустой. "
+        "Верни только JSON по схеме verdicts."
     )
 
 
@@ -284,13 +326,26 @@ def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
                 "weight": round(h.weight, 4),
                 "status": h.status,
                 "profile_anchor": h.profile_anchor,
+                "is_mutated": h.is_mutated,
             }
             for h in living[:3]
+        ],
+        # подтверждённых факторов может быть несколько и в разных срезах: досье обязано их видеть все
+        "confirmed_factors": [
+            {
+                "id": h.id,
+                "slice": h.slice,
+                "title": h.title,
+                "confidence": round(h.weight, 4),
+            }
+            for h in sorted((h for h in living if h.status in ("confirmed", "winner")), key=lambda h: h.weight, reverse=True)
         ],
         "other_living": [
             {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)} for h in living[3:8]
         ],
-        "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),
+        "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),  # легаси-ключ
+        "hidden_context_max_confidence": round(max((h.weight for h in hidden), default=0.0), 4),
+        "hidden_context_confirmed": len([h for h in hidden if h.status in ("confirmed", "winner")]),
         "hidden_context_eliminated": bool(hidden) and all(h.status == "eliminated" for h in hidden),
         "swarm_note": note,
     }

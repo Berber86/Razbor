@@ -178,6 +178,15 @@ def health() -> dict:
         if store.profile_state_path().parent.exists()
         else False,
         "agent5_timeout_seconds": config.agent5_timeout_seconds(),
+        "radar": {
+            "model": "independent_log_odds",
+            "normalized_sum": False,
+            "initial_confidence_range": [weight_engine.INITIAL_CONFIDENCE_LOW, weight_engine.INITIAL_CONFIDENCE_HIGH],
+            "elimination_threshold": weight_engine.ELIMINATION_THRESHOLD,
+            "confirmed_threshold": weight_engine.CONFIRMED_THRESHOLD,
+            "uncertain_range": [weight_engine.UNCERTAIN_LOW, weight_engine.UNCERTAIN_HIGH],
+            "max_mutations_per_session": weight_engine.MUTATIONS_PER_SESSION,
+        },
         "stage": "04_memory",
     }
 
