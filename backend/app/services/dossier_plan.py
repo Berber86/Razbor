@@ -10,7 +10,10 @@
   не существуют.
 * **Адаптивные блоки.** ``verdict``, ``reality_vs_strategy`` и ``leverage_action`` обязательны.
   Психологические блоки появляются только при сигнале в своём срезе: иначе модель выдумывает драму.
-  Пустой «скрытый контекст» заменяется прикладным ``failure_modes``.
+  Пустой «скрытый контекст» заменяется сменой рамки (``root_reframing``), если Радар подтвердил
+  корень или осталась структурная аномалия, иначе — прикладным ``failure_modes``.
+* **Физика ограничений.** Нулевой доход при аренде и иждивенцах — блокер, а не «катастрофизация»:
+  досье обязано снять основной вопрос с повестки и направить рычаг на пробитие блокера.
 * **Человеческие ссылки.** ``evidence_refs`` — короткие ярлыки на русском, а не технические ключи
   вида ``калибровка.demand_signal`` или ``гипотеза.H03``.
 """
@@ -23,9 +26,11 @@ from ..schemas import (
     DossierBlockId,
     FinalContextPayload,
     ProbeStep,
+    StructuralAnomaly,
     SwarmHypothesis,
     UserProfile,
 )
+from .structural_detector import INCOME_ZERO_RE, OBLIGATIONS_RE
 
 # Порог «срез реально сработал»: ниже него психологический блок не генерируется.
 SLICE_SIGNAL_THRESHOLD = 0.55
@@ -33,6 +38,102 @@ SLICE_SIGNAL_THRESHOLD = 0.55
 FALLBACK_FACT_CONFIDENCE = 0.55
 
 MANDATORY_BLOCKS: tuple[DossierBlockId, ...] = ("verdict", "reality_vs_strategy", "leverage_action")
+
+ROOT_SLICE = "root_anomaly_and_reframing"
+# Аномалии, которые переворачивают постановку вопроса, а не являются деталью.
+ROOT_ANOMALY_KINDS = {"unexplained_survival", "abstract_plan", "broken_foundation", "missing_root"}
+RUNWAY_LOW_RE = re.compile(
+    # «на 0 месяцев», «ноль месяцев запаса» — ноль именно как единица срока, а не цифра внутри суммы
+    r"(?:подушк|запас|резерв|накоплен)\w*[^.;]{0,30}?\b(?:0|ноль)\s*(?:месяц|мес)\w*"
+    r"|(?:подушк|запас|резерв|накоплен)\w*[^.;]{0,30}(?:\bнет\b|отсутству|меньше\s+месяц|<\s*1|до\s+месяц)"
+    r"|\b(?:0|ноль)\s*(?:месяц|мес)\w*[^.;]{0,25}(?:подушк|запас|резерв)",
+    re.IGNORECASE,
+)
+BLOCKER_WEEKS = 6
+BLOCKER_RETURN_THRESHOLD = (
+    "когда появится подтверждённый доход, покрывающий базовые расходы, и запас хотя бы на 1 месяц"
+)
+
+
+def root_anomaly(context: FinalContextPayload | None) -> StructuralAnomaly | None:
+    """Самая тяжёлая неразрешённая аномалия: она и есть настоящий узел."""
+    if context is None:
+        return None
+    ranked = sorted(
+        (item for item in context.structural_anomalies if item.kind in ROOT_ANOMALY_KINDS),
+        key=lambda item: ({"high": 0, "medium": 1, "low": 2}.get(item.severity, 3), item.id),
+    )
+    return ranked[0] if ranked else None
+
+
+def root_causes(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
+    """Подтверждённые версии корневого среза; диагностический узел, а не фон."""
+    return sorted(
+        (
+            h
+            for h in swarm
+            if h.slice == ROOT_SLICE and h.status in ("confirmed", "winner")
+        ),
+        key=lambda h: h.weight,
+        reverse=True,
+    )
+
+
+def reframing_required(swarm: list[SwarmHypothesis], context: FinalContextPayload | None = None) -> bool:
+    """Нужно ли переворачивать постановку вопроса в вердикте."""
+    if root_causes(swarm):
+        return True
+    if slice_peak(swarm, ROOT_SLICE) >= SLICE_SIGNAL_THRESHOLD:
+        return True
+    return root_anomaly(context) is not None
+
+
+def feasibility_blocker(context: FinalContextPayload | None) -> dict[str, str] | None:
+    """Физический блокер: нулевой доход/нет запаса при жилье и иждивенцах.
+
+    Это не психология и не «катастрофизация»: пока базовый ресурс пробит, основной шаг
+    физически неисполним, и никакой расчёт дефицита не создаёт денег.
+    """
+    if context is None:
+        return None
+    texts = [
+        " ".join(entry.answers)
+        for entry in (context.verified_constraints or context.confirmed_constraints)
+        if entry.answers
+    ]
+    facts = " ".join(texts)
+    raw = context.situation_framing or ""
+
+    income_zero = bool(INCOME_ZERO_RE.search(facts)) or any(
+        item.id == "income_zero_with_obligations" for item in context.structural_anomalies
+    )
+    obligations = bool(OBLIGATIONS_RE.search(facts)) or any(
+        item.id == "income_zero_with_obligations" for item in context.structural_anomalies
+    )
+    runway_low = bool(RUNWAY_LOW_RE.search(facts))
+
+    if not ((income_zero and obligations) or runway_low or (income_zero and OBLIGATIONS_RE.search(raw))):
+        return None
+    anomaly = root_anomaly(context)
+    evidence = next(
+        (entry for entry in context.verified_constraints if INCOME_ZERO_RE.search(" ".join(entry.answers))),
+        None,
+    )
+    blocker = (
+        anomaly.anomaly
+        if anomaly is not None and anomaly.id == "income_zero_with_obligations"
+        else (evidence.answers[0] if evidence is not None else "Доход заявлен нулевым при жилье и иждивенцах")
+    )
+    return {
+        "blocker": barrier_short(blocker),
+        "weeks": str(BLOCKER_WEEKS),
+        "return_threshold": BLOCKER_RETURN_THRESHOLD,
+    }
+
+
+def barrier_short(text: str, limit: int = 180) -> str:
+    clean = re.sub(r"\s+", " ", text).strip()
+    return clean[:limit].rstrip(" ,;:—.")
 
 TECHNICAL_REF_RE = re.compile(
     r"^(калибровка|профиль|гипотеза|зонд|отсечено|диагностика|swarm|context|profile)\.",
@@ -74,13 +175,20 @@ def confirmed_factors(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
     )
 
 
-def block_plan(swarm: list[SwarmHypothesis], profile: UserProfile | None = None) -> list[DossierBlockId]:
+def block_plan(
+    swarm: list[SwarmHypothesis],
+    profile: UserProfile | None = None,
+    context: FinalContextPayload | None = None,
+) -> list[DossierBlockId]:
     """Какие блоки досье нужны именно этой сессии и в каком порядке."""
     plan: list[DossierBlockId] = ["verdict", "reality_vs_strategy"]
     if slice_peak(swarm, "attribution_and_illusions") >= SLICE_SIGNAL_THRESHOLD or has_action_goal_contradiction(profile):
         plan.append("self_deception")
     if slice_peak(swarm, "hidden_context_and_payoff") >= SLICE_SIGNAL_THRESHOLD:
         plan.append("hidden_context")
+    elif reframing_required(swarm, context):
+        # вместо пересказа собственных признаний — смена рамки: почему чинится не та поломка
+        plan.append("root_reframing")
     else:
         # вместо пустого «скрытого переноса нет» — прикладные риски срыва рычага
         plan.append("failure_modes")

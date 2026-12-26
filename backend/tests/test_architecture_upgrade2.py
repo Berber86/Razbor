@@ -351,7 +351,7 @@ def test_live_dossier_blocks_follow_radar_plan(client):
     assert 3 <= len(ids) <= 5
     assert set(DOSSIER_MANDATORY_BLOCK_IDS) <= set(ids)
     assert ids[-1] == "leverage_action"
-    assert ("hidden_context" in ids) != ("failure_modes" in ids)
+    assert sum(block_id in ids for block_id in ("hidden_context", "root_reframing", "failure_modes")) == 1
     for block in dossier["blocks"]:
         assert block["evidence_refs"], block["id"]
         for ref in block["evidence_refs"]:

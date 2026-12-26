@@ -568,9 +568,43 @@ def _dossier_inputs(
         if diagnosis is not None
         else {"status": "unknown", "reason": "воронка не остановлена", "winner_ids": [], "probes_used": len(history)}
     )
+    root_facts = dossier_plan.root_causes(swarm)
+    root_payload = json.dumps(
+        [
+            {
+                "id": h.id,
+                "title": h.title,
+                "description": h.description,
+                "confidence": round(h.weight, 4),
+                "status": h.status,
+            }
+            for h in root_facts
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if not root_facts:
+        root_payload += "  # подтверждённого корня нет: рамку задают structural_anomalies"
+    blocker = dossier_plan.feasibility_blocker(context)
+    feasibility_payload = (
+        json.dumps(blocker, ensure_ascii=False, separators=(",", ":"))
+        if blocker
+        else '{"blocker": null}  # базовый ресурс не пробит: физический блокер не срабатывает'
+    )
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## VERIFIED_CONSTRAINTS (100% ФАКТЫ — рамка реальности, не обсуждается)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## SELF_REPORTED_ADMISSIONS (ALREADY KNOWN TO USER — НЕ ИНСАЙТ И НЕ НАХОДКА)\n"
+        f"{admissions_payload(context)}\n\n"
+        "## STRUCTURAL_ANOMALIES (неразрешённые корневые пробелы)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## CONFIRMED_ROOT_CAUSES (подтверждённые гипотезы среза root_anomaly_and_reframing)\n"
+        f"{root_payload}\n\n"
+        f"## ROOT_REFRAMING_REQUIRED: {'true' if dossier_plan.reframing_required(swarm, context) else 'false'}\n\n"
+        "## FEASIBILITY GATE (JSON): физический блокер, если базовый ресурс пробит\n"
+        f"{feasibility_payload}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)\n"
@@ -595,6 +629,7 @@ BLOCK_GOALS: dict[str, str] = {
     "reality_vs_strategy": "твёрдые числа, ограничения, экономика/воронка, проверка допущений",
     "self_deception": "искажения и петля «действия против цели» — только при сигнале среза",
     "hidden_context": "вторичная выгода и скрытый перенос — только при подтверждённом срезе",
+    "root_reframing": "смена рамки: почему чинится не та поломка и какой узел настоящий",
     "failure_modes": "2–3 реальных узких места, где сломается план из leverage_action, и подстраховка",
     "leverage_action": "1–2 конкретных хода, 48-часовой тест и цена бездействия",
 }
@@ -610,7 +645,7 @@ def agent4_dossier_user_prompt(
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
-    plan = dossier_plan.block_plan(swarm, profile)
+    plan = dossier_plan.block_plan(swarm, profile, context)
     plan_lines = "\n".join(
         f"{index:02d}. `{block_id}` — {BLOCK_GOALS.get(block_id, block_id)}"
         for index, block_id in enumerate(plan, start=1)
@@ -634,6 +669,17 @@ def agent4_dossier_user_prompt(
         "в каком виде и никогда не становятся центральной идеей досье, даже если похожая формулировка мелькала "
         "в сырых ответах зондов. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
         "Карточки и чипсы калибровки — огрублённые теги: свободный текст их уточняет, и это не самообман. "
+        "ТРИ ЖЕЛЕЗНЫХ ПРАВИЛА. "
+        "1) Анти-Попугай: всё из SELF_REPORTED_ADMISSIONS уже известно пользователю — это не «находка», "
+        "не «скрытый контекст» и не диагноз ИИ. Ссылайся только как на точку отсчёта: «ты сам видишь X — "
+        "но пропустил Y за ним». "
+        "2) Смена рамки: если ROOT_REFRAMING_REQUIRED=true, verdict обязан перевернуть постановку вопроса "
+        "(«ты пришёл решать X, но это ложный фасад; настоящая авария на уровень выше: корень»), а не "
+        "пересказывать исходный запрос. "
+        "3) Feasibility Gate: если в FEASIBILITY GATE есть блокер, в reality_vs_strategy нельзя писать, что "
+        "«нет денег — катастрофизация без расчёта», и нельзя советовать за 48 часов просто посчитать дефицит; "
+        "в leverage_action сначала Блокер 0 (условие допуска), основной вопрос прямо снимается с повестки на "
+        "указанный срок как физически неисполнимый, а рычаг направлен на пробитие блокера с измеримым порогом возврата. "
         "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
         "evidence_refs — короткие человеческие ярлыки на русском («Фактор: нет даты решения», "
         "«Обязательства: ипотека 41 000 ₽», «Зонд 4: воронка 30/15/3»): технические ключи вида "

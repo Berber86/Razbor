@@ -384,6 +384,7 @@ export type DossierBlockId =
   | 'reality_vs_strategy'
   | 'self_deception'
   | 'hidden_context'
+  | 'root_reframing'
   | 'failure_modes'
   | 'leverage_action'
 export type DossierStatus = 'pending' | 'ready'

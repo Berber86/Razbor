@@ -67,6 +67,7 @@ DossierBlockId = Literal[
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 ]
@@ -86,6 +87,7 @@ DOSSIER_BLOCK_IDS: tuple[str, ...] = (
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 )
@@ -95,6 +97,7 @@ DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "reality_vs_strategy": "Конфликт реальности и стратегии",
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
+    "root_reframing": "Смена рамки / Истинный узел",
     "failure_modes": "Риски срыва рычага",
     "leverage_action": "Стратегический рычаг",
 }

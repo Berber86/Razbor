@@ -3218,10 +3218,31 @@ kbd {
 }
 
 .dossier-block__kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--faint);
+}
+
+.dossier-block__mark {
+  font-size: 11px;
+  letter-spacing: 0;
+  opacity: 0.9;
+}
+
+.dossier-block__kicker--root_reframing {
+  color: var(--warn);
+}
+
+.dossier-block__kicker--failure_modes {
+  color: var(--dim);
+}
+
+.dossier-block__kicker--hidden_context {
+  color: var(--blue);
 }
 
 .dossier-block__title {

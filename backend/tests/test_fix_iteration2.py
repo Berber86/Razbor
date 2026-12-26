@@ -167,7 +167,7 @@ def test_mock_dossier_is_second_person(client):
     blocks = _blocks(_dossier(client, session_id, snapshot))
     assert {"verdict", "reality_vs_strategy", "leverage_action"} <= set(blocks)
     assert len(blocks) <= 5
-    assert ("hidden_context" in blocks) != ("failure_modes" in blocks)
+    assert sum(block_id in blocks for block_id in ("hidden_context", "root_reframing", "failure_modes")) == 1
     for block_id, content in blocks.items():
         assert not THIRD_PERSON_RE.search(content), block_id
         assert SECOND_PERSON_RE.search(content), block_id
