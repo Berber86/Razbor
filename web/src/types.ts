@@ -321,6 +321,15 @@ export interface StructuralAnomaly {
   kind: 'unexplained_survival' | 'abstract_plan' | 'broken_foundation' | 'missing_root' | 'other'
 }
 
+/** Аномалия, которую пользователь фактически объяснил в парадоксах. */
+export interface ResolvedAnomaly {
+  id: string
+  anomaly: string
+  resolved_fact: string
+  severity: Severity
+  kind: StructuralAnomaly['kind']
+}
+
 export interface NotProvidedField {
   field: string
   parameter: string
@@ -364,6 +373,7 @@ export interface FinalContextPayload {
   verified_constraints?: ConstraintEntry[]
   self_reported_admissions?: SelfReportedAdmission[]
   structural_anomalies?: StructuralAnomaly[]
+  resolved_anomalies?: ResolvedAnomaly[]
   synthesized_truths?: string[]
   profile_facts_in_play: ProfileFactInPlay[]
   linguistic_flags: LinguisticMarker[]
@@ -400,6 +410,8 @@ export interface ParadoxFunnel {
   current_round: 1 | 2 | 3
   rounds: ParadoxRound[]
   synthesized_truths: string[]
+  /** Закрытые фактами аномалии: показываются в итоге парадоксов и не висят в радаре. */
+  resolved_anomalies: ResolvedAnomaly[]
 }
 
 export interface ParadoxResponse {

@@ -98,7 +98,7 @@ DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
     "root_reframing": "Смена рамки / Истинный узел",
-    "failure_modes": "Риски срыва рычага",
+    "failure_modes": "Где план сломается",
     "leverage_action": "Стратегический рычаг",
 }
 
@@ -443,6 +443,32 @@ class StructuralAnomaly(BaseModel):
     ] = "other"
 
 
+class ResolvedAnomaly(BaseModel):
+    """Аномалия, которую пользователь фактически объяснил в воронке парадоксов.
+
+    ``structural_anomalies`` после синтеза содержит только открытые пробелы, а этот список —
+    установленные факты. Агент 2 не имеет права строить по ним гипотезы «источник не назван».
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=2, max_length=40)
+    anomaly: str = Field(min_length=8, max_length=400)
+    resolved_fact: str = Field(
+        min_length=5,
+        max_length=500,
+        description="Что именно вскрыл пользователь: факт, который закрывает аномалию",
+    )
+    severity: Severity = "medium"
+    kind: Literal[
+        "unexplained_survival",
+        "abstract_plan",
+        "broken_foundation",
+        "missing_root",
+        "other",
+    ] = "other"
+
+
 class ChipOption(BaseModel):
     id: str = Field(description="snake_case, латиница, уникален внутри группы")
     label: str = Field(min_length=1, max_length=40, description="1–3 слова, без знаков препинания в конце")
@@ -606,7 +632,15 @@ class FinalContextPayload(BaseModel):
     )
     structural_anomalies: list[StructuralAnomaly] = Field(
         default_factory=list,
-        description="Структурные аномалии и ложный фасад запроса: обязательная цель первого среза роя",
+        description=(
+            "ТОЛЬКО открытые структурные аномалии: после парадоксов закрытые сюда не попадают. "
+            "Обязательная цель первого среза роя."
+        ),
+    )
+    resolved_anomalies: list[ResolvedAnomaly] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Аномалии, объяснённые пользователем в парадоксах: установленные факты, не гипотезы",
     )
     synthesized_truths: list[str] = Field(
         default_factory=list,
@@ -909,6 +943,11 @@ class ParadoxFunnel(BaseModel):
     current_round: Literal[1, 2, 3] = 1
     rounds: list[ParadoxRound] = Field(default_factory=list, max_length=3)
     synthesized_truths: list[str] = Field(default_factory=list, max_length=5)
+    resolved_anomalies: list[ResolvedAnomaly] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Лежит и в контексте, и в воронке: итоговый экран показывает закрытые аномалии",
+    )
 
 
 class ParadoxDraft(BaseModel):
@@ -938,11 +977,31 @@ class ParadoxFactDraft(BaseModel):
     answer: str = Field(min_length=3, max_length=400)
 
 
+class ParadoxResolutionDraft(BaseModel):
+    """Модель закрывает конкретную аномалию вскрытым фактом; текст аномалии берём из контекста."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    anomaly_id: str = Field(min_length=2, max_length=40, description="id из structural_anomalies")
+    resolved_fact: str = Field(min_length=5, max_length=500)
+
+
 class ParadoxSynthesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     synthesized_truths: list[str] = Field(min_length=3, max_length=5)
     new_verified_constraints: list[ParadoxFactDraft] = Field(default_factory=list, max_length=4)
+    resolved_anomalies: list[ParadoxResolutionDraft] = Field(default_factory=list, max_length=6)
+    new_open_anomalies: list[StructuralAnomaly] = Field(default_factory=list, max_length=3)
+
+
+class ParadoxSynthesisResult(BaseModel):
+    """Санитизированный синтез: модель отдала намерения, бэкенд — проверенные id и факты."""
+
+    synthesized_truths: list[str] = Field(default_factory=list, max_length=5)
+    new_verified_constraints: list[ParadoxFactDraft] = Field(default_factory=list, max_length=4)
+    resolved_anomalies: list[ResolvedAnomaly] = Field(default_factory=list, max_length=6)
+    new_open_anomalies: list[StructuralAnomaly] = Field(default_factory=list, max_length=3)
 
 
 class ParadoxAnswerInput(BaseModel):

@@ -855,6 +855,9 @@ PARADOX_ROUND_RE = re.compile(r"##\s*НОМЕР РАУНДА:\s*([123])")
 PARADOX_HISTORY_RE = re.compile(
     r"##\s*ИСТОРИЯ ПАРАДОКСОВ \(JSON\)[^\n]*\n(\[.*?\])\s*\n\s*\n##", re.DOTALL
 )
+PARADOX_ANOMALIES_RE = re.compile(
+    r"##\s*СТРУКТУРНЫЕ АНОМАЛИИ[^\n]*\n(\[.*?\])\s*\n\s*\n##", re.DOTALL
+)
 
 
 def _paradox_history(user_prompt: str) -> list[dict[str, Any]]:
@@ -1034,6 +1037,75 @@ def _mock_truth_parameter(text: str) -> str:
     return "Уточнение из парадоксов"
 
 
+def _mock_resolved_anomalies(
+    user_prompt: str,
+    free_texts: list[str],
+    selected: list[str],
+) -> list[dict[str, str]]:
+    """Мок-детектив закрывает только те аномалии, под которые в ответах есть фактический материал."""
+    anomalies = _json_block(PARADOX_ANOMALIES_RE, user_prompt, [])
+    answers = [text for text in free_texts if len(text) >= 8] + [text for text in selected if len(text) >= 8]
+    if not anomalies or not answers:
+        return []
+    money_markers = (
+        "доход",
+        "зарплат",
+        "заработ",
+        "работ",
+        "помога",
+        "родн",
+        "родител",
+        "партн",
+        "накоплен",
+        "кредит",
+        "долг",
+        "ипотек",
+        "аренд",
+        "денег",
+        "перевод",
+        "содерж",
+    )
+    health_markers = ("здоров", "сон", "устал", "истощ", "выгор", "врач", "болезн")
+    # «Потому/из-за» — связка, а не корень: рамку закрывает только названный механизм или цена.
+    root_markers = ("держ", "выгод", "боюсь", "страх", "решен", "привыч", "семь", "мать", "отец")
+    resolved: list[dict[str, str]] = []
+    for item in anomalies:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        text = f"{item.get('id', '')} {item.get('anomaly', '')} {item.get('kind', '')}".lower()
+        match: str | None = None
+        if "рамка запроса" in text:
+            # Рамку закрывает только дословный ответ с причинной связкой: чекбокс — не факт.
+            match = next(
+                (
+                    answer
+                    for answer in free_texts
+                    if len(answer) >= 15 and any(marker in answer.lower() for marker in root_markers)
+                ),
+                None,
+            )
+            markers = ()
+        elif any(word in text for word in ("выжив", "доход", "фундамент", "ресурс", "broken_foundation")):
+            markers = money_markers + health_markers
+        elif any(word in text for word in ("абстракт", "рывок", "план")):
+            markers = ("момент", "шаг", "разреш", "гарантир", "страх", "появ")
+        elif any(word in text for word in ("роль", "отношен", "решени", "чуж")):
+            markers = ("решен", "содерж", "помога", "родн", "партн", "семь", "мать", "отец", "жена", "муж")
+        else:
+            markers = root_markers
+        if match is None and markers:
+            match = next((answer for answer in answers if any(marker in answer.lower() for marker in markers)), None)
+        if match is None:
+            continue
+        resolved.append(
+            {
+                "anomaly_id": str(item["id"]),
+                "resolved_fact": re.sub(r"\s+", " ", match).strip()[:500],
+            }
+        )
+    return resolved
+
+
 def _paradox_synthesis_payload(user_prompt: str) -> dict[str, Any]:
     history = _paradox_history(user_prompt)
     free_texts = _paradox_free_texts(history)
@@ -1097,7 +1169,12 @@ def _paradox_synthesis_payload(user_prompt: str) -> dict[str, Any]:
         if len(facts) >= 4:
             break
 
-    return {"synthesized_truths": deduped[:8], "new_verified_constraints": facts}
+    return {
+        "synthesized_truths": deduped[:8],
+        "new_verified_constraints": facts,
+        "resolved_anomalies": _mock_resolved_anomalies(user_prompt, free_texts, selected),
+        "new_open_anomalies": [],
+    }
 
 
 # ─────────────────────────────── генерация ───────────────────────────────────
@@ -1480,6 +1557,39 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
                 f"{hypothesis['description']} Проверяется аномалия: {anomaly['anomaly']}"
             )[:600]
 
+    # Закрытые в парадоксах факты не могут снова звучать как «ресурс не назван».
+    resolved = [item for item in (context.get("resolved_anomalies") or []) if isinstance(item, dict)]
+    if resolved:
+        deeper = (
+            (
+                "Названный источник ресурса уже вскрыт, поэтому пауза держится на цене выхода",
+                "Источник базовой жизни известен из свободного ответа: проверяется не факт, а то, "
+                "что он защищает и какую цену придётся оплатить при выходе.",
+            ),
+            (
+                "Опора на чужой ресурс снимает срочность, потому что решение можно не оплачивать",
+                "Пока базовый ресурс приходит от другого человека, цена выхода отложена: проверяется, "
+                "какой разговор или потеря статуса удерживают эту конструкцию.",
+            ),
+            (
+                "Названная поддержка превращает паузу в договорённость, а не в тупик",
+                "Факт о помощи уже установлен: версия проверяет, какие обязательства он создаёт и почему "
+                "нельзя просто начать действовать без пересмотра ролей.",
+            ),
+            (
+                "Вскрытый доход меняет расчёт, но не снимает страх потерять базу",
+                "Деньги больше не неизвестность: проверяется, почему наличие опоры не отменяет страх "
+                "первого шага и кто в этой системе платит за ошибку.",
+            ),
+        )
+        root = [h for h in hypotheses if h["slice"] == "root_anomaly_and_reframing"]
+        for index, hypothesis in enumerate(root):
+            marker = f"{hypothesis['title']} {hypothesis['description']}".lower()
+            if any(word in marker for word in ("выжив", "ресурс", "доход", "фундамент", "неизвест")):
+                title, description = deeper[index % len(deeper)]
+                hypothesis["title"] = title
+                hypothesis["description"] = description
+
     # Пропуски калибровки — неизвестность, а не ноль: не утверждаем «денег нет».
     not_provided = context.get("not_provided") or []
     np_text = " ".join(
@@ -1630,6 +1740,13 @@ ANTI_FACADE_CARDS: tuple[str, ...] = (
     "«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего",
 )
 
+# Если источник ресурса уже вскрыт, карточки спрашивают о цене и роли, а не о неизвестности.
+RESOLVED_ANTI_FACADE_CARDS: tuple[str, ...] = (
+    "Названный источник ресурса не отменяет паузу: её держит цена выхода, а не нехватка денег",
+    "Опора на чужой ресурс создаёт обязательство, из-за которого нельзя просто начать действовать",
+    "«Рывок» обещает будущее, но не называет разговор или потерю, которую придётся оплатить",
+)
+
 
 def _anti_facade_cards(context: dict[str, Any], living: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """Корневые карточки: привязка к аномалиям и срезу «корень», а не к теме запроса."""
@@ -1647,7 +1764,9 @@ def _anti_facade_cards(context: dict[str, Any], living: list[dict[str, Any]]) ->
             labels.append("«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего")
         elif "фундамент" in text or "истощ" in text:
             labels.append("Сначала обрушилась база — деньги, здоровье или семья, — а не выбор темы")
-    for label in ANTI_FACADE_CARDS:
+    resolved = bool(context.get("resolved_anomalies"))
+    fallbacks = RESOLVED_ANTI_FACADE_CARDS if resolved else ANTI_FACADE_CARDS
+    for label in fallbacks:
         if len(labels) >= 3:
             break
         if label not in labels:
@@ -2118,7 +2237,6 @@ KNOWN_BLOCK_IDS = {
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
-    "root_reframing",
     "failure_modes",
     "leverage_action",
 }
@@ -2218,10 +2336,9 @@ def _mock_dossier_plan(swarm: dict[str, Any], profile: dict[str, Any], context: 
     plan = ["verdict", "reality_vs_strategy"]
     if attribution >= 0.55 or contradiction_evidence:
         plan.append("self_deception")
-    if hidden >= 0.55:
+    hidden_confirmed = int(swarm.get("hidden_context_confirmed") or 0) > 0
+    if hidden >= 0.65 and hidden_confirmed:
         plan.append("hidden_context")
-    elif context is not None and _mock_reframing_required(swarm, context):
-        plan.append("root_reframing")
     else:
         plan.append("failure_modes")
     plan.append("leverage_action")
@@ -2380,11 +2497,9 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         [self_deception_head] + ([single_quote] if single_quote else []) + [loop]
     )
 
-    # ── 04 hidden_context / root_reframing / failure_modes: психология только при сигнале среза ──
+    # ── 04 hidden_context / failure_modes: психология только при подтверждённом срезе ──
     hidden_confirmed = "hidden_context" in plan
     failure_content = ""
-    root_content = ""
-    refs_root = refs_verdict
     if hidden_confirmed:
         blind = blind_spots[0] if blind_spots else None
         blind_note = str(blind.get("hypothesis") or blind.get("note") or "") if blind else ""
@@ -2439,37 +2554,6 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         unknown_refs = [f"Неизвестно: {str(item.get('parameter'))[:48]}" for item in not_provided[:2]]
         refs_hidden = constraint_refs_preview(context) or unknown_refs or refs_verdict
 
-    if "root_reframing" in plan:
-        if root_anomaly is not None:
-            root_target = str(root_anomaly.get("anomaly") or "").rstrip(". ")
-            proof = next(
-                (str(item) for item in (root_anomaly.get("evidence") or []) if str(item).strip()),
-                "",
-            )
-            refs_root = [f"Аномалия: {root_target[:64]}"]
-        else:
-            root_led = (_mock_root_confirmed(swarm) or [first or {}])[0]
-            root_target = f"«{root_led.get('title', '')}»"
-            proof = _first_sentence(str(root_led.get("description") or ""))
-            refs_root = [f"Фактор: {str(root_led.get('title', ''))[:70]}"]
-        proof_line = f"Чем это подтверждается: {proof}" if proof else (
-            "Подтверждение — структурная аномалия в калибровке, а не формулировка запроса."
-        )
-        root_content = "\n\n".join(
-            [
-                (
-                    f"**Фасад:** «{topic}» — задача уровня симптома. Она описывает, где болит, "
-                    "но не механизм, который эту боль производит."
-                ),
-                f"**Истинный узел:** {root_target}. {proof_line}",
-                (
-                    "Практический вывод: пока этот узел не закрыт, любые ходы по исходному вопросу "
-                    "упираются в тот же ресурс — меняется декорация, а не механика. Поэтому сначала "
-                    "стабилизируется база, и только потом возвращается тема, с которой ты пришёл."
-                ),
-            ]
-        )
-
     # ── 05 leverage_action: только ходы и проверка, без пересказа диагноза ──
     deadline = ""
     for item in context.get("confirmed_constraints") or []:
@@ -2477,43 +2561,144 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
             deadline = str(item["answers"][0])
             break
     horizon = deadline or "ближайшие 6 недель"
-    if blocker is not None:
+    resolved_facts = [
+        str(item.get("resolved_fact") or "").strip()
+        for item in (context.get("resolved_anomalies") or [])
+        if isinstance(item, dict) and str(item.get("resolved_fact") or "").strip()
+    ]
+    frame_blocker = blocker is not None and "рамк" in str(blocker.get("blocker") or "").lower()
+    if blocker is not None and frame_blocker:
+        known = (
+            f" Уже вскрыто в парадоксах: {resolved_facts[0][:140]}. Повторно спрашивать это запрещено."
+            if resolved_facts
+            else ""
+        )
         leverage_content = "\n\n".join(
             [
                 (
                     f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
                     f"{blocker['weeks']} недель как физически неисполнимый, пока не снят блокер: "
-                    f"{blocker['blocker']}. Ближайшие 48 часов уходят только на него: один разговор о доходе "
-                    "с конкретной суммой и датой, одна заявка или оффер, один отказ от расходной опции — "
-                    "с числом к дедлайну. Ходы по основному вопросу в этот горизонт запрещены."
+                    f"{blocker['blocker']}.{known} Ходы по основному вопросу в этот горизонт запрещены."
                 ),
-                f"**Порог возврата:** основной вопрос возвращается, {blocker['return_threshold']}.",
                 (
-                    "**Цена бездействия:** через 3–6 месяцев нулевой доход при тех же обязательствах "
-                    "съест остатки запаса, и разговор придётся вести уже из долговой ямы."
+                    "**Ход 1. Проверить рамку на одном разговоре.** В ближайшие 48 часов проведи разговор "
+                    "с человеком, который видит ситуацию со стороны, и спроси прямо: что, по его наблюдению, "
+                    "держит паузу — следствие или причина. Запиши дословный ответ и один факт, который он назовёт."
+                ),
+                (
+                    "**Ход 2. Зафиксировать порог возврата к основному вопросу.** Назначь письменную дату "
+                    "и один проверяемый признак, при котором тема возвращается. Основной вопрос возвращается, "
+                    f"{blocker['return_threshold']}."
+                ),
+                (
+                    "**Эксперимент на 48 часов.** Один разговор и одна запись: кто говорил, что ответил "
+                    f"дословно, какой факт назван. Дедлайн: {horizon}."
+                ),
+                (
+                    "**Критерий провала.** Провал — если ответ снова описывает следствие («не могу начать», "
+                    "«не получается»), разговор не состоялся или прозвучало «позже»."
+                ),
+                (
+                    "**Цена бездействия:** через 3–6 месяцев та же пауза сохранится, но цена выхода вырастет: "
+                    "разговор придётся вести с более слабой позиции и с большим числом обязательств."
                 ),
             ]
         )
+    elif blocker is not None:
+        if resolved_facts:
+            leverage_content = "\n\n".join(
+                [
+                    (
+                        f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
+                        f"{blocker['weeks']} недель, пока не снят блокер: {blocker['blocker']}. "
+                        f"Уже вскрыто в парадоксах: {resolved_facts[0][:140]} — это факт, а не неизвестность."
+                    ),
+                    (
+                        "**Ход 1. Проверить цену названной опоры.** В ближайшие 48 часов проведи один разговор "
+                        "об условиях поддержки: что даётся, до какой даты и что придётся вернуть или пересмотреть. "
+                        "Запиши дословные условия, а не обещание."
+                    ),
+                    (
+                        "**Ход 2. Отрезать расходную опцию и зафиксировать порог возврата.** Выбери одну "
+                        "необязательную трату, которая держит ситуацию открытой, закрой её письменно с датой. "
+                        f"Основной вопрос возвращается, {blocker['return_threshold']}."
+                    ),
+                    (
+                        "**Эксперимент на 48 часов.** Один разговор об условиях и одна закрытая трата; фиксируй "
+                        f"дату, сумму и дословный ответ. Дедлайн: {horizon}."
+                    ),
+                    (
+                        "**Критерий провала.** Провал — если условия поддержки не названы, нет даты ответа "
+                        "или расходная опция осталась открытой."
+                    ),
+                    (
+                        "**Цена бездействия:** через 3–6 месяцев зависимость от названной опоры станет дороже: "
+                        "условия пересмотрят без тебя, а разговор придётся вести из более слабой позиции."
+                    ),
+                ]
+            )
+        else:
+            leverage_content = "\n\n".join(
+                [
+                    (
+                        f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
+                        f"{blocker['weeks']} недель как физически неисполнимый, пока не снят блокер: "
+                        f"{blocker['blocker']}. Ходы по основному вопросу в этот горизонт запрещены."
+                    ),
+                    (
+                        "**Ход 1. Закрыть дыру в базовом ресурсе.** В ближайшие 48 часов проведи один разговор "
+                        "о доходе с конкретной суммой и датой, отправь один оффер или заявку и запиши, кому именно "
+                        "и когда. Результат — не обещание, а назначенная дата ответа."
+                    ),
+                    (
+                        "**Ход 2. Отрезать расходную опцию и зафиксировать порог возврата.** Выбери одну "
+                        "необязательную трату или резервный вариант, который держит ситуацию открытой, и закрой "
+                        "его письменно с датой. Основной вопрос возвращается, "
+                        f"{blocker['return_threshold']}."
+                    ),
+                    (
+                        "**Эксперимент на 48 часов.** Два измеримых действия из Хода 1; фиксируй время, сумму "
+                        "и дословный ответ. "
+                        f"Дедлайн: {horizon}."
+                    ),
+                    (
+                        "**Критерий провала.** Провал — если ни один разговор не состоялся, нет ни одной даты "
+                        "ответа или расходная опция осталась открытой."
+                    ),
+                    (
+                        "**Цена бездействия:** через 3–6 месяцев нулевой доход при тех же обязательствах "
+                        "съест остатки запаса, и разговор придётся вести уже из долговой ямы."
+                    ),
+                ]
+            )
     else:
         leverage_content = "\n\n".join(
             [
                 "**Ход 1. Закрыть одну опцию письменно.**",
-            (
-                "Выбери то, что держит ситуацию открытой (резервный вариант, разговоры «на всякий случай», "
-                "право передумать), и закрой это с конкретной датой в календаре. После этой даты пути назад нет."
-            ),
-            "**Ход 2. Проверочный эксперимент на 48 часов.**",
-            (
-                f"В течение 48 часов (дедлайн: {horizon}) проведи одно действие, которое откладывается, "
-                "и запиши два числа: сколько времени оно заняло и что реально ответили. Провал — если действие "
-                "не состоялось или вместо ответа прозвучало «позже»."
-            ),
-            (
-                "**Цена бездействия:** через 3–6 месяцев вход подорожает — тот же разговор придётся вести "
-                "с более слабой позиции и с большим числом обязательств."
-            ),
-        ]
-    )
+                (
+                    "Выбери то, что держит ситуацию открытой (резервный вариант, разговоры «на всякий случай», "
+                    "право передумать), и закрой это с конкретной датой в календаре. После этой даты пути назад нет."
+                ),
+                "**Ход 2. Назначить плату за откладывание.**",
+                (
+                    "Назови конкретную цену, которую платишь за паузу (деньги, упущенный клиент, чужое время), "
+                    "и привяжи её к дате из Хода 1. Если дата проходит — цена списывается сразу, без нового обсуждения."
+                ),
+                "**Эксперимент на 48 часов.**",
+                (
+                    f"В течение 48 часов (дедлайн: {horizon}) проведи одно действие, которое откладывается, "
+                    "и запиши два числа: сколько времени оно заняло и что реально ответили."
+                ),
+                (
+                    "**Критерий провала.** Провал — если действие не состоялось или вместо ответа "
+                    "прозвучало «позже»; это фиксируется как провал, а не как отсрочка."
+                ),
+                (
+                    "**Цена бездействия:** через 3–6 месяцев вход подорожает — тот же разговор придётся вести "
+                    "с более слабой позиции и с большим числом обязательств."
+                ),
+            ]
+        )
 
     constraint_refs = [
         f"{item.get('parameter')}: {', '.join(str(a) for a in (item.get('answers') or []))[:48]}"
@@ -2571,18 +2756,13 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
             "content": hidden_content if hidden_confirmed else "",
             "evidence_refs": refs_hidden,
         },
-        "root_reframing": {
-            "title": "Смена рамки: истинный узел",
-            "content": root_content,
-            "evidence_refs": refs_root,
-        },
         "failure_modes": {
-            "title": "Где сломается рычаг",
+            "title": "Где план сломается",
             "content": failure_content,
             "evidence_refs": refs_hidden,
         },
         "leverage_action": {
-            "title": "Рычаг: что отрезать за 48 часов",
+            "title": "Рычаг: Ход 1 и Ход 2 за 48 часов",
             "content": leverage_content,
             "evidence_refs": refs_leverage,
         },

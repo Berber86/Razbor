@@ -53,6 +53,14 @@ ROOT_CARD_FALLBACKS: tuple[str, ...] = (
     "«Рывок» — это способ не начинать: механизма нет, только обещание будущего",
 )
 
+# Если факт из аномалии уже вскрыт в парадоксах, карточки спрашивают о цене и роли,
+# а не повторяют «источник не назван»: закрытый факт запрещено выдавать за неизвестность.
+RESOLVED_ROOT_CARD_FALLBACKS: tuple[str, ...] = (
+    "Названный источник ресурса не отменяет паузу: её держит цена выхода, а не нехватка денег",
+    "Опора на чужой ресурс создаёт обязательство, из-за которого нельзя просто начать действовать",
+    "«Рывок» обещает будущее, но не называет разговор или потерю, которую придётся оплатить",
+)
+
 # Множители живут в одном месте: сравнение вердиктов и веса не должны разъезжаться.
 VERDICT_WEIGHT: dict[Verdict, float] = weight_engine.VERDICT_MULTIPLIERS
 SUPPORT: tuple[Verdict, ...] = ("support_soft", "support_hard")
@@ -174,7 +182,8 @@ def _anti_facade_probe(context: FinalContextPayload, swarm: list[SwarmHypothesis
         text = re.sub(r"\s+", " ", anomaly.anomaly).strip()
         if len(text) >= 12:
             labels.append(text[:150])
-    for label in ROOT_CARD_FALLBACKS:
+    fallbacks = RESOLVED_ROOT_CARD_FALLBACKS if context.resolved_anomalies else ROOT_CARD_FALLBACKS
+    for label in fallbacks:
         if len(labels) >= 3:
             break
         if label not in labels:

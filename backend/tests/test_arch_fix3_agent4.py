@@ -82,29 +82,29 @@ def _blocks() -> list[DossierBlock]:
     ]
 
 
-# ───────────────────── 1. план блоков: root_reframing вместо фасада ─────────────────────
+# ───────────────────── 1. план блоков: смена рамки живёт в verdict, без дубля ─────────────────────
 
 
-def test_root_anomaly_opens_root_reframing_instead_of_failure_modes(client):
+def test_root_anomaly_no_longer_opens_separate_root_reframing(client):
     context = _context(client, anomalies=[_anomaly()])
     plan = dossier_plan.block_plan([], store.load_profile(), context)
-    assert "root_reframing" in plan
-    assert "failure_modes" not in plan
-    assert plan.index("root_reframing") < plan.index("leverage_action")
+    assert "root_reframing" not in plan
+    assert "failure_modes" in plan
+    assert plan.index("failure_modes") < plan.index("leverage_action")
 
 
-def test_confirmed_root_cause_requires_reframing_without_context():
+def test_confirmed_root_still_requires_reframing_inside_verdict():
     swarm = [_hypothesis("H01", "root_anomaly_and_reframing", 0.81, "confirmed", "Нет источника дохода")]
     assert dossier_plan.reframing_required(swarm) is True
-    assert "root_reframing" in dossier_plan.block_plan(swarm)
+    assert "root_reframing" not in dossier_plan.block_plan(swarm)
 
 
-def test_confirmed_hidden_context_wins_over_reframing(client):
+def test_confirmed_hidden_context_wins_over_failure_modes(client):
     context = _context(client, anomalies=[_anomaly()])
     swarm = [_hypothesis("H02", "hidden_context_and_payoff", 0.74, "confirmed")]
     plan = dossier_plan.block_plan(swarm, store.load_profile(), context)
     assert "hidden_context" in plan
-    assert "root_reframing" not in plan
+    assert "failure_modes" not in plan
 
 
 def test_plain_session_keeps_failure_modes(client):
@@ -201,7 +201,9 @@ def test_agent4_prompt_carries_truth_sections_and_rules(client):
     assert "Блокер 0" in prompt
 
 
-def test_mock_plan_knows_root_reframing(client):
+def test_mock_plan_has_no_legacy_root_reframing(client):
     context = _context(client, anomalies=[_anomaly()])
-    assert "root_reframing" in mock_llm.KNOWN_BLOCK_IDS
-    assert "root_reframing" in mock_llm._mock_dossier_plan({}, store.load_profile().model_dump(mode="json"), context.model_dump(mode="json"))
+    plan = mock_llm._mock_dossier_plan({}, store.load_profile().model_dump(mode="json"), context.model_dump(mode="json"))
+    assert "root_reframing" not in mock_llm.KNOWN_BLOCK_IDS
+    assert "root_reframing" not in plan
+    assert "failure_modes" in plan

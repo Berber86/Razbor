@@ -104,12 +104,26 @@ def test_log_odds_update_matches_formula_and_clamps():
 
 
 def test_status_thresholds_are_absolute():
-    assert weight_engine.status_for_confidence(0.179) == "eliminated"
-    assert weight_engine.status_for_confidence(0.18) == "active"
+    assert weight_engine.status_for_confidence(0.199) == "eliminated"
+    assert weight_engine.status_for_confidence(0.20) == "active"
     assert weight_engine.status_for_confidence(0.719) == "active"
     assert weight_engine.status_for_confidence(0.72) == "confirmed"
-    assert weight_engine.ELIMINATION_THRESHOLD == 0.18
+    assert weight_engine.ELIMINATION_THRESHOLD == 0.20
     assert weight_engine.CONFIRMED_THRESHOLD == 0.72
+
+
+def test_strong_hypothesis_after_soft_refute_is_eliminated_not_stuck_at_18_percent():
+    """Старт 0.50 × 0.22 даёт 0.1803: при пороге 0.18 версия застревала, при 0.20 — вычеркнута."""
+    swarm = _swarm(8)
+    target = swarm[0]
+    target.weight = target.previous_weight = 0.50
+    target.status = "active"
+
+    swarm, updates = weight_engine.apply_verdicts(swarm, {target.id: "refute_soft"}, 8)
+
+    assert target.weight == pytest.approx(0.1803, abs=0.0001)
+    assert target.status == "eliminated"
+    assert next(u for u in updates if u.hypothesis_id == target.id).eliminated is True
 
 
 def test_slices_do_not_eat_each_other():
@@ -188,14 +202,14 @@ def test_funnel_stops_when_radar_converges():
     swarm[1].weight, swarm[1].status = 0.5, "active"
     swarm[2].weight, swarm[2].status = 0.3, "active"
 
-    stop, status, reason = weight_engine.stop_decision(16, 1, swarm)
+    stop, status, reason = weight_engine.stop_decision(16, 2, swarm)
     assert stop is True and status == "completed_early" and "отсечено" in reason
 
     # третий факт в зоне неопределённости — радар ещё не сошёлся
     swarm[3].weight, swarm[3].status = 0.45, "active"
-    assert weight_engine.stop_decision(16, 1, swarm)[0] is False
+    assert weight_engine.stop_decision(16, 2, swarm)[0] is False
 
-    stop, status, _ = weight_engine.stop_decision(16, 2, swarm)
+    stop, status, _ = weight_engine.stop_decision(16, 4, swarm)
     assert stop is True and status == "max_probes_reached"
 
 
@@ -205,16 +219,16 @@ def test_funnel_does_not_stop_while_nothing_is_eliminated():
         hypothesis.weight, hypothesis.status = 0.1, "eliminated"
     swarm[0].weight, swarm[0].status = 0.6, "active"
     swarm[1].weight, swarm[1].status = 0.5, "active"
-    # серая зона узкая, но отсечено 75% роя — воронка сработала; для 8 зонд ровно один
+    # серая зона узкая, отсечено 75% роя — воронка сработала уже после первого зонда
     stop, status, reason = weight_engine.stop_decision(8, 1, swarm)
-    assert stop is True and status == "max_probes_reached" and "Достигнут максимум" in reason
+    assert stop is True and status == "completed_early" and "отсечено" in reason
 
     # а вот если ничего не отсечено, узкая серая зона — ещё не повод останавливаться
     fresh = _swarm(32)
     fresh[0].weight, fresh[0].status = 0.6, "active"
     fresh[1].weight, fresh[1].status = 0.5, "active"
-    assert weight_engine.stop_decision(32, 1, fresh)[0] is False
-    assert weight_engine.stop_decision(32, 2, fresh)[1] == "max_probes_reached"
+    assert weight_engine.stop_decision(32, 2, fresh)[0] is False
+    assert weight_engine.stop_decision(32, 4, fresh)[1] == "max_probes_reached"
 
 
 # ───────────────────────── 3. Мутация роя ─────────────────────────

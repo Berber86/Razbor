@@ -10,8 +10,8 @@
   не существуют.
 * **Адаптивные блоки.** ``verdict``, ``reality_vs_strategy`` и ``leverage_action`` обязательны.
   Психологические блоки появляются только при сигнале в своём срезе: иначе модель выдумывает драму.
-  Пустой «скрытый контекст» заменяется сменой рамки (``root_reframing``), если Радар подтвердил
-  корень или осталась структурная аномалия, иначе — прикладным ``failure_modes``.
+  Смена рамки живёт внутри ``verdict`` и не дублируется отдельным блоком. Если подтверждённого
+  скрытого переноса нет, четвёртый блок — прикладной ``failure_modes``: где сломается рычаг.
 * **Физика ограничений.** Нулевой доход при аренде и иждивенцах — блокер, а не «катастрофизация»:
   досье обязано снять основной вопрос с повестки и направить рычаг на пробитие блокера.
 * **Человеческие ссылки.** ``evidence_refs`` — короткие ярлыки на русском, а не технические ключи
@@ -175,20 +175,30 @@ def confirmed_factors(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
     )
 
 
+def confirmed_slice_factor(swarm: list[SwarmHypothesis], slice_name: str, threshold: float) -> bool:
+    """Есть ли в срезе именно подтверждённая версия, а не просто живая с высоким весом."""
+    return any(
+        h.slice == slice_name and h.status in ("confirmed", "winner") and h.weight >= threshold
+        for h in swarm
+    )
+
+
 def block_plan(
     swarm: list[SwarmHypothesis],
     profile: UserProfile | None = None,
-    context: FinalContextPayload | None = None,
+    context: FinalContextPayload | None = None,  # noqa: ARG001 — совместимость с прежним API плана
 ) -> list[DossierBlockId]:
-    """Какие блоки досье нужны именно этой сессии и в каком порядке."""
+    """Какие блоки досье нужны именно этой сессии и в каком порядке.
+
+    ``root_reframing`` больше не отдельный блок: он дублировал ``verdict`` и провоцировал
+    два конкурирующих объяснения. Четвёртый блок — только подтверждённый скрытый перенос
+    (``confidence >= 0.65``), иначе прикладные риски срыва.
+    """
     plan: list[DossierBlockId] = ["verdict", "reality_vs_strategy"]
     if slice_peak(swarm, "attribution_and_illusions") >= SLICE_SIGNAL_THRESHOLD or has_action_goal_contradiction(profile):
         plan.append("self_deception")
-    if slice_peak(swarm, "hidden_context_and_payoff") >= SLICE_SIGNAL_THRESHOLD:
+    if confirmed_slice_factor(swarm, "hidden_context_and_payoff", 0.65):
         plan.append("hidden_context")
-    elif reframing_required(swarm, context):
-        # вместо пересказа собственных признаний — смена рамки: почему чинится не та поломка
-        plan.append("root_reframing")
     else:
         # вместо пустого «скрытого переноса нет» — прикладные риски срыва рычага
         plan.append("failure_modes")

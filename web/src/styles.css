@@ -3556,6 +3556,76 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+/* итог парадоксов: истины, закрытые аномалии и дословные ответы */
+.digest__truths,
+.digest__resolved {
+  display: grid;
+  gap: 4px;
+}
+
+.digest__winners .digest__truth {
+  display: block;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.digest__resolved ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.digest__resolved li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(88, 201, 139, 0.28);
+  border-radius: var(--radius);
+  background: rgba(88, 201, 139, 0.06);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.digest__resolved-mark {
+  color: #58c98b;
+  font-weight: 700;
+}
+
+.digest__resolved-fact {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+}
+
+.paradox-log__item {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-soft);
+}
+
+.paradox-log__item:first-of-type {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.paradox-log__verbatim {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent);
+  background: var(--accent-dim, rgba(125, 211, 252, 0.07));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.paradox-log__verbatim .tag {
+  margin-right: 6px;
+}
+
 @media (max-width: 700px) {
   .dossier-block {
     padding: 16px 15px 14px;
@@ -4503,6 +4573,23 @@ kbd {
   position: absolute;
   left: 0;
   color: var(--warn, #e8b04b);
+}
+
+.radar__anomalies--resolved {
+  border-top-color: rgba(88, 201, 139, 0.28);
+}
+
+.radar__anomalies--resolved .radar__anomalies-head {
+  color: #58c98b;
+}
+
+.radar__anomalies--resolved li {
+  color: var(--dim);
+}
+
+.radar__anomalies--resolved li::before {
+  content: '✓';
+  color: #58c98b;
 }
 
 /* инспектор: аномалии и «уже названо вслух» */

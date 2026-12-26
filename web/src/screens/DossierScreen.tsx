@@ -1,5 +1,6 @@
 import { DossierBlockCard } from '../components/DossierBlockCard'
 import { MemorySync } from '../components/MemorySync'
+import { ParadoxDigest } from '../components/ParadoxDigest'
 import { Step2Digest } from '../components/Step2Digest'
 import { weightPercent } from '../lib/swarm-labels'
 import type {
@@ -7,6 +8,7 @@ import type {
   Dossier,
   DossierAction,
   MemoryConsolidation,
+  ParadoxFunnel,
   ProbeStep,
   SwarmHypothesis,
 } from '../types'
@@ -17,6 +19,7 @@ interface Props {
   swarm: SwarmHypothesis[]
   probes: ProbeStep[]
   hypothesesCount: number
+  paradoxFunnel?: ParadoxFunnel | null
   busyBlock: string | null
   memory: MemoryConsolidation | null
   memoryUnsynced: number
@@ -37,6 +40,7 @@ export function DossierScreen({
   swarm,
   probes,
   hypothesesCount,
+  paradoxFunnel = null,
   busyBlock,
   memory,
   memoryUnsynced,
@@ -85,6 +89,8 @@ export function DossierScreen({
           </span>
         )}
       </div>
+
+      <ParadoxDigest funnel={paradoxFunnel} />
 
       <details className="peek dossier__digest">
         <summary className="peek__summary">

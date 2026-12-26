@@ -343,7 +343,7 @@ def test_multipliers_match_fix_spec():
     }
     assert info_gain_selector.VERDICT_WEIGHT == weight_engine.VERDICT_MULTIPLIERS
     # отсечение больше не зависит от размера роя: порог абсолютный
-    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.18)
+    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.20)
     assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.72)
 
 

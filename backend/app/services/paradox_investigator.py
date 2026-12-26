@@ -21,6 +21,8 @@ from ..schemas import (
     ParadoxRound,
     ParadoxRoundDraft,
     ParadoxSynthesisDraft,
+    ParadoxSynthesisResult,
+    ResolvedAnomaly,
     UserProfile,
     utc_now,
 )
@@ -140,7 +142,7 @@ def synthesize(
     history: list[ParadoxRound],
     skipped: bool,
     settings: LLMSettings | None = None,
-) -> tuple[ParadoxSynthesisDraft, LLMRunInfo]:
+) -> tuple[ParadoxSynthesisResult, LLMRunInfo]:
     """Короткий финальный синтез: вскрытые истины + новые твёрдые факты."""
     result = llm_client.call_structured(
         system_prompt=prompts._with_schema(
@@ -171,7 +173,53 @@ def synthesize(
         if len(parameter) < 2 or len(answer) < 3:
             continue
         facts.append(ParadoxFactDraft(parameter=parameter, answer=answer))
+
+    # Разделение аномалий — часть контракта синтеза, а не свободный текст модели:
+    # закрыть можно только реально существующую аномалию, id и текст берём из контекста.
+    origin = {item.id: item for item in context.structural_anomalies}
+    resolved: list[ResolvedAnomaly] = []
+    seen_resolved: set[str] = set()
+    for raw in output.resolved_anomalies:
+        anomaly_id = raw.anomaly_id.strip()
+        if anomaly_id not in origin or anomaly_id in seen_resolved:
+            continue
+        fact = _clean(raw.resolved_fact, 500)
+        if len(fact) < 5:
+            continue
+        source = origin[anomaly_id]
+        resolved.append(
+            ResolvedAnomaly(
+                id=source.id,
+                anomaly=source.anomaly,
+                resolved_fact=fact,
+                severity=source.severity,
+                kind=source.kind,
+            )
+        )
+        seen_resolved.add(anomaly_id)
+
+    new_open = []
+    used_ids = set(origin) | seen_resolved
+    for raw in output.new_open_anomalies:
+        new_id = _slug(raw.id, f"open_{len(new_open) + 1}")[:38]
+        while new_id in used_ids:
+            new_id = f"{new_id[:34]}_{len(used_ids)}"
+        new_open.append(
+            raw.model_copy(
+                update={
+                    "id": new_id,
+                    "anomaly": _clean(raw.anomaly, 400),
+                    "why_it_matters": _clean(raw.why_it_matters, 400),
+                }
+            )
+        )
+        used_ids.add(new_id)
     return (
-        ParadoxSynthesisDraft(synthesized_truths=truths[:5], new_verified_constraints=facts[:4]),
+        ParadoxSynthesisResult(
+            synthesized_truths=truths[:5],
+            new_verified_constraints=facts[:4],
+            resolved_anomalies=resolved,
+            new_open_anomalies=new_open[:3],
+        ),
         _run_info(result),
     )

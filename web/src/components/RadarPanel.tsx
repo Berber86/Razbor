@@ -10,7 +10,7 @@ import {
   weightDelta,
   weightPercent,
 } from '../lib/swarm-labels'
-import type { ConstraintEntry, StructuralAnomaly, SwarmHypothesis } from '../types'
+import type { ConstraintEntry, ResolvedAnomaly, StructuralAnomaly, SwarmHypothesis } from '../types'
 
 interface Props {
   swarm: SwarmHypothesis[]
@@ -18,8 +18,10 @@ interface Props {
   probesUsed: number
   /** Жёсткие факты: в рой не входят, это рамка, которую гипотезы не пересказывают. */
   verifiedConstraints?: ConstraintEntry[]
-  /** Нестыковки в данных: цель первого среза «корень / смена рамки». */
+  /** Только открытые нестыковки: цель первого среза «корень / смена рамки». */
   structuralAnomalies?: StructuralAnomaly[]
+  /** Уже вскрытые в парадоксах факты: показываем зелёной галочкой, а не как неизвестность. */
+  resolvedAnomalies?: ResolvedAnomaly[]
   /** Радар можно свернуть целиком, чтобы отдать всю ширину зонду. */
   defaultOpen?: boolean
 }
@@ -32,6 +34,7 @@ export function RadarPanel({
   probesUsed,
   verifiedConstraints = [],
   structuralAnomalies = [],
+  resolvedAnomalies = [],
   defaultOpen = true,
 }: Props) {
   const [mode, setMode] = useState<Mode>('slices')
@@ -185,11 +188,23 @@ export function RadarPanel({
                 <div className="radar__frame-note">в рой не входят: проверяются причины, а не факты</div>
                 {structuralAnomalies.length > 0 && (
                   <div className="radar__anomalies">
-                    <div className="radar__anomalies-head">структурные аномалии · цель среза «корень»</div>
+                    <div className="radar__anomalies-head">открытые аномалии · цель среза «корень»</div>
                     <ul>
                       {structuralAnomalies.slice(0, 3).map((item) => (
                         <li key={item.id} title={item.why_it_matters}>
                           {item.anomaly}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {resolvedAnomalies.length > 0 && (
+                  <div className="radar__anomalies radar__anomalies--resolved">
+                    <div className="radar__anomalies-head">✓ вскрыто в парадоксах · факты</div>
+                    <ul>
+                      {resolvedAnomalies.slice(0, 3).map((item) => (
+                        <li key={item.id} title={item.anomaly}>
+                          {item.resolved_fact}
                         </li>
                       ))}
                     </ul>
