@@ -300,4 +300,5 @@ def test_model_miss_requires_new_redaction():
 def test_agent4_budget_is_wider_than_default():
     """Пять блоков досье не влезают в общий лимит токенов — у Агента 4 свой, более широкий."""
     assert config.agent4_max_tokens() >= 8000
-    assert config.agent4_timeout_seconds() < 180
+    # два вызова с ремонт-ретраем обязаны уложиться в maxDuration 180 с
+    assert config.agent4_timeout_seconds() * 2 <= 180
