@@ -152,10 +152,26 @@ def _finish(
     for truth in draft.synthesized_truths:
         if truth not in truths:
             truths.append(truth)
+    # Закрытый факт — тоже установленное объяснение: он обязан дойти до роя и досье.
+    for item in draft.resolved_anomalies:
+        if item.resolved_fact not in truths and len(truths) < 5:
+            truths.append(item.resolved_fact)
+
+    resolved_ids = {item.id for item in draft.resolved_anomalies}
+    open_anomalies = [item for item in context.structural_anomalies if item.id not in resolved_ids]
+    known_open_ids = {item.id for item in open_anomalies}
+    for item in draft.new_open_anomalies:
+        if item.id not in known_open_ids:
+            open_anomalies.append(item)
+            known_open_ids.add(item.id)
+
+    funnel.resolved_anomalies = list(draft.resolved_anomalies)
     updated = context.model_copy(
         update={
             "verified_constraints": [*context.verified_constraints, *facts],
             "synthesized_truths": truths,
+            "structural_anomalies": open_anomalies,
+            "resolved_anomalies": list(draft.resolved_anomalies),
         }
     )
     session.final_context_payload = updated
@@ -167,7 +183,8 @@ def _finish(
         session,
         "paradox_completed" if not skipped else "paradox_skipped",
         f"Раундов пройдено: {rounds_done}; вскрытых истин: {len(truths)}; "
-        f"новых фактов из свободного текста (VERBATIM_USER_FACT): {len(facts)}."
+        f"новых фактов из свободного текста (VERBATIM_USER_FACT): {len(facts)}; "
+        f"закрыто аномалий: {len(draft.resolved_anomalies)}; осталось открытых: {len(open_anomalies)}."
         + (" Пользователь досрочно остановил воронку." if skipped else ""),
     )
     return [run_synthesis]

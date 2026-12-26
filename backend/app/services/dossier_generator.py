@@ -108,6 +108,29 @@ def _clean_refs(raw: list[str]) -> list[str]:
     return refs[:8]
 
 
+LEVERAGE_STEP_RE = re.compile(r"ход\s*[12]", re.IGNORECASE)
+LEVERAGE_REQUIRED = (
+    ("48", re.compile(r"48\s*час", re.IGNORECASE)),
+    ("критерий провала", re.compile(r"критери\w*\s+провал|провал\s*[—:-]", re.IGNORECASE)),
+    ("цена бездействия", re.compile(r"цена\s+бездействия", re.IGNORECASE)),
+)
+
+
+def _validate_leverage(title: str, content: str) -> None:
+    """Заголовок обязан быть выполнен: обещанные ходы и обязательные блоки не обрезаны."""
+    promised = {
+        match.lower().replace(" ", ""): re.sub(r"\s+", " ", match).title()
+        for match in LEVERAGE_STEP_RE.findall(title)
+    }
+    flat_content = content.lower().replace(" ", "")
+    for step, label in sorted(promised.items()):
+        if step not in flat_content:
+            raise Agent4ContractError(f"заголовок рычага обещает «{label}», но в content его нет — блок обрезан")
+    for label, pattern in LEVERAGE_REQUIRED:
+        if not pattern.search(content):
+            raise Agent4ContractError(f"в leverage_action нет обязательной части «{label}»")
+
+
 def _to_blocks(
     output: Agent4DossierOutput,
     plan: list[str],
@@ -127,6 +150,8 @@ def _to_blocks(
         content = _clean_text(source.content, CONTENT_LIMIT)
         if len(content) < 120:
             raise Agent4ContractError(f"блок {block_id} слишком пустой ({len(content)} знаков)")
+        if block_id == "leverage_action":
+            _validate_leverage(source.title, content)
         refs = dossier_plan.humanize_evidence_refs(
             _clean_refs(source.evidence_refs), context, profile, swarm, history
         )

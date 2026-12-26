@@ -133,6 +133,11 @@ def test_unconfirmed_hidden_context_is_replaced_by_failure_modes():
     assert "hidden_context" not in plan
     assert "failure_modes" in plan
 
+    # 0.64 — ниже нового порога 0.65 даже при статусе confirmed
+    below = dossier_plan.block_plan([_hypothesis("H02", "hidden_context_and_payoff", 0.64, "confirmed")])
+    assert "hidden_context" not in below
+    assert "failure_modes" in below
+
     confirmed = dossier_plan.block_plan([_hypothesis("H02", "hidden_context_and_payoff", 0.72, "confirmed")])
     assert "hidden_context" in confirmed
     assert "failure_modes" not in confirmed
@@ -141,7 +146,7 @@ def test_unconfirmed_hidden_context_is_replaced_by_failure_modes():
 def test_plan_never_exceeds_five_blocks_and_uses_known_ids():
     swarm = [
         _hypothesis("H01", "attribution_and_illusions", 0.71, "confirmed"),
-        _hypothesis("H02", "hidden_context_and_payoff", 0.66),
+        _hypothesis("H02", "hidden_context_and_payoff", 0.66, "confirmed"),
     ]
     plan = dossier_plan.block_plan(swarm, store.load_profile())
     assert len(plan) == 5
@@ -351,7 +356,8 @@ def test_live_dossier_blocks_follow_radar_plan(client):
     assert 3 <= len(ids) <= 5
     assert set(DOSSIER_MANDATORY_BLOCK_IDS) <= set(ids)
     assert ids[-1] == "leverage_action"
-    assert sum(block_id in ids for block_id in ("hidden_context", "root_reframing", "failure_modes")) == 1
+    assert "root_reframing" not in ids
+    assert sum(block_id in ids for block_id in ("hidden_context", "failure_modes")) == 1
     for block in dossier["blocks"]:
         assert block["evidence_refs"], block["id"]
         for ref in block["evidence_refs"]:

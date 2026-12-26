@@ -111,14 +111,14 @@ def test_second_soft_refute_finishes_a_supported_hypothesis():
 
 
 def test_stop_requires_eliminated_share_and_narrow_grey_zone():
-    # 32 гипотезы: min=1, max=2 — есть место для содержательного стопа после первого зонда
+    # 32 гипотезы: min=2, max=4 — содержательный стоп возможен после двух зондов
     swarm = _swarm(32, priority=4)
     for hypothesis in swarm:
         hypothesis.weight, hypothesis.status = 0.1, "eliminated"
     swarm[0].weight, swarm[0].status = 0.9, "confirmed"
     swarm[1].weight, swarm[1].status = 0.5, "active"
 
-    stop, status, reason = weight_engine.stop_decision(32, 1, swarm)
+    stop, status, reason = weight_engine.stop_decision(32, 2, swarm)
     assert stop is True and status == "completed_early"
     assert "отсечено" in reason and "серой зоне" in reason
 
@@ -130,7 +130,7 @@ def test_stop_requires_eliminated_share_and_narrow_grey_zone():
         hypothesis.weight, hypothesis.status = 0.9, "active"  # вне серой зоны
     fresh[0].weight, fresh[0].status = 0.5, "active"
     fresh[1].weight, fresh[1].status = 0.3, "active"
-    assert weight_engine.stop_decision(32, 1, fresh)[0] is False
+    assert weight_engine.stop_decision(32, 2, fresh)[0] is False
 
     # отсечено 10/32 = 31% — порог 30% пройден, серая зона та же
     barely = _swarm(32, priority=4)
@@ -140,15 +140,15 @@ def test_stop_requires_eliminated_share_and_narrow_grey_zone():
         hypothesis.weight, hypothesis.status = 0.9, "active"
     barely[0].weight, barely[0].status = 0.5, "active"
     barely[1].weight, barely[1].status = 0.3, "active"
-    assert weight_engine.stop_decision(32, 1, barely)[0] is True
+    assert weight_engine.stop_decision(32, 2, barely)[0] is True
 
 
 def test_stop_does_not_fire_without_eliminations():
     swarm = _swarm(16, priority=4)
     swarm[0].weight, swarm[0].status = 0.9, "confirmed"
     swarm[1].weight, swarm[1].status = 0.5, "active"
-    assert weight_engine.stop_decision(16, 1, swarm)[0] is False
-    assert weight_engine.stop_decision(16, 2, swarm)[1] == "max_probes_reached"
+    assert weight_engine.stop_decision(16, 2, swarm)[0] is False
+    assert weight_engine.stop_decision(16, 4, swarm)[1] == "max_probes_reached"
 
 
 # ───────────────────────── 2. Широкое обновление весов ─────────────────────────

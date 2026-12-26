@@ -409,8 +409,17 @@ export default function App() {
       setSession(merged)
       setBusy(false)
       if (response.completed) {
+        // Финальный контекст обновился на сервере: забираем его, чтобы досье и радар видели
+        // закрытые аномалии, а не снимок до синтеза. Сетевой сбой не должен ломать переход к рою.
+        let completedSession = merged
+        try {
+          completedSession = await api.getSession(session.session_id)
+          setSession(completedSession)
+        } catch {
+          // остаёмся на локальном снимке: воронка уже содержит resolved_anomalies
+        }
         setStep('synthesizing')
-        await runSwarm(merged, hypothesesCount)
+        await runSwarm(completedSession, hypothesesCount)
       } else {
         setStep('paradox')
       }
@@ -601,7 +610,13 @@ export default function App() {
   const verifiedFrame =
     session?.final_context_payload?.verified_constraints ??
     (session?.final_context_payload?.confirmed_constraints ?? []).filter((entry) => entry.answered)
-  const structuralAnomalies = session?.final_context_payload?.structural_anomalies ?? []
+  const resolvedAnomalies =
+    session?.paradox_funnel?.resolved_anomalies ?? session?.final_context_payload?.resolved_anomalies ?? []
+  const resolvedAnomalyIds = new Set(resolvedAnomalies.map((item) => item.id))
+  // В радаре только открытые пробелы: закрытые в парадоксах факты не должны выглядеть неизвестностью.
+  const structuralAnomalies = (session?.final_context_payload?.structural_anomalies ?? []).filter(
+    (item) => !resolvedAnomalyIds.has(item.id),
+  )
   const dossier = session?.dossier ?? null
   const memory: MemoryConsolidation | null = session?.memory_consolidation ?? null
   const interactionCount = dossier
@@ -856,6 +871,7 @@ export default function App() {
                 probesUsed={probesUsed}
                 verifiedConstraints={verifiedFrame}
                 structuralAnomalies={structuralAnomalies}
+                resolvedAnomalies={resolvedAnomalies}
               />
             )}
           </div>
@@ -895,6 +911,7 @@ export default function App() {
                 swarm={currentSwarm}
                 probes={session.probes_history ?? []}
                 hypothesesCount={hypothesesTotal}
+                paradoxFunnel={session.paradox_funnel}
                 busyBlock={busyBlock}
                 memory={memory}
                 memoryUnsynced={unsyncedReactions}
@@ -913,6 +930,7 @@ export default function App() {
                 probesUsed={diagnosis.probes_used}
                 verifiedConstraints={verifiedFrame}
                 structuralAnomalies={structuralAnomalies}
+                resolvedAnomalies={resolvedAnomalies}
               />
             )}
           </div>
