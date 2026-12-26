@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 
 from .. import config, store
@@ -126,10 +127,14 @@ def signal_sources_payload(context: FinalContextPayload, history: list[ProbeStep
                     "source": "VERBATIM_USER_FACT",
                 }
             )
+    numbered = [item for item in verbatim if re.search(r"\d", str(item.get("text") or ""))]
     payload = {
         "approximate_ui_chips": chips,
         "verbatim_user_facts": verbatim,
         "profile_records": profile_records,
+        # расхождение чипса и чисел в свободном тексте — уточнение интерфейса, не свойство человека
+        "verbatim_with_numbers": numbered,
+        "chip_refinement_signal": bool(chips) and bool(numbered),
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
@@ -691,36 +696,56 @@ def _dossier_reactions_payload(dossier: Dossier | None) -> str:
                 ],
             }
         )
+    hits = [block["id"] for block in blocks if block["feedback"] == "hit"]
+    challenged = [block["id"] for block in blocks if block["feedback"] == "challenged"]
+    resistances = sum(
+        1 for block in blocks for item in block["interactions"] if item.get("mode") == "resistance"
+    )
+    misses = sum(1 for block in blocks for item in block["interactions"] if item.get("mode") == "model_miss")
     return json.dumps(
         {
             "strategist_note": dossier.strategist_note,
-            "blocks": blocks,
+            "final_dossier_blocks": blocks,
+            "reactions_summary": {
+                "hit": hits,
+                "challenged": challenged,
+                "resistance_replies": resistances,
+                "model_miss_replies": misses,
+            },
         },
         ensure_ascii=False,
         separators=(",", ":"),
     )
 
 
-def _swarm_full_payload(swarm: list[SwarmHypothesis]) -> str:
-    living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
+def _memory_truth_payload(swarm: list[SwarmHypothesis]) -> str:
+    """Иерархия правды Радара для Агента 5: основа памяти против отсечённого шума."""
+    facts = dossier_plan.confirmed_factors(swarm)
+    fact_ids = {h.id for h in facts}
+    other_living = [h for h in swarm if h.status != "eliminated" and h.id not in fact_ids]
     payload = {
-        "winners": [
+        "CONFIRMED_FACTORS": [
             {
                 "id": h.id,
                 "slice": h.slice,
                 "title": h.title,
                 "description": h.description[:300],
-                "weight": round(h.weight, 4),
+                "confidence": round(h.weight, 4),
                 "status": h.status,
                 "profile_anchor": h.profile_anchor,
             }
-            for h in living[:3]
+            for h in facts
         ],
-        "eliminated": [
-            {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)}
+        "confirmed_factor_ids": sorted(fact_ids),
+        "EXCLUDED_HYPOTHESES": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "status": h.status}
             for h in swarm
             if h.status == "eliminated"
         ][:8],
+        "OTHER_LIVING": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "confidence": round(h.weight, 4)}
+            for h in sorted(other_living, key=lambda h: h.weight, reverse=True)[:4]
+        ],
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
@@ -770,13 +795,15 @@ def agent5_user_prompt(
         "Пропуск калибровки нельзя консолидировать в факт: «подушки нет», «денег ноль», «срока нет» — "
         "это фантом, а не наблюдение. Факт из пропуска возможен только тогда, когда пользователь сам "
         "написал об этом словами в запросе или в свободных ответах.\n\n"
-        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
-        f"{_swarm_full_payload(swarm)}\n\n"
+        "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON) — CONFIRMED_FACTORS это основа памяти, "
+        "EXCLUDED_HYPOTHESES строго запрещены для любого вывода\n"
+        f"{_memory_truth_payload(swarm)}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_dossier_history_payload(history)}\n\n"
         "## ДИАГНОСТИКА (JSON)\n"
         f"{json.dumps(diagnosis_payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
-        "## ДОСЬЕ И РЕАКЦИИ (JSON)\n"
+        "## ФИНАЛЬНОЕ ДОСЬЕ И РЕАКЦИИ (JSON): final_dossier_blocks уже очищены, "
+        "у блоков есть feedback hit/challenged\n"
         f"{_dossier_reactions_payload(dossier)}\n\n"
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
@@ -785,10 +812,27 @@ def agent5_user_prompt(
         "не более 1–2 новых черт и 1–3 новых фактов за сессию. В `traits_and_cognitive` — только "
         "кросс-ситуативные паттерны без предметной лексики кейса и без деталей одной ситуации; все "
         "конкретные обстоятельства идут в `life_nuances`. `resistance_level` не указывай: его считает "
-        "бэкенд по фактам сессии (споры и прямые отрицания), а не модель. Противоречие добавляй только "
-        "из расхождения «декларируемая цель vs отсутствие шагов», а не из формулировки карточки зонда. "
-        "Реакция `resistance` подтверждает защиту, `model_miss` — обновляет факт. "
-        "`hit` — подтверждение, а не повод для новой записи. Устаревшее не удаляй без прямого факта. "
-        "Расхождение чипса и свободного текста — не противоречие пользователя: это уточнение грубого тега. "
+        "бэкенд по фактам сессии (споры и прямые отрицания), а не модель. Реакция `resistance` подтверждает "
+        "защиту, `model_miss` — обновляет факт. `hit` — подтверждение, а не повод для новой записи. "
+        "Устаревшее не удаляй без прямого факта.\n\n"
+        "### Уточнение чипса — не искажение\n"
+        "Если `VERBATIM_USER_FACT` уточняет ранний `APPROXIMATE_UI_CHIP` (в том числе «никакого сигнала» → "
+        "«30 показов, 0 оплат»), это исправление неточности UI, а не когнитивное искажение и не занижение "
+        "заслуг. Ни `trait_op`, ни `contradiction_op` из такого расхождения не создаются: только факт в "
+        "`life_nuances` (`add`/`update_fact`).\n\n"
+        "### Иерархия правды Радара\n"
+        "В память и в `learnings_summary` попадают только выводы, согласующиеся с `CONFIRMED_FACTORS` и "
+        "реальными действиями пользователя. Тезисы из `EXCLUDED_HYPOTHESES` запрещены целиком — даже как "
+        "«снято, но похоже»: черта, противоречие, слепое пятно или строка резюме на их основе отбрасываются.\n\n"
+        "### Противоречия и слепые пятна опциональны\n"
+        "`contradiction_ops: []` и `blind_spot_ops: []` — нормальный результат. При рациональной дилемме, "
+        "дефиците данных или 0% сопротивления противоречие не создаётся. Оно возможно только при "
+        "объективном поведенческом разрыве: декларирует срочность, но за месяц нет ни одного проверяемого "
+        "шага; либо на кнопке `[Оспорить]` уходит в отрицание (`resistance`). Слепое пятно — только `latent` "
+        "без прямого подтверждения.\n\n"
+        "### Чистота черт\n"
+        "`trait_ops: []` допустим: если нового кросс-ситуативного паттерна не проявилось, черту не выдумывай. "
+        "Предметная лексика кейса в черте (найм, проект, воронка, реклама, клиент, оффер) — брак; такие "
+        "формулировки переноси в `life_nuances` как факт реальности.\n\n"
         "Верни только JSON по схеме MemoryPatch."
     )

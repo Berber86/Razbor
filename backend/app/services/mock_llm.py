@@ -2110,7 +2110,10 @@ def _challenge_payload(user_prompt: str) -> dict[str, Any]:
 # ═══════════════════════════════════════════════════════════════════════════
 
 MEMORY_MODE_RE = re.compile(r"##\s*РЕЖИМ\s*\n+\s*memory")
-DOSSIER_REACTIONS_RE = re.compile(r"##\s*ДОСЬЕ И РЕАКЦИИ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+DOSSIER_REACTIONS_RE = re.compile(
+    r"##\s*(?:ФИНАЛЬНОЕ\s+)?ДОСЬЕ И РЕАКЦИИ \(JSON\)[^\n]*\n(\{.*?\})\n\s*\n##", re.DOTALL
+)
+MEMORY_SWARM_RE = re.compile(r"##\s*РАДАР: ИЕРАРХИЯ ПРАВДЫ \(JSON\)[^\n]*\n(\{.*?\})\n\s*\n##", re.DOTALL)
 NUMERIC_FACT_RE = re.compile(r"(\d+\s*(?:₽|руб|тыс|млн|месяц|недел|дн|год|лет|%)|\d{1,2}\s+[а-яё]+)", re.IGNORECASE)
 
 
@@ -2144,17 +2147,34 @@ MOCK_TRAIT_LIMIT = 2
 MOCK_NUANCE_LIMIT = 3
 
 
+DENIAL_HINT_RE = re.compile(
+    r"вс[её]\s+мимо|\bмимо\b|не\s+про\s+это|дело\s+не\s+в\s+этом|не\s+согласен|"
+    r"это\s+не\s+так|неправда|не\s+об\s+этом",
+    re.IGNORECASE,
+)
+
+
 def _memory_payload(user_prompt: str) -> dict[str, Any]:
     """Детерминированный патч: hit → reinforce, resistance → противоречие, новый факт → nuance."""
     profile = _extract_profile(user_prompt)
     dossier = _json_block(DOSSIER_REACTIONS_RE, user_prompt, {})
     history = _json_block(HISTORY_JSON_RE, user_prompt, [])
+    radar = _json_block(MEMORY_SWARM_RE, user_prompt, {})
+    excluded_titles = [
+        str(item.get("title") or "")
+        for item in (radar.get("EXCLUDED_HYPOTHESES") or [])
+        if isinstance(item, dict)
+    ]
 
     traits = [t for t in (profile.get("traits_and_cognitive") or []) if isinstance(t, dict)]
     contradictions = [c for c in (profile.get("contradictions_and_defenses") or []) if isinstance(c, dict)]
     blind_spots = [b for b in (profile.get("blind_spots") or []) if isinstance(b, dict)]
     nuances = [n for n in (profile.get("life_nuances") or []) if isinstance(n, dict)]
-    blocks = [b for b in (dossier.get("blocks") or []) if isinstance(b, dict)]
+    blocks = [
+        b
+        for b in (dossier.get("final_dossier_blocks") or dossier.get("blocks") or [])
+        if isinstance(b, dict)
+    ]
 
     trait_ops: list[dict[str, Any]] = []
     nuance_ops: list[dict[str, Any]] = []
@@ -2185,6 +2205,8 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
         # Новая черта — только кросс-ситуативная формулировка, без деталей этого кейса.
         label = ABSTRACT_TRAITS.get(str(block.get("id")))
         if not label or label in added_traits or len(added_traits) >= MOCK_TRAIT_LIMIT:
+            continue
+        if any(len(_stems(label) & _stems(title)) >= 3 for title in excluded_titles if title):
             continue
         added_traits.append(label)
         trait_ops.append(
@@ -2267,7 +2289,12 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
 
     # Аналитическое противоречие: пользователь спорит не с защитой, а с самой гипотезой петли.
     # Сопротивления в сессии нет — уровень посчитает бэкенд по фактам (база 15%).
-    if not contradiction_ops:
+    denial_seen = any(
+        bool(step.get("nothing_fits")) or bool(DENIAL_HINT_RE.search(str(step.get("free_text") or "")))
+        for step in history
+        if isinstance(step, dict)
+    )
+    if not contradiction_ops and denial_seen:
         self_deception_miss = next(
             (
                 str(interaction.get("user_note") or "")

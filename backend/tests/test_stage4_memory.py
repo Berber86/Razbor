@@ -475,10 +475,10 @@ def test_agent5_prompt_contains_all_signal_sources(client):
         "## РЕЖИМ\n\nmemory",
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)",
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)",
-        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)",
+        "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)",
         "## ИСТОРИЯ ЗОНДОВ (JSON)",
         "## ДИАГНОСТИКА (JSON)",
-        "## ДОСЬЕ И РЕАКЦИИ (JSON)",
+        "## ФИНАЛЬНОЕ ДОСЬЕ И РЕАКЦИИ (JSON)",
     ):
         assert marker in prompt
     assert "eliminated" in prompt

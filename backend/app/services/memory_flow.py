@@ -80,6 +80,17 @@ ABSENCE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Уточнение чипса: «никакого сигнала» → «30 показов, 0 оплат». Это не занижение заслуг.
+UNDERSTATEMENT_RE = re.compile(r"заниж|недооцен|преуменьш|обесцен|приниж", re.IGNORECASE)
+# Признание отсутствия шагов своими словами: объективный поведенческий разрыв, а не догадка.
+ADMITTED_NO_STEP_RE = re.compile(
+    r"ничего\s+не\s+(?:сдела|нача|предприн|показ|провер)"
+    r"|не\s+(?:сделал|начал|предпринял|показал|проверил)"
+    r"|без\s+(?:единого\s+)?шагов",
+    re.IGNORECASE,
+)
+EXCLUDED_LEAK_OVERLAP = 3
+
 MAX_TRAITS_PER_SESSION = 2
 MAX_TRAIT_OPS_PER_SESSION = 2
 MAX_NUANCES_PER_SESSION = 3
@@ -157,6 +168,39 @@ def resistance_evidence(session: SessionFile) -> profile_engine.ResistanceEviden
     )
 
 
+def _excluded_titles(session: SessionFile) -> list[str]:
+    """Заголовки отсечённых Радаром гипотез: их тезисы в память не попадают."""
+    return [h.title for h in session.hypotheses_swarm if h.status == "eliminated" and h.title.strip()]
+
+
+def _leaks_excluded(text: str, excluded_titles: list[str]) -> str | None:
+    """Возвращает заголовок снятой версии, если формулировка памяти повторяет её тезис."""
+    stems = _stems(text)
+    for title in excluded_titles:
+        if len(stems & _stems(title)) >= EXCLUDED_LEAK_OVERLAP:
+            return title
+    return None
+
+
+def _chip_refinement_signal(session: SessionFile) -> bool:
+    """Чипс калибровки + дословный текст с числами: уточнение интерфейса, а не искажение человека."""
+    context = session.final_context_payload
+    if context is None:
+        return False
+    chips = [c for c in context.confirmed_constraints if c.signal_source == "APPROXIMATE_UI_CHIP" and c.answers]
+    verbatim = [item.answer or "" for item in context.open_answers]
+    verbatim += [step.answer.free_text or "" for step in session.probes_history]
+    return bool(chips) and any(re.search(r"\d", text) for text in verbatim)
+
+
+def behavioral_gap_evidence(session: SessionFile) -> bool:
+    """Объективный разрыв «декларирует / делает»: спор, отрицание или сам признал отсутствие шагов."""
+    evidence = resistance_evidence(session)
+    if evidence.challenges > 0 or evidence.denials > 0:
+        return True
+    return bool(ADMITTED_NO_STEP_RE.search(_user_words(session)))
+
+
 def sanitize_patch(
     patch: MemoryPatch, session: SessionFile, base: UserProfile
 ) -> tuple[MemoryPatch, list[str]]:
@@ -168,6 +212,9 @@ def sanitize_patch(
     warnings: list[str] = []
     user_words = _user_words(session)
     existing_traits = list(base.traits_and_cognitive)
+    excluded_titles = _excluded_titles(session)
+    chip_refinement = _chip_refinement_signal(session)
+    gap_evidence = behavioral_gap_evidence(session)
 
     trait_ops = []
     added_traits = 0
@@ -189,6 +236,18 @@ def sanitize_patch(
             trait_ops.append(op)
             continue
         label = (op.label or "").strip()
+        leaked = _leaks_excluded(label, excluded_titles)
+        if leaked:
+            warnings.append(
+                f"черта «{label[:70]}» не записана: её тезис повторяет снятую Радаром гипотезу «{leaked[:60]}»"
+            )
+            continue
+        if chip_refinement and UNDERSTATEMENT_RE.search(label):
+            warnings.append(
+                f"черта «{label[:70]}» не записана: уточнение чипса свободным текстом — это исправление "
+                "неточности UI, а не занижение заслуг"
+            )
+            continue
         case_word = _has_case_vocabulary(label)
         if case_word:
             warnings.append(
@@ -259,8 +318,8 @@ def sanitize_patch(
     ]
     contradiction_ops = []
     for op in patch.contradiction_ops:
+        text = f"{op.declared or ''} {op.observed_pattern or ''}"
         if op.op == "add":
-            text = f"{op.declared or ''} {op.observed_pattern or ''}"
             copied = next(
                 (label for label in option_labels if len(_stems(text) & _stems(label)) >= 3),
                 None,
@@ -271,13 +330,54 @@ def sanitize_patch(
                     "а не из действий пользователя"
                 )
                 continue
+        leaked = _leaks_excluded(text, excluded_titles)
+        if leaked:
+            warnings.append(
+                f"противоречие не записано: его тезис повторяет снятую Радаром гипотезу «{leaked[:60]}»"
+            )
+            continue
+        if chip_refinement and UNDERSTATEMENT_RE.search(text):
+            warnings.append(
+                "противоречие не записано: уточнение чипса свободным текстом — не самообман и не занижение заслуг"
+            )
+            continue
+        if op.op in ("add", "reinforce") and not gap_evidence:
+            warnings.append(
+                "противоречие не записано: в сессии нет объективного поведенческого разрыва "
+                "(рациональная дилемма или дефицит данных)"
+            )
+            continue
         contradiction_ops.append(op)
+
+    blind_spot_ops = []
+    for op in patch.blind_spot_ops:
+        if op.op == "add":
+            text = f"{op.domain or ''} {op.hypothesis or ''}"
+            leaked = _leaks_excluded(text, excluded_titles)
+            if leaked:
+                warnings.append(
+                    f"слепое пятно не записано: его тезис повторяет снятую Радаром гипотезу «{leaked[:60]}»"
+                )
+                continue
+        blind_spot_ops.append(op)
+
+    learnings_summary = []
+    for item in patch.learnings_summary:
+        leaked = _leaks_excluded(item, excluded_titles)
+        if leaked:
+            warnings.append(
+                f"строка памяти «{item[:70]}» не записана: её тезис повторяет снятую Радаром гипотезу «{leaked[:60]}»"
+            )
+            continue
+        learnings_summary.append(item)
 
     cleaned = patch.model_copy(
         update={
             "trait_ops": trait_ops,
             "nuance_ops": nuance_ops,
             "contradiction_ops": contradiction_ops,
+            "blind_spot_ops": blind_spot_ops,
+            "learnings_summary": learnings_summary,
         }
     )
     return cleaned, warnings
