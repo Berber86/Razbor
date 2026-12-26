@@ -14,9 +14,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 
 Severity = Literal["low", "medium", "high"]
 Impact = Literal["critical", "important", "nice_to_know"]
@@ -95,38 +95,139 @@ def utc_now() -> datetime:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Слой 1. Профиль пользователя (read-only, только для чтения)
+# Слой 1. Профиль пользователя: 4 слоя памяти + TTL и patch-движок (Итерация 4)
 # ─────────────────────────────────────────────────────────────────────────────
+
+ProfileSource = Literal["inferred", "user_edited"]
+LifeCategory = Literal["finance", "relationships", "health", "career", "obligations"]
+ImpactWeight = Literal["low", "medium", "high"]
+ContradictionStatus = Literal["active", "resolved", "rejected_by_user"]
+BlindSpotStatus = Literal["latent", "testing", "confirmed", "rejected"]
+
+# Старые категории профиля (Итерация 1) → канон Итерации 4. Читаем оба варианта, пишем канон.
+LEGACY_CATEGORY_MAP: dict[str, str] = {
+    "money": "finance",
+    "housing": "finance",
+    "family": "relationships",
+    "health": "health",
+    "energy": "health",
+    "work": "career",
+    "employment": "career",
+    "options": "career",
+    "dependents": "obligations",
+    "other": "obligations",
+}
+IMPACT_FROM_INT = {1: "low", 2: "low", 3: "medium", 4: "high", 5: "high"}
+IMPACT_TO_INT = {"low": 1, "medium": 3, "high": 5}
+IMPACT_RANK = {"low": 1, "medium": 2, "high": 3}
+
+
+def _as_utc(moment: datetime) -> datetime:
+    """Сравнение TTL не должно падать на naive datetime из старых файлов и промптов."""
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
+
+
+def _coerce_category(raw: object) -> str:
+    """Принимает и канон, и старые названия категорий (dependents, energy, housing…)."""
+    value = str(raw or "").strip().lower()
+    if value in ("finance", "relationships", "health", "career", "obligations"):
+        return value
+    return LEGACY_CATEGORY_MAP.get(value, "obligations")
+
+
+def _coerce_impact(raw: object) -> str:
+    """Старый профиль хранил вес числом 1..5, новый — low/medium/high."""
+    if isinstance(raw, bool):
+        return "medium"
+    if isinstance(raw, (int, float)):
+        return IMPACT_FROM_INT.get(int(round(raw)), "medium")
+    value = str(raw or "").strip().lower()
+    if value in IMPACT_TO_INT:
+        return value
+    return "medium"
 
 
 class Trait(BaseModel):
+    """Устойчивая черта или когнитивный паттерн."""
+
+    model_config = ConfigDict(extra="ignore")
+
     id: str
     label: str
     confidence: float = Field(ge=0.0, le=1.0)
+    evidence_count: int = Field(default=1, ge=0)
+    source: ProfileSource = "inferred"
+    created_at: datetime | None = None
+    last_updated: datetime | None = None
 
 
 class LifeNuance(BaseModel):
+    """Жизненный нюанс с TTL: объективное обстоятельство, а не оценка."""
+
+    model_config = ConfigDict(extra="ignore")
+
     id: str
-    category: str
+    category: LifeCategory
     fact: str
-    impact_weight: int = Field(ge=1, le=5)
-    expires_at: datetime
+    impact_weight: ImpactWeight = "medium"
+    verified_by_user: bool = False
+    created_at: datetime | None = None
+    last_updated: datetime | None = None
+    expires_at: datetime | None = Field(default=None, description="null — факт бессрочный")
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _legacy_category(cls, value: object) -> str:
+        return _coerce_category(value)
+
+    @field_validator("impact_weight", mode="before")
+    @classmethod
+    def _legacy_impact(cls, value: object) -> str:
+        return _coerce_impact(value)
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        if self.expires_at is None:
+            return False
+        return _as_utc(self.expires_at) <= _as_utc(now or utc_now())
 
     def is_current(self, now: datetime | None = None) -> bool:
-        return self.expires_at > (now or utc_now())
+        return not self.is_expired(now)
 
 
 class Contradiction(BaseModel):
+    """Расхождение «декларирует / делает» вместе с защитным механизмом."""
+
+    model_config = ConfigDict(extra="ignore")
+
     id: str
     declared: str
     observed_pattern: str
     defense_mechanism: str
+    resistance_level: float = Field(default=0.35, ge=0.0, le=1.0)
+    evidence_count: int = Field(default=1, ge=0)
+    status: ContradictionStatus = "active"
+    last_updated: datetime | None = None
 
 
 class BlindSpot(BaseModel):
+    """Латентное подозрение: гипотеза, которую нельзя подавать как факт."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
     id: str
     domain: str
-    note: str
+    hypothesis: str = Field(validation_alias=AliasChoices("hypothesis", "note"))
+    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    status: BlindSpotStatus = "latent"
+    last_updated: datetime | None = None
+
+
+class ProfileTombstone(BaseModel):
+    """След ручного удаления: снимок профиля не должен воскрешать удалённые записи."""
+
+    layer: str
+    item_id: str
+    at: datetime = Field(default_factory=utc_now)
 
 
 class UserProfile(BaseModel):
@@ -138,6 +239,71 @@ class UserProfile(BaseModel):
     life_nuances: list[LifeNuance] = Field(default_factory=list)
     contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
     blind_spots: list[BlindSpot] = Field(default_factory=list)
+    deleted_items: list[ProfileTombstone] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _stamp_timestamps(self) -> "UserProfile":
+        """Старый профиль не знал created_at/last_updated — подставляем дату файла, чтобы UI не показывал пустоту."""
+        stamp = self.updated_at or utc_now()
+        for item in [*self.traits_and_cognitive, *self.life_nuances]:
+            if item.created_at is None:
+                item.created_at = stamp
+            if item.last_updated is None:
+                item.last_updated = stamp
+        for contradiction in self.contradictions_and_defenses:
+            if contradiction.last_updated is None:
+                contradiction.last_updated = stamp
+        for spot in self.blind_spots:
+            if spot.last_updated is None:
+                spot.last_updated = stamp
+        return self
+
+
+class LifeNuanceView(BaseModel):
+    """Нюанс для API: TTL считается на момент ответа, а не хранится в файле."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    category: LifeCategory
+    fact: str
+    impact_weight: ImpactWeight
+    verified_by_user: bool
+    created_at: datetime | None = None
+    last_updated: datetime | None = None
+    expires_at: datetime | None = None
+    is_expired: bool = False
+
+    @classmethod
+    def from_nuance(cls, nuance: LifeNuance, now: datetime | None = None) -> "LifeNuanceView":
+        return cls(**nuance.model_dump(), is_expired=nuance.is_expired(now))
+
+
+class ProfileView(BaseModel):
+    """Все четыре слоя для «Рентгена профиля» + актуальность фактов."""
+
+    schema_version: str
+    user_id: str
+    updated_at: datetime | None = None
+    note: str | None = None
+    traits_and_cognitive: list[Trait] = Field(default_factory=list)
+    life_nuances: list[LifeNuanceView] = Field(default_factory=list)
+    contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
+    blind_spots: list[BlindSpot] = Field(default_factory=list)
+
+    @classmethod
+    def from_profile(cls, profile: UserProfile, now: datetime | None = None) -> "ProfileView":
+        moment = now or utc_now()
+        return cls(
+            schema_version=profile.schema_version,
+            user_id=profile.user_id,
+            updated_at=profile.updated_at,
+            note=profile.note,
+            traits_and_cognitive=list(profile.traits_and_cognitive),
+            life_nuances=[LifeNuanceView.from_nuance(nuance, moment) for nuance in profile.life_nuances],
+            contradictions_and_defenses=list(profile.contradictions_and_defenses),
+            blind_spots=list(profile.blind_spots),
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -502,6 +668,7 @@ class SessionFile(BaseModel):
         "probing",
         "diagnosed",
         "dossier_ready",
+        "memory_synced",
     ] = "initial_analysis"
     raw_query: str
     llm: LLMRunInfo | None = None
@@ -517,6 +684,8 @@ class SessionFile(BaseModel):
     diagnosis_summary: DiagnosisSummary | None = None
     # ── Итерация 3 ──
     dossier: "Dossier | None" = None
+    # ── Итерация 4 ──
+    memory_consolidation: "MemoryConsolidation | None" = None
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -791,3 +960,230 @@ class DossierResponse(BaseModel):
     interaction: DossierInteraction | None = Field(default=None, description="Новое уточнение, если оно было")
     cached: bool = Field(default=False, description="Досье уже было собрано — LLM повторно не вызывалась")
     llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 5.7. Агент 5 (Memory_Consolidator): patch-движок памяти (Итерация 4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+MemoryLayer = Literal["traits_and_cognitive", "life_nuances", "contradictions_and_defenses", "blind_spots"]
+
+# Бейджи для виджета «Синхронизация с памятью»: фронтенд раскрашивает по ним.
+ChangeKind = Literal[
+    "added",
+    "reinforced",
+    "weakened",
+    "updated",
+    "refreshed",
+    "archived",
+    "removed",
+    "resolved",
+    "confirmed",
+    "rejected",
+]
+
+
+class TraitOp(BaseModel):
+    """Дискретная команда по черте. Float-уверенность считает бэкенд, а не модель."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    op: Literal["add", "reinforce", "weaken"]
+    item_id: str | None = Field(default=None, description="id существующей черты для reinforce/weaken")
+    label: str | None = Field(default=None, max_length=200)
+    reason: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _check(self) -> "TraitOp":
+        if self.op == "add" and not (self.label or "").strip():
+            raise ValueError("trait_op add требует label")
+        if self.op in ("reinforce", "weaken") and not (self.item_id or "").strip():
+            raise ValueError(f"trait_op {self.op} требует item_id")
+        return self
+
+
+class NuanceOp(BaseModel):
+    """Команда по жизненному нюансу. TTL и вес выставляет код по категории."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    op: Literal["add", "update_fact", "refresh_ttl", "archive", "remove"]
+    item_id: str | None = None
+    category: LifeCategory | None = None
+    fact: str | None = Field(default=None, max_length=400)
+    impact_weight: ImpactWeight | None = None
+    expires_at: datetime | None = Field(default=None, description="Ручное переопределение TTL, обычно null")
+    reason: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _check(self) -> "NuanceOp":
+        if self.op == "add":
+            if not self.category or not (self.fact or "").strip():
+                raise ValueError("nuance_op add требует category и fact")
+        if self.op == "update_fact":
+            if not (self.item_id or "").strip():
+                raise ValueError("nuance_op update_fact требует item_id")
+            if not (self.fact or "").strip() and self.category is None and self.expires_at is None:
+                raise ValueError("nuance_op update_fact требует fact, category или expires_at")
+        if self.op in ("refresh_ttl", "archive", "remove") and not (self.item_id or "").strip():
+            raise ValueError(f"nuance_op {self.op} требует item_id")
+        return self
+
+
+class ContradictionOp(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    op: Literal["add", "reinforce", "resolve"]
+    item_id: str | None = None
+    declared: str | None = Field(default=None, max_length=400)
+    observed_pattern: str | None = Field(default=None, max_length=600)
+    defense_mechanism: str | None = Field(default=None, max_length=400)
+    reason: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _check(self) -> "ContradictionOp":
+        if self.op == "add" and not (
+            (self.declared or "").strip()
+            and (self.observed_pattern or "").strip()
+            and (self.defense_mechanism or "").strip()
+        ):
+            raise ValueError("contradiction_op add требует declared, observed_pattern и defense_mechanism")
+        if self.op != "add" and not (self.item_id or "").strip():
+            raise ValueError(f"contradiction_op {self.op} требует item_id")
+        return self
+
+
+class BlindSpotOp(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    op: Literal["add", "promote_to_confirmed", "reject"]
+    item_id: str | None = None
+    domain: str | None = Field(default=None, max_length=120)
+    hypothesis: str | None = Field(default=None, max_length=600)
+    reason: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _check(self) -> "BlindSpotOp":
+        if self.op == "add" and not ((self.domain or "").strip() and (self.hypothesis or "").strip()):
+            raise ValueError("blind_spot_op add требует domain и hypothesis")
+        if self.op != "add" and not (self.item_id or "").strip():
+            raise ValueError(f"blind_spot_op {self.op} требует item_id")
+        return self
+
+
+class MemoryPatch(BaseModel):
+    """То, что возвращает Агент 5: только операции, никогда не весь профиль."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    trait_ops: list[TraitOp] = Field(default_factory=list)
+    nuance_ops: list[NuanceOp] = Field(default_factory=list)
+    contradiction_ops: list[ContradictionOp] = Field(default_factory=list)
+    blind_spot_ops: list[BlindSpotOp] = Field(default_factory=list)
+    learnings_summary: list[str] = Field(default_factory=list)
+
+    @field_validator("learnings_summary")
+    @classmethod
+    def _clean_summary(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = " ".join(str(item).split()).strip(" -•")
+            if text and len(text) > 3 and text not in cleaned:
+                cleaned.append(text[:240])
+        return cleaned[:4]
+
+    def operations_count(self) -> int:
+        return len(self.trait_ops) + len(self.nuance_ops) + len(self.contradiction_ops) + len(self.blind_spot_ops)
+
+
+class AppliedChange(BaseModel):
+    """Человекочитаемая строка «что изменилось» для виджета Memory Diff."""
+
+    layer: MemoryLayer
+    op: str
+    item_id: str
+    kind: ChangeKind
+    text: str
+
+
+class MemoryConsolidation(BaseModel):
+    """След консолидации в файле сессии: за счёт него повторный вызов не накручивает evidence_count."""
+
+    status: Literal["applied", "cached", "failed"] = "applied"
+    snapshot_before: UserProfile | None = Field(
+        default=None,
+        description="Слои профиля до первого применения патча этой сессии — база для пересчёта",
+    )
+    last_applied_patch: MemoryPatch | None = None
+    created_items: list[str] = Field(
+        default_factory=list,
+        description="Записи, созданные патчем этой сессии: при пересборке базы они откатываются",
+    )
+    applied_diff: list[AppliedChange] = Field(default_factory=list)
+    learnings_summary: list[str] = Field(default_factory=list)
+    synced_interactions_count: int = 0
+    timestamp: datetime = Field(default_factory=utc_now)
+    note: str | None = None
+
+
+class MemoryConsolidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = Field(default=False, description="Пересчитать патч, даже если новых реакций нет")
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+
+class MemoryConsolidateResponse(BaseModel):
+    session_id: str
+    stage: str
+    consolidation: MemoryConsolidation
+    profile: ProfileView
+    llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
+# ────────────────────────── CRUD «Рентгена профиля» ──────────────────────────
+
+
+class NuanceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: LifeCategory
+    fact: str = Field(min_length=4, max_length=400)
+    impact_weight: ImpactWeight = "medium"
+    expires_at: datetime | None = Field(default=None, description="Если null — считаем по категории или бессрочно")
+    ttl_days: int | None = Field(default=None, ge=1, le=3650)
+    verified_by_user: bool = True
+
+
+class ProfileItemPatch(BaseModel):
+    """Одно универсальное тело PATCH: допустимые поля проверяет сервис по слою."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, max_length=200)
+    fact: str | None = Field(default=None, max_length=400)
+    hypothesis: str | None = Field(default=None, max_length=600)
+    domain: str | None = Field(default=None, max_length=120)
+    declared: str | None = Field(default=None, max_length=400)
+    observed_pattern: str | None = Field(default=None, max_length=600)
+    defense_mechanism: str | None = Field(default=None, max_length=400)
+    category: LifeCategory | None = None
+    impact_weight: ImpactWeight | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    resistance_level: float | None = Field(default=None, ge=0.0, le=1.0)
+    status: str | None = Field(default=None, max_length=40)
+    expires_at: datetime | None = None
+    ttl_days: int | None = Field(default=None, ge=1, le=3650)
+    extend_ttl: bool = Field(default=False, description="«Подтвердить актуальность»: продлить TTL от сегодня")
+    verified_by_user: bool | None = None
+
+    def changed_fields(self) -> dict:
+        return self.model_dump(exclude_unset=True, exclude_none=True)
+
+
+class ProfileItemResponse(BaseModel):
+    profile: ProfileView
+    item_id: str | None = None
+    layer: MemoryLayer | None = None
+    message: str | None = None

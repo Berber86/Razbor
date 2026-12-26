@@ -43,9 +43,34 @@ def _now() -> datetime:
     return utc_now()
 
 
+# Канон Итерации 4 (finance/relationships/health/career/obligations) → категории guard'а,
+# по которым определяется, что вопрос калибровки уже закрыт профилем.
+CATEGORY_GUARD_KEYS: dict[str, tuple[str, ...]] = {
+    "finance": ("finance", "housing"),
+    "obligations": ("dependents",),
+    "health": ("energy",),
+    "career": ("employment",),
+    "relationships": (),
+}
+
+
 def _active_categories(profile: UserProfile) -> set[str]:
+    """Какие вопросы калибровки уже закрыты актуальными фактами профиля.
+
+    Категория даёт грубое покрытие, а текст факта — точное: «план Б» закрывается только
+    фактом про запасной вариант, а не любым фактом из карьеры.
+    """
     now = _now()
-    return {n.category for n in profile.life_nuances if n.is_current(now)}
+    active: set[str] = set()
+    for nuance in profile.life_nuances:
+        if not nuance.is_current(now):
+            continue
+        active.update(CATEGORY_GUARD_KEYS.get(nuance.category, ()))
+        haystack = nuance.fact.lower()
+        for category, guards in CATEGORY_GUARDS.items():
+            if any(guard in haystack for guard in guards):
+                active.add(category)
+    return active
 
 
 def _guard_against_profile(

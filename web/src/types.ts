@@ -383,6 +383,7 @@ export interface SessionFile {
   probes_history?: ProbeStep[]
   diagnosis_summary?: DiagnosisSummary | null
   dossier?: Dossier | null
+  memory_consolidation?: MemoryConsolidation | null
   events: SessionEvent[]
 }
 
@@ -400,4 +401,141 @@ export interface CalibratePayload {
   optional_answers: Record<string, string>
   skipped: boolean
   session_snapshot?: SessionSnapshot
+}
+
+
+/** ── Итерация 4: память, TTL и «Рентген профиля» ── */
+export type MemoryLayer =
+  | 'traits_and_cognitive'
+  | 'life_nuances'
+  | 'contradictions_and_defenses'
+  | 'blind_spots'
+export type LifeCategory = 'finance' | 'relationships' | 'health' | 'career' | 'obligations'
+export type ImpactWeight = 'low' | 'medium' | 'high'
+export type TraitSource = 'inferred' | 'user_edited'
+export type ContradictionStatus = 'active' | 'resolved' | 'rejected_by_user'
+export type BlindSpotStatus = 'latent' | 'testing' | 'confirmed' | 'rejected'
+export type ChangeKind =
+  | 'added'
+  | 'reinforced'
+  | 'weakened'
+  | 'updated'
+  | 'refreshed'
+  | 'archived'
+  | 'removed'
+  | 'resolved'
+  | 'confirmed'
+  | 'rejected'
+
+export interface Trait {
+  id: string
+  label: string
+  confidence: number
+  evidence_count: number
+  source: TraitSource
+  created_at: string | null
+  last_updated: string | null
+}
+
+export interface LifeNuance {
+  id: string
+  category: LifeCategory
+  fact: string
+  impact_weight: ImpactWeight
+  verified_by_user: boolean
+  created_at: string | null
+  last_updated: string | null
+  expires_at: string | null
+  is_expired: boolean
+}
+
+export interface Contradiction {
+  id: string
+  declared: string
+  observed_pattern: string
+  defense_mechanism: string
+  resistance_level: number
+  evidence_count: number
+  status: ContradictionStatus
+  last_updated: string | null
+}
+
+export interface BlindSpot {
+  id: string
+  domain: string
+  hypothesis: string
+  confidence: number
+  status: BlindSpotStatus
+  last_updated: string | null
+}
+
+export interface ProfileView {
+  schema_version: string
+  user_id: string
+  updated_at: string | null
+  note: string | null
+  traits_and_cognitive: Trait[]
+  life_nuances: LifeNuance[]
+  contradictions_and_defenses: Contradiction[]
+  blind_spots: BlindSpot[]
+}
+
+export interface AppliedChange {
+  layer: MemoryLayer
+  op: string
+  item_id: string
+  kind: ChangeKind
+  text: string
+}
+
+export interface MemoryConsolidation {
+  status: 'applied' | 'cached' | 'failed'
+  applied_diff: AppliedChange[]
+  learnings_summary: string[]
+  synced_interactions_count: number
+  created_items: string[]
+  timestamp: string
+  note: string | null
+}
+
+export interface MemoryConsolidateResponse {
+  session_id: string
+  stage: string
+  consolidation: MemoryConsolidation
+  profile: ProfileView
+  llm: LlmRunInfo[]
+}
+
+export interface NuanceCreatePayload {
+  category: LifeCategory
+  fact: string
+  impact_weight: ImpactWeight
+  ttl_days?: number | null
+  expires_at?: string | null
+}
+
+export interface ProfileItemPatchPayload {
+  label?: string
+  fact?: string
+  hypothesis?: string
+  domain?: string
+  declared?: string
+  observed_pattern?: string
+  defense_mechanism?: string
+  category?: LifeCategory
+  impact_weight?: ImpactWeight
+  confidence?: number
+  resistance_level?: number
+  status?: string
+  expires_at?: string | null
+  ttl_days?: number
+  extend_ttl?: boolean
+  verified_by_user?: boolean
+}
+
+export interface ProfileItemResponse {
+  profile: ProfileView
+  item_id: string | null
+  layer: MemoryLayer | null
+  message: string | null
 }

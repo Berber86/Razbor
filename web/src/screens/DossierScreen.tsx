@@ -1,10 +1,12 @@
 import { DossierBlockCard } from '../components/DossierBlockCard'
+import { MemorySync } from '../components/MemorySync'
 import { Step2Digest } from '../components/Step2Digest'
 import { weightPercent } from '../lib/swarm-labels'
 import type {
   DiagnosisSummary,
   Dossier,
   DossierAction,
+  MemoryConsolidation,
   ProbeStep,
   SwarmHypothesis,
 } from '../types'
@@ -16,7 +18,12 @@ interface Props {
   probes: ProbeStep[]
   hypothesesCount: number
   busyBlock: string | null
+  memory: MemoryConsolidation | null
+  memoryUnsynced: number
+  memoryBusy: boolean
+  memoryError: string | null
   onReact: (blockId: string, action: DossierAction, note: string | null) => void
+  onMemorySync: () => void
   onReset: () => void
 }
 
@@ -31,7 +38,12 @@ export function DossierScreen({
   probes,
   hypothesesCount,
   busyBlock,
+  memory,
+  memoryUnsynced,
+  memoryBusy,
+  memoryError,
   onReact,
+  onMemorySync,
   onReset,
 }: Props) {
   const confirmed = dossier.blocks.filter((block) => block.feedback === 'hit').length
@@ -103,12 +115,21 @@ export function DossierScreen({
         ))}
       </div>
 
+      <MemorySync
+        consolidation={memory}
+        unsynced={memoryUnsynced}
+        busy={memoryBusy}
+        error={memoryError}
+        onSync={onMemorySync}
+      />
+
       <div className="dossier__actions">
         <button type="button" className="btn btn--primary" onClick={onReset}>
           новая сессия
         </button>
         <p className="screen__lede dossier__note">
-          Все реакции сохранены в файле сессии. Обновление профиля и рентген слоёв — следующий шаг, здесь их нет.
+          Все реакции сохранены в файле сессии. «Рентген профиля» в шапке показывает, что система запомнила, и позволяет
+          поправить любую запись.
         </p>
       </div>
     </section>

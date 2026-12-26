@@ -85,14 +85,14 @@ def _relevant_blind_spots(profile: UserProfile, query: str, extraction: InitialE
     query_stems = _stems(query) | _stems(extraction.domain) | _stems(extraction.stuck_type_note)
     result: list[ProfileFactInPlay] = []
     for spot in profile.blind_spots:
-        if not (query_stems & _stems(f"{spot.domain} {spot.note}")):
+        if not (query_stems & _stems(f"{spot.domain} {spot.hypothesis}")):
             continue
         result.append(
             ProfileFactInPlay(
                 layer="blind_spots",
                 id=spot.id,
                 headline=f"Слепая зона: {spot.domain}",
-                detail=spot.note,
+                detail=spot.hypothesis,
                 weight=None,
                 why_it_matters="Это подозрение из прошлых касаний, а не факт. Проверяется открытым зондом, не считается данностью.",
             )
@@ -117,8 +117,12 @@ def _profile_facts(
                     layer="life_nuances",
                     id=known.source_id,
                     headline=known.fact,
-                    detail=f"актуально до {nuance.expires_at.date().isoformat()}" if nuance else None,
-                    weight=f"impact {nuance.impact_weight}/5" if nuance else None,
+                    detail=(
+                        "бессрочный факт"
+                        if nuance and nuance.expires_at is None
+                        else (f"актуально до {nuance.expires_at.date().isoformat()}" if nuance else None)
+                    ),
+                    weight=f"вес {nuance.impact_weight}" if nuance else None,
                     why_it_matters=known.why_used,
                     stale=known.stale,
                 )

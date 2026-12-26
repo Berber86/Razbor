@@ -16,13 +16,21 @@ from backend.app.main import app  # noqa: E402
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    """Изолирует логи сессий во временной папке и жёстко фиксирует режим мок-LLM."""
+    """Изолирует логи сессий и профиль во временной папке и жёстко фиксирует режим мок-LLM.
+
+    Профиль стал изменяемым (Итерация 4): тесты не должны трогать data/user_profile.json,
+    иначе «Рентген профиля» и Агент 5 меняли бы репозиторий.
+    """
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
+    profile_state = tmp_path / "user_profile.json"
+    profile_state.write_text((REPO_ROOT / "data" / "user_profile.json").read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(config, "SESSIONS_DIR", sessions_dir)
+    monkeypatch.setattr(config, "PROFILE_STATE_PATH", profile_state)
     monkeypatch.setenv("USE_MOCK_LLM", "true")
     with TestClient(app) as test_client:
         test_client.sessions_dir = sessions_dir  # type: ignore[attr-defined]
+        test_client.profile_state = profile_state  # type: ignore[attr-defined]
         yield test_client
 
 
