@@ -271,9 +271,8 @@ def agent4_system_prompt(mode: str = "dossier") -> str:
 
 
 def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
-    """Верх роя для досье: победители, отсечённые (как негативные ограничения) и вес скрытого среза."""
+    """Верх роя для досье: победители и вес скрытого среза. Снятые версии идут отдельным тегом."""
     living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
-    eliminated = [h for h in swarm if h.status == "eliminated"]
     hidden = [h for h in living if h.slice == "hidden_context_and_payoff"]
     payload = {
         "winners": [
@@ -291,14 +290,30 @@ def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
         "other_living": [
             {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)} for h in living[3:8]
         ],
-        "eliminated": [
-            {"id": h.id, "slice": h.slice, "title": h.title, "description": h.description[:200]} for h in eliminated
-        ],
         "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),
         "hidden_context_eliminated": bool(hidden) and all(h.status == "eliminated" for h in hidden),
         "swarm_note": note,
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _excluded_hypotheses_block(swarm: list[SwarmHypothesis]) -> str:
+    """Снятые версии — только короткие заголовки под строгим тегом, без описаний.
+
+    Описание отсечённой гипотезы модель пересказывает как «её механику», и отброшенная версия
+    возвращается в диагноз. Поэтому здесь нет ни description, ни веса, ни среза — только имя,
+    чтобы модель не могла зацепиться за формулировку.
+    """
+    eliminated = [h for h in swarm if h.status == "eliminated"]
+    header = (
+        "## EXCLUDED_HYPOTHESES (STRICTLY DO NOT USE OR MENTION)\n"
+        "Ниже — только заголовки проверенных тупиков. Их нельзя упоминать в досье ни как причину, "
+        "ни как «механику», ни в отрицательном ключе («снята, но…»): для диагноза их не существует.\n"
+    )
+    if not eliminated:
+        return header + "- нет: ни одна гипотеза не отсечена\n\n"
+    lines = "\n".join(f"- {h.id}: {h.title}" for h in eliminated)
+    return f"{header}{lines}\n\n"
 
 
 def _dossier_history_payload(history: list[ProbeStep]) -> str:
@@ -336,8 +351,13 @@ def _dossier_inputs(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
-        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
+        "## РОЙ: ВЕРХ (JSON)\n"
         f"{_dossier_swarm_payload(swarm, swarm_note)}\n\n"
+        f"{_excluded_hypotheses_block(swarm)}"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
+        "Пропуск калибровки — это отсутствие данных, а не доказанный ноль: нельзя писать «денег нет», "
+        "«срока нет», «подушки нет» и нельзя достраивать значение за пользователя.\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_dossier_history_payload(history)}\n\n"
         "## ДИАГНОСТИКА (JSON)\n"
@@ -364,11 +384,14 @@ def agent4_dossier_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Пользователь сказал мало — верни рентген, а не пересказ. Пять блоков, ни одного лишнего. "
-        "Диагноз опирай на победившие гипотезы и на его собственные ответы; отсечённые версии — "
-        "только как проверенные тупики, не как причина. Если срез hidden_context отсеялся — "
-        "зафиксируй это прямо, не выдумывай вторичную выгоду. В leverage_action нужен проверочный "
-        "эксперимент на 48 часов с числом или датой. Верни только JSON по схеме режима dossier."
+        "Пиши только во втором лице: «ты», «твой», «тебе». Слова «человек», «пользователь», «клиент», "
+        "«он/она» о собеседнике запрещены. Пять блоков — пять разных зон ответственности: ни один тезис "
+        "и ни одна цитата не повторяются между блоками, одна и та же дословная цитата допустима один раз "
+        "на всё досье. Верх роя — единственный источник диагноза; содержимое EXCLUDED_HYPOTHESES не "
+        "упоминается ни в каком виде. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
+        "Если срез hidden_context отсеялся — скажи это прямо, не выдумывай вторичную выгоду. "
+        "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
+        "Верни только JSON по схеме режима dossier."
     )
 
 
@@ -415,9 +438,11 @@ def agent4_deep_dive_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Углубляй только этот блок: механика из 3–5 звеньев, сценарий провала, сценарий выхода и "
-        "острый проверочный вопрос в конце. Не повторяй текст блока и не переходи к другим темам. "
-        "Верни только JSON по схеме режима deep_dive."
+        "Только второе лицо: «ты», «твой», «тебе»; «человек», «пользователь», «клиент», «он/она» "
+        "о собеседнике запрещены. Углубляй только этот блок: механика из 3–5 звеньев, сценарий провала, "
+        "сценарий выхода и острый проверочный вопрос в конце. Не повторяй текст блока, не пересказывай "
+        "цитаты из досье повторно и не переходи к другим темам. Снятые версии из EXCLUDED_HYPOTHESES "
+        "не упоминаются. Верни только JSON по схеме режима deep_dive."
     )
 
 
@@ -444,8 +469,10 @@ def agent4_challenge_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Сначала проверь возражение по фактам: история зондов, слои профиля, калибровка. "
-        "Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
+        "Только второе лицо: «ты», «твой», «тебе»; «человек», «пользователь», «клиент», «он/она» "
+        "о собеседнике запрещены. Сначала проверь возражение по фактам: история зондов, слои профиля, "
+        "калибровка. Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
+        "Снятые версии из EXCLUDED_HYPOTHESES не упоминаются даже как «снятая, но проявилась». "
         "resistance → держи позицию, updated_content = null. model_miss → полная новая редакция блока "
         "в updated_content. Верни только JSON по схеме режима challenge."
     )

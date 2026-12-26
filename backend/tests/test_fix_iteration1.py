@@ -163,7 +163,7 @@ def test_mock_swarm_does_not_assert_missing_runway(client):
     titles = [h["title"] for h in payload["hypotheses_swarm"]]
     descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"])
     assert "Денег ровно на один заход" not in titles
-    assert "Пользователь не указал финансовую подушку" in descriptions
+    assert "не указал финансовую подушку" in descriptions
     assert "NOT_PROVIDED_BY_USER" in descriptions
 
 

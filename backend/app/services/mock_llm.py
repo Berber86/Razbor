@@ -1150,8 +1150,8 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
             if hypothesis["slice"] == "reality_and_resources" and hypothesis["title"].startswith("Денег ровно"):
                 hypothesis["title"] = "Запас может быть меньше цены ошибки"
                 hypothesis["description"] = (
-                    "Пользователь не указал финансовую подушку (NOT_PROVIDED_BY_USER): это неизвестность, "
-                    "а не ноль. Версия проверяет, хватает ли запаса на один заход."
+                    "Ты не указал финансовую подушку (NOT_PROVIDED_BY_USER): это неизвестность, а не ноль. "
+                    "Версия проверяет, хватает ли запаса на один заход."
                 )
                 break
 
@@ -1358,7 +1358,7 @@ def _verdicts_payload(user_prompt: str) -> dict[str, Any]:
 # ═══════════════════════════════════════════════════════════════════════════
 
 DOSSIER_MODE_RE = re.compile(r"##\s*РЕЖИМ\s*\n+\s*(dossier|deep_dive|challenge)")
-DOSSIER_SWARM_RE = re.compile(r"##\s*РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+DOSSIER_SWARM_RE = re.compile(r"##\s*РОЙ: ВЕРХ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
 DOSSIER_BLOCK_RE = re.compile(r"##\s*БЛОК ДОСЬЕ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
 DOSSIER_OBJECTION_RE = re.compile(r"##\s*ВОЗРАЖЕНИЕ ПОЛЬЗОВАТЕЛЯ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
 DIAGNOSIS_JSON_RE = re.compile(r"##\s*ДИАГНОСТИКА \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
@@ -1426,17 +1426,6 @@ def _winner_lines(swarm: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[st
     return first, second
 
 
-def _eliminated_sentence(swarm: dict[str, Any]) -> str:
-    eliminated = [e for e in (swarm.get("eliminated") or []) if isinstance(e, dict)]
-    if not eliminated:
-        return "Отсечённых версий нет: воронка остановилась на весах, не успев снять ни одну гипотезу."
-    titles = ", ".join(f"«{e.get('title', '')}»" for e in eliminated[:4])
-    return (
-        f"Проверено и снято: {titles}. Это тупики, а не причины — возвращаться к ним как к объяснению "
-        "нельзя, их уже опровергли собственные ответы."
-    )
-
-
 def _constraint_lines(context: dict[str, Any], limit: int = 3) -> list[str]:
     lines: list[str] = []
     for item in (context.get("confirmed_constraints") or [])[:limit]:
@@ -1466,7 +1455,6 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     history, diagnosis = data["history"], data["diagnosis"]
     first, second = _winner_lines(swarm)
     domain = str(context.get("domain") or "ситуация")
-    framing = str(context.get("situation_framing") or "Ситуация описана коротко, детали собирались зондами.")
     constraints = _constraint_lines(context)
     nuances = _nuance_lines(profile)
     contradictions = [c for c in (profile.get("contradictions_and_defenses") or []) if isinstance(c, dict)]
@@ -1475,130 +1463,127 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     hidden_share = float(swarm.get("hidden_context_weight_share") or 0.0)
     hidden_eliminated = bool(swarm.get("hidden_context_eliminated"))
     probes_used = int(diagnosis.get("probes_used") or len(history) or 0)
+    not_provided = [item for item in (context.get("not_provided") or []) if isinstance(item, dict)]
 
     refs_verdict = [f"гипотеза.{first['id']}"] if first else ["калибровка.ситуация"]
     if second:
         refs_verdict.append(f"гипотеза.{second['id']}")
 
+    # ── 01 verdict: только корневой структурный диагноз, без фактов реальности и советов ──
     top_line = (
-        f"**Источник боли — не дефицит информации, а механизм: «{first.get('title', '')}» "
+        f"**Твой корень — не дефицит информации, а механизм «{first.get('title', '')}» "
         f"({_pct(first.get('weight'))} массы роя, срез «{SLICE_RU.get(str(first.get('slice')), 'срез')}»).** "
         f"{_first_sentence(first.get('description', ''))}"
         if first
-        else "**Источник боли — непроверенное допущение, а не внешнее обстоятельство.** Рой не дал лидера: "
+        else "**Твой корень — непроверенное допущение, а не внешнее обстоятельство.** Рой не дал лидера: "
         "ситуация держится на двух равных объяснениях, и зонды не смогли их развести."
     )
     second_line = (
-        f"Второй по массе механизм — «{second.get('title', '')}» ({_pct(second.get('weight'))}). "
-        "Он не спорит с первым, а подкармливает его: без этой подпорки ведущая версия не была бы такой устойчивой."
+        f"Рядом держится «{second.get('title', '')}» ({_pct(second.get('weight'))}) — не соперник, "
+        "а подпорка: без неё верхняя версия не была бы такой устойчивой."
         if second
         else "Второго сопоставимого механизма нет: верх оторвался от хвоста, поэтому лечить нужно одно звено, а не пять."
     )
-    verdict_content = "\n\n".join(
-        [
-            top_line,
-            second_line,
-            _eliminated_sentence(swarm),
-            (
-                f"Домен «{domain}», тип тупика `{context.get('stuck_type', 'не определён')}`, зондов пройдено: {probes_used}. "
-                f"Сборка ситуации: {_first_sentence(framing)}"
-            ),
-        ]
+    structural_line = (
+        f"Тупик структурный: ограничение превращается в защиту, защита — в поведение, а поведение "
+        f"подтверждает ограничение. Домен «{domain}», тип тупика `{context.get('stuck_type', 'не определён')}`, "
+        f"зондов пройдено: {probes_used}."
     )
+    verdict_content = "\n\n".join([top_line, second_line, structural_line])
 
+    # ── 02 reality_vs_strategy: только математика ресурсов и ограничения, без психологии ──
     reality_lines = constraints or nuances or [
-        "Калибровка пропущена: объективные ограничения не подтверждены ни одним ответом — это первое, что нужно закрыть."
+        "Числа не названы: это неизвестность, а не ноль. Пока нет суммы, срока и обязательств, любой план — допущение."
     ]
+    missing_line = (
+        "Сколько именно нужно денег и на какой срок — не названо: без этого числа решение не проверяемо, "
+        "его нельзя ни подтвердить, ни опровергнуть."
+        if not constraints and not nuances
+        else "Точка разрыва: план требует запаса, которого нет ни в календаре, ни в деньгах, а решение "
+        "отложено до момента, когда запас появится сам. Сам запас не появится."
+    )
     reality_content = "\n\n".join(
         [
-            "**Стратегия требует ресурса, которого в реальности нет.**",
+            "**Ресурсная математика: план требует запаса, которого в твоих числах нет.**",
             "\n".join(f"- {line}" for line in reality_lines[:3]),
-            (
-                "Точка разрыва: план рассчитан на запас, которого нет в календаре и в деньгах, а решение "
-                "отложено до момента, когда этот запас появится сам. Он не появится без отдельного хода."
-            ),
-            (
-                "Что уже работает и трогать не надо: у человека есть формулировка проблемы и готовность "
-                "называть её своими словами — это ресурс, его не нужно дополнительно мотивировать."
-            ),
+            missing_line,
+            "Не трогай то, что уже держит: источник дохода и зафиксированные обязательства работают, "
+            "их надо учитывать, а не оптимизировать.",
         ]
     )
 
+    # ── 03 self_deception: только петля и одна цитата, без финансовой части ──
     if contradictions:
         contradiction = contradictions[0]
         declared = str(contradiction.get("declared", "")).strip("«»\"' ")
         observed = str(contradiction.get("observed_pattern", "")).strip("«»\"' ")
         self_deception_head = (
-            f"Расхождение `{contradiction.get('id', 'C1')}`: декларируется "
-            f"«{declared}», а наблюдается «{observed}». "
-            f"Механизм защиты — {contradiction.get('defense_mechanism', 'рационализация')}."
+            f"Расхождение `{contradiction.get('id', 'C1')}`: ты декларируешь «{declared}», "
+            f"а в поведении видно «{observed}». Механизм защиты — "
+            f"{contradiction.get('defense_mechanism', 'рационализация')}."
         )
         refs_self = [f"профиль.contradictions_and_defenses.{contradiction.get('id', 'C1')}"]
     else:
         self_deception_head = (
-            "Профиль не дал явного расхождения: защита держится на самой формулировке запроса, "
-            "где причина вынесена наружу."
+            "Явного расхождения профиль не дал: защита держится на самой формулировке запроса, "
+            "где причина вынесена наружу, а авторство спрятано."
         )
         refs_self = [f"гипотеза.{first['id']}"] if first else ["зонд.1"]
 
-    quote_bits: list[str] = []
-    for step in history[:2]:
+    single_quote = ""
+    for step in history:
         if not isinstance(step, dict):
             continue
         chosen = step.get("chosen_labels") or []
         free = str(step.get("free_text") or "").strip()
-        if chosen:
-            quote_bits.append(f"зонд {step.get('step')}: выбран вариант «{chosen[0]}»")
         if free:
-            quote_bits.append(f"зонд {step.get('step')}: сказал своими словами «{free[:120]}»")
-    if flags:
+            single_quote = f"Твои слова в зонде {step.get('step')}: «{free[:120]}»."
+            break
+        if chosen:
+            single_quote = f"В зонде {step.get('step')} ты выбрал «{chosen[0]}» — и это выбор в пользу отсрочки."
+            break
+    if not single_quote and flags:
         flag = flags[0]
-        quote_bits.append(f"в речи: «{flag.get('quote', '')}» — {flag.get('read', flag.get('label', ''))}")
-    if not quote_bits:
-        quote_bits.append("своих формулировок почти нет: человек отвечал выбором вариантов, не текстом")
-
+        single_quote = f"В твоей речи «{flag.get('quote', '')}» — {flag.get('read', flag.get('label', ''))}."
     loop = (
-        "Петля воспроизводится так: тревога → требование гарантий → отложенное действие → "
-        "подтверждение, что «сейчас рано» → усиление тревоги. Каждый круг делает следующий шаг дороже."
+        "Петля: тревога → требование гарантий → отложенное действие → «сейчас рано» → усиление тревоги. "
+        "Каждый круг делает следующий шаг дороже, а вина за паузу перекладывается на обстоятельства."
     )
     self_deception_content = "\n\n".join(
-        [self_deception_head, "\n".join(f"- {bit}" for bit in quote_bits[:4]), loop]
+        [self_deception_head] + ([single_quote] if single_quote else []) + [loop]
     )
 
+    # ── 04 hidden_context: только вторичная выгода или честная фиксация её отсутствия ──
     if hidden_eliminated or hidden_share < 0.05:
         hidden_content = "\n\n".join(
             [
                 "**Вторичной выгоды здесь нет — срез отсеялся.**",
                 (
-                    f"Суммарный вес среза «скрытый контекст и выгода» — {_pct(hidden_share)}: ни одна версия "
-                    "про защиту от решения, статус «ещё не решил» или перенос конфликта не пережила зондов."
+                    f"Суммарный вес среза «скрытый контекст и выгода» — {_pct(hidden_share)}: ни защита "
+                    "от решения, ни статус «ещё не решил», ни перенос конфликта не пережили зондов."
                 ),
                 (
-                    "Значит, списывать ситуацию на скрытую выгоду или на другую сферу жизни нельзя: "
-                    "проблема держится на реальных ограничениях и на способе принимать решения, а не на тайной выгоде."
+                    "Скрытого внешнего переноса не выявлено: списывать ситуацию на тайную выгоду или на "
+                    "другую сферу жизни нельзя — проблема лежит в плоскости первых трёх блоков."
                 ),
             ]
         )
-        eliminated_hidden = [
-            f"отсечено.{item.get('id')}"
-            for item in (swarm.get("eliminated") or [])
-            if isinstance(item, dict) and item.get("slice") == "hidden_context_and_payoff"
-        ]
-        refs_hidden = eliminated_hidden[:2] or ([f"гипотеза.{first['id']}"] if first else ["зонд.1"])
+        refs_hidden = [f"гипотеза.{first['id']}"] if first else ["зонд.1"]
     else:
         blind = blind_spots[0] if blind_spots else None
+        blind_note = str(blind.get("hypothesis") or blind.get("note") or "") if blind else ""
         hidden_content = "\n\n".join(
             [
                 f"Срез «скрытый контекст и выгода» держит {_pct(hidden_share)} массы роя — это уже не шум.",
                 (
-                    f"Слепая зона `{blind.get('id', 'B1')}` ({blind.get('domain', 'сфера')}): {blind.get('note', '')}. "
-                    "Именно она объясняет, почему проблема сохраняется, хотя человек её видит."
+                    f"Слепая зона `{blind.get('id', 'B1')}` ({blind.get('domain', 'сфера')}): {blind_note}. "
+                    "Именно она объясняет, почему пауза сохраняется, хотя ты её видишь."
                     if blind
                     else "Прямой слепой зоны в профиле нет: выгода сидит в самом ритуале откладывания — он снимает тревогу сегодня."
                 ),
                 (
-                    "Проблема защищает от одного конкретного разговора, который придётся провести, если решение "
-                    "состоится. Пока решения нет, разговора нет — и это удерживает конструкцию."
+                    "Проблема защищает тебя от одного конкретного разговора, который придётся провести, "
+                    "если решение состоится. Пока решения нет, разговора нет — это и удерживает конструкцию."
                 ),
             ]
         )
@@ -1609,9 +1594,10 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         refs_hidden = (
             [f"профиль.blind_spots.{blind.get('id', 'B1')}"]
             if blind
-            else ([f"гипотеза.{hidden_leader['id']}"] if hidden_leader else ([f"гипотеза.{first['id']}"] if first else ["зонд.1"]))
+            else ([f"гипотеза.{hidden_leader['id']}"] if hidden_leader else refs_verdict)
         )
 
+    # ── 05 leverage_action: только ходы и проверка, без пересказа диагноза ──
     deadline = ""
     for item in context.get("confirmed_constraints") or []:
         if isinstance(item, dict) and "deadline" in str(item.get("parameter_id", "")) and item.get("answers"):
@@ -1620,21 +1606,20 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     horizon = deadline or "ближайшие 6 недель"
     leverage_content = "\n\n".join(
         [
-            "**Ход 1. Отрезать одну опцию, а не добавить мотивацию.**",
+            "**Ход 1. Закрыть одну опцию письменно.**",
             (
-                "Выбрать то, что держит ситуацию открытой (резервный вариант, разговоры «на всякий случай», "
-                "право передумать), и закрыть это письменно с конкретной датой. Решение проверяется не мыслями, "
-                "а тем, что после этой даты пути назад нет."
+                "Выбери то, что держит ситуацию открытой (резервный вариант, разговоры «на всякий случай», "
+                "право передумать), и закрой это с конкретной датой в календаре. После этой даты пути назад нет."
             ),
             "**Ход 2. Проверочный эксперимент на 48 часов.**",
             (
-                f"В течение 48 часов (дедлайн: {horizon}) провести один разговор или одно действие, которое "
-                "сейчас откладывается, и записать два числа: сколько времени это заняло и что реально ответили. "
-                "Провал — если разговор не состоялся или вместо ответа прозвучало «позже»."
+                f"В течение 48 часов (дедлайн: {horizon}) проведи одно действие, которое откладывается, "
+                "и запиши два числа: сколько времени оно заняло и что реально ответили. Провал — если действие "
+                "не состоялось или вместо ответа прозвучало «позже»."
             ),
             (
-                "**Цена бездействия:** через 3–6 месяцев ничего не изменится, но стоимость входа вырастет: "
-                "тот же разговор придётся вести с более слабой позиции и с большим числом обязательств."
+                "**Цена бездействия:** через 3–6 месяцев вход подорожает — тот же разговор придётся вести "
+                "с более слабой позиции и с большим числом обязательств."
             ),
         ]
     )
@@ -1645,25 +1630,20 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         if isinstance(item, dict) and item.get("parameter_id")
     ]
     refs_reality = constraint_refs or ["профиль.life_nuances"]
-    if profile.get("life_nuances"):
-        first_nuance = profile["life_nuances"][0]
-        if isinstance(first_nuance, dict) and first_nuance.get("id"):
-            refs_reality = refs_reality[:1] + [f"профиль.life_nuances.{first_nuance['id']}"] if constraint_refs else [
-                f"профиль.life_nuances.{first_nuance['id']}"
-            ]
+    first_nuance = (profile.get("life_nuances") or [None])[0]
+    if isinstance(first_nuance, dict) and first_nuance.get("id"):
+        nuance_ref = f"профиль.life_nuances.{first_nuance['id']}"
+        refs_reality = refs_reality[:1] + [nuance_ref] if constraint_refs else [nuance_ref]
     if history:
         refs_self.append(f"зонд.{history[0].get('step', 1)}")
-    refs_hidden = refs_hidden or ["гипотеза.H05"]
-    refs_leverage = [
-        f"калибровка.{item.get('parameter_id')}"
-        for item in (context.get("confirmed_constraints") or [])[:1]
-        if isinstance(item, dict) and item.get("parameter_id")
-    ] or ([f"гипотеза.{first['id']}"] if first else ["зонд.1"])
+    refs_leverage = constraint_refs[:1] or refs_verdict
 
     note = (
-        f"Досье собрано по {probes_used} зондам: верх роя — {_pct(first.get('weight')) if first else 'без лидера'}, "
+        f"Досье собрано по зондам ({probes_used}): верх роя — {_pct(first.get('weight')) if first else 'без лидера'}, "
         f"срез скрытой выгоды — {_pct(hidden_share)}."
     )
+    if not_provided:
+        note += f" Пропусков калибровки: {len(not_provided)} — это неизвестность, не ноль."
 
     return {
         "strategist_note": note,
@@ -1728,8 +1708,8 @@ def _deep_dive_payload(user_prompt: str) -> dict[str, Any]:
             (
                 "К третьему месяцу повод, из-за которого всё отложено, перестаёт быть новостью, но решение "
                 "не принимается: вместо него появляется новая подготовка. К пятому — обязательства вырастают, "
-                "а тот же выбор требует уже в полтора раза больше денег и времени. В этот момент человек "
-                "скажет себе: «поздно, поезд ушёл» — и это будет следствием, а не причиной."
+                "а тот же выбор требует уже в полтора раза больше денег и времени. В этот момент ты "
+                "скажешь себе: «поздно, поезд ушёл» — и это будет следствием, а не причиной."
             ),
             "**Сценарий выхода.**",
             (
@@ -1738,7 +1718,7 @@ def _deep_dive_payload(user_prompt: str) -> dict[str, Any]:
                 "разговор, два числа на бумаге, никакого облегчения — только снятая неопределённость."
             ),
             (
-                f"**Проверочный вопрос:** какое конкретное число (сумма, срок, ответ человека) должно появиться "
+                f"**Проверочный вопрос:** какое конкретное число (сумма, срок, чей-то ответ) должно появиться "
                 f"в твоих записях до конца этой недели, чтобы блок `{block_id}` считался проверенным, а не красивым?"
             ),
         ]
@@ -1827,11 +1807,11 @@ def _challenge_payload(user_prompt: str) -> dict[str, Any]:
             "**Вердикт: `resistance`, а не новый факт.**",
             (
                 f"В возражении «{note[:300]}» нет ни одного проверяемого обстоятельства: ни срока, ни суммы, "
-                "ни имени, ни решения другого человека. Есть формулировка, которая снимает необходимость шага."
+                "ни имени, ни чужого решения. Есть формулировка, которая снимает необходимость шага."
             ),
             defense_line,
             (
-                f"Этот же паттерн виден в ответах: {quote or 'человек отвечал выбором, избегая формулировать сам'} — "
+                f"Этот же паттерн виден в ответах: {quote or 'ты отвечал выбором, избегая формулировать сам'} — "
                 "и возражение повторяет ту же логику на уровне текста."
             ),
             (
