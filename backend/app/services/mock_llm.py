@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from . import structural_detector
+
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 QUERY_RE = re.compile(r'##\s*ЗАПРОС ПОЛЬЗОВАТЕЛЯ\s*\n"""\s*\n?(.*?)\n?"""', re.DOTALL)
 # Профиль в промптах Агентов 1–5 идёт компактным JSON и не содержит переводов строк внутри,
@@ -909,6 +911,11 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
     gaps_for_prompt = [GAPS_BY_ID[g["id"]] for g in groups_payload]
 
     seed = hashlib.sha256(query.encode("utf-8")).hexdigest()[:6]
+    detected_anomalies = structural_detector.detect_anomalies(
+        query,
+        extra_text=" ".join(_explicit_facts(query)),
+    )
+    detected_admissions = structural_detector.detect_admissions(query)
     extraction = {
         "domain": domain.label,
         "domain_tags": list(domain.tags),
@@ -923,6 +930,9 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
         "contradictions": contradictions,
         "context_gaps": gaps_payload,
         "known_from_profile": known,
+        # структурные аномалии и уже названное вслух: материал первого среза и анти-попугая
+        "structural_anomalies": [item.model_dump(mode="json") for item in detected_anomalies],
+        "self_reported_admissions": [item.model_dump(mode="json") for item in detected_admissions],
     }
 
     schema = {
@@ -941,7 +951,7 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
 # ─────────────────────────────────────────────────────────────────────────────
 
 SWARM_SLICES: tuple[str, ...] = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
@@ -949,38 +959,38 @@ SWARM_SLICES: tuple[str, ...] = (
 
 # Заготовки гипотез: первые — самые характерные, поэтому для per_slice=2 берётся префикс.
 SWARM_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
-    "reality_and_resources": (
+    "root_anomaly_and_reframing": (
         (
-            "Денег ровно на один заход",
-            "Подушка меньше стоимости ошибки: провал означает возврат в найм на любых условиях. Решение откладывается не из-за лени, а из-за цены входа.",
+            "Запрос — фасад, а не задача",
+            "Формулировка может описывать следствие, а не корень: сначала проверяется, не решается ли совсем другая проблема под удобным названием.",
         ),
         (
-            "Календарь уже переполнен",
-            "Свободного времени на новое нет: всё занято обязательствами, и любой старт вытесняет то, за что придётся отвечать.",
+            "Корень выше по течению",
+            "Поломка может начинаться раньше заявленной темы — в ресурсе, доходах или здоровье; тогда любой план по фасаду не выполняется.",
         ),
         (
-            "Ключевой компетенции нет",
-            "Не хватает не мотивации, а конкретного навыка, за который платят: без него любой старт упирается в потолок через несколько недель.",
+            "Симптом выбран вместо причины",
+            "Человек называет тему, которую готов обсуждать, а не ту, что реально держит ситуацию. Это способ не начинать с базы.",
         ),
         (
-            "Внешний контракт задаёт потолок",
-            "Договор, виза, кредит или срок контракта формально запрещают манёвр. Это ограничение не психологическое, его нельзя переубедить.",
+            "Что держит выживание прямо сейчас",
+            "Корень может быть в текущем обеспечении: пока неясно, за счёт чего всё держится, решение про будущее строится на неизвестном ресурсе.",
         ),
         (
-            "Ресурс съедает восстановление",
-            "Физический ресурс уходит на восстановление после дней: любое решение, требующее энергии, проигрывает ещё до старта.",
+            "Абстрактный план как способ не начинать",
+            "Обещание будущего действия заменяет конструкцию: нет механизма, срока и цены, поэтому проверять нечего.",
         ),
         (
-            "Нет доступа к тому, кто решает",
-            "Решение принимается не тобой: без выхода на реального держателя решения любые действия — имитация контроля.",
+            "Цена смены рамки",
+            "Признать корень не в теме запроса — значит отказаться от привычного объяснения и заново договориться о том, кто за что отвечает.",
         ),
         (
-            "Обязательства жёстче, чем озвучено",
-            "На тебе висят люди и договорённости, о которых в запросе нет ни слова: они держат выбор сильнее, чем страх.",
+            "Иллюзорный рычаг",
+            "Выбранный способ решения может не влиять на причину: усилия уходят в то, что уже не держит ситуацию.",
         ),
         (
-            "Цена бездействия ниже цены ошибки",
-            "Пока терпеть дешевле, чем рисковать, движение будет откладываться. Это арифметика, а не характер.",
+            "Фундамент обрушен раньше решения",
+            "Истощение или ресурсный дефицит объясняют остановку лучше, чем характер и мотивация: сначала восстанавливается база.",
         ),
     ),
     "strategy_and_mechanics": (
@@ -1138,6 +1148,22 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
                 }
             )
 
+    # Первый срез обязан атаковать структурные аномалии, а не пересказывать факты рамки.
+    anomalies = [
+        item
+        for item in (context.get("structural_anomalies") or [])
+        if isinstance(item, dict) and item.get("anomaly")
+    ]
+    if anomalies:
+        root = [h for h in hypotheses if h["slice"] == "root_anomaly_and_reframing"]
+        # минимум половина среза обязана атаковать аномалии: остальные держат тему рамки
+        attacking = max(1, (len(root) + 1) // 2)
+        for index, hypothesis in enumerate(root[:attacking]):
+            anomaly = anomalies[index % len(anomalies)]
+            hypothesis["description"] = (
+                f"{hypothesis['description']} Проверяется аномалия: {anomaly['anomaly']}"
+            )[:600]
+
     # Пропуски калибровки — неизвестность, а не ноль: не утверждаем «денег нет».
     not_provided = context.get("not_provided") or []
     np_text = " ".join(
@@ -1147,7 +1173,7 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
     ).lower()
     if any(key in np_text for key in ("подушк", "runway", "финанс", "деньг", "plan_b", "downside", "план б")):
         for hypothesis in hypotheses:
-            if hypothesis["slice"] == "reality_and_resources" and hypothesis["title"].startswith("Денег ровно"):
+            if hypothesis["slice"] == "root_anomaly_and_reframing" and hypothesis["title"].startswith("Денег ровно"):
                 hypothesis["title"] = "Запас может быть меньше цены ошибки"
                 hypothesis["description"] = (
                     "Ты не указал финансовую подушку (NOT_PROVIDED_BY_USER): это неизвестность, а не ноль. "
@@ -1288,7 +1314,7 @@ def _empirical_relevant(context: dict[str, Any]) -> bool:
 
 def _empirical_targets(living: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Три живые гипотезы для эмпирических карточек: сначала реальность и механика."""
-    preferred = [h for h in living if h.get("slice") in ("reality_and_resources", "strategy_and_mechanics")]
+    preferred = [h for h in living if h.get("slice") in ("root_anomaly_and_reframing", "strategy_and_mechanics")]
     ordered = preferred + [h for h in living if h not in preferred]
     return ordered[:3]
 
@@ -1368,7 +1394,7 @@ def _mutated_hypotheses(user_prompt: str) -> list[dict[str, Any]]:
     if any(word in lowered for word in ("кредит", "долг", "доход", "зарплат", "платёж", "платеж", "руб", "₽")):
         return [
             {
-                "slice": "reality_and_resources",
+                "slice": "strategy_and_mechanics",
                 "title": "Цифры из ответа меняют цену ошибки",
                 "description": (
                     "Названные суммы сдвигают допустимый риск: запас и обязательства надо считать "
@@ -1552,10 +1578,10 @@ STUCK_RU: dict[str, str] = {
 }
 
 SLICE_RU: dict[str, str] = {
-    "reality_and_resources": "реальность и ресурсы",
-    "strategy_and_mechanics": "стратегия и механика",
-    "attribution_and_illusions": "атрибуция и иллюзии",
-    "hidden_context_and_payoff": "скрытый контекст и выгода",
+    "root_anomaly_and_reframing": "корневой узел / ложный фасад",
+    "strategy_and_mechanics": "механика и стратегия",
+    "attribution_and_illusions": "искажения оценки",
+    "hidden_context_and_payoff": "скрытая выгода и перенос",
 }
 
 NEW_FACT_MARKERS: tuple[str, ...] = (

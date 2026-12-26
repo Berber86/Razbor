@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from collections import Counter
 
@@ -26,25 +28,115 @@ from ..schemas import (
 )
 from . import llm_client, prompts, weight_engine
 
+logger = logging.getLogger("razbor.swarm")
+
 SLICES: tuple[SwarmSlice, ...] = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
 )
 
 SLICE_LABELS: dict[str, str] = {
-    "reality_and_resources": "реальность и ресурсы",
-    "strategy_and_mechanics": "стратегия и механика",
-    "attribution_and_illusions": "атрибуция и иллюзии",
-    "hidden_context_and_payoff": "скрытый контекст и выгода",
+    "root_anomaly_and_reframing": "корневой узел / ложный фасад",
+    "strategy_and_mechanics": "механика и стратегия",
+    "attribution_and_illusions": "искажения оценки",
+    "hidden_context_and_payoff": "скрытая выгода и перенос",
 }
+
+ROOT_SLICE: SwarmSlice = "root_anomaly_and_reframing"
+# Срезы, где пересказ уже названного вслух считается «попугайством».
+PARROT_GUARDED_SLICES: tuple[SwarmSlice, ...] = ("attribution_and_illusions", "hidden_context_and_payoff")
+FACT_OVERLAP_LIMIT = 3
+ANOMALY_OVERLAP_LIMIT = 2
 
 TITLE_LIMIT = 90
 
 
 class Agent2ContractError(RuntimeError):
     """Модель вернула рой, который нельзя привести к контракту."""
+
+
+def _stems(text: str) -> set[str]:
+    return {word[:5] for word in re.findall(r"[а-яёa-z0-9]+", text.lower()) if len(word) > 2}
+
+
+def _text(draft: SwarmHypothesisDraft) -> str:
+    return f"{draft.title} {draft.description}"
+
+
+def _overlap(left: str, right: str) -> int:
+    return len(_stems(left) & _stems(right))
+
+
+def _verified_texts(context: FinalContextPayload) -> list[str]:
+    """100%-факты рамки: пересказывать их в рое запрещено."""
+    texts: list[str] = []
+    for entry in context.verified_constraints:
+        texts.extend(entry.answers or [])
+        if entry.parameter:
+            texts.append(entry.parameter)
+    return [text for text in texts if len(text.strip()) >= 6]
+
+
+def _admission_texts(context: FinalContextPayload) -> list[str]:
+    return [item.thesis for item in context.self_reported_admissions if item.thesis.strip()]
+
+
+def _anomaly_texts(context: FinalContextPayload) -> list[str]:
+    return [f"{item.anomaly} {item.why_it_matters}" for item in context.structural_anomalies]
+
+
+GOING_DEEPER_MARKERS = (
+    "почему",
+    "признани",
+    "уже назва",
+    "что удерживает",
+    "глубже",
+    "механизм",
+    "фасад",
+    "корень",
+    "аномали",
+)
+
+
+def _goes_deeper(draft: SwarmHypothesisDraft) -> bool:
+    """Гипотеза не пересказывает факт, а спрашивает, почему он не меняет поведение."""
+    lowered = _text(draft).lower()
+    return any(marker in lowered for marker in GOING_DEEPER_MARKERS)
+
+
+def _restates_fact(draft: SwarmHypothesisDraft, context: FinalContextPayload) -> str | None:
+    """Если гипотеза — только пересказ установленного факта, возвращает этот факт."""
+    if _goes_deeper(draft):
+        return None
+    text = _text(draft)
+    for fact in _verified_texts(context):
+        if _overlap(text, fact) >= FACT_OVERLAP_LIMIT:
+            return fact
+    return None
+
+
+def _parrots_admission(draft: SwarmHypothesisDraft, context: FinalContextPayload) -> str | None:
+    """Если «открытие» собрано из собственных слов человека — возвращает этот тезис."""
+    if draft.slice not in PARROT_GUARDED_SLICES or _goes_deeper(draft):
+        return None
+    text = _text(draft)
+    for thesis in _admission_texts(context):
+        if _overlap(text, thesis) >= FACT_OVERLAP_LIMIT:
+            return thesis
+    return None
+
+
+def _attacks_anomaly(draft: SwarmHypothesisDraft, context: FinalContextPayload) -> bool:
+    """Гипотеза первого среза должна бить в структурную аномалию, а не в тему запроса."""
+    text = _text(draft)
+    for anomaly in _anomaly_texts(context):
+        if _overlap(text, anomaly) >= ANOMALY_OVERLAP_LIMIT:
+            return True
+    keywords = ("фасад", "корень", "аномали", "структурн", "фундамент", "не сходится", "выжива")
+    lowered = text.lower()
+    return any(word in lowered for word in keywords)
 
 
 def _model_for(total: int, per_slice: int) -> type[Agent2Output]:
@@ -75,6 +167,169 @@ def _model_for(total: int, per_slice: int) -> type[Agent2Output]:
 
     _SwarmOutput.__name__ = "Agent2Output"
     return _SwarmOutput
+
+
+ROOT_ANGLES: tuple[tuple[str, str], ...] = (
+    (
+        "Запрос как фасад: что не сходится",
+        "Возможно, человек решает не ту задачу: {anomaly} {why}",
+    ),
+    (
+        "Корень выше по течению",
+        "Поломка может начинаться раньше заявленной темы: {anomaly} {why}",
+    ),
+    (
+        "Сначала база, потом решение",
+        "Проверяется фундамент, без которого любой план не выполняется: {anomaly} {why}",
+    ),
+    (
+        "Что держит выживание прямо сейчас",
+        "Корень может быть в текущем обеспечении, а не в выборе: {anomaly} {why}",
+    ),
+    (
+        "Абстрактный план как способ не начинать",
+        "Обещание будущего действия может заменять конструкцию: {anomaly} {why}",
+    ),
+    (
+        "Симптом выбран вместо причины",
+        "Заявленная тема может быть следствием более базовой поломки: {anomaly} {why}",
+    ),
+    (
+        "Цена смены рамки",
+        "Проверяется, что человек теряет, если корень окажется не в теме запроса: {anomaly} {why}",
+    ),
+    (
+        "Ложный фасад запроса",
+        "Формулировка может защищать от более базового разговора: {anomaly} {why}",
+    ),
+)
+
+DEPTH_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
+    "strategy_and_mechanics": (
+        (
+            "Признание не меняет конструкцию",
+            "Человек уже видит часть картины, но механика решения прежняя: шаг остаётся без срока, "
+            "критерия и цены провала — поэтому знание не превращается в действие.",
+        ),
+        (
+            "Тактика вместо правила",
+            "Меняется отдельный ход, а правило, которое возвращает ситуацию в исходную точку, "
+            "остаётся нетронутым.",
+        ),
+    ),
+    "attribution_and_illusions": (
+        (
+            "Знание есть, поведение прежнее",
+            "Тезис уже назван вслух, поэтому вопрос не в осознании: что удерживает действие при "
+            "ясном знании и почему признание не меняет выбор.",
+        ),
+        (
+            "Признание как способ закрыть тему",
+            "Проговорённая правда работает как индульгенция: после неё становится легче, а поведение "
+            "не меняется — проверяется именно этот обмен.",
+        ),
+    ),
+    "hidden_context_and_payoff": (
+        (
+            "Названная выгода прикрывает вторую",
+            "Пользователь назвал одну выгоду — значит, есть вторая, о которой он молчит: "
+            "её и надо проверить, иначе разбор останется на поверхности.",
+        ),
+        (
+            "Что нельзя произнести, пока проблема не решена",
+            "Сохранять нерешённость выгодно там, где разговор опаснее симптома: проверяется, "
+            "какой разговор откладывается вместе с решением.",
+        ),
+    ),
+}
+
+DEFAULT_ANOMALY_TEXT = (
+    "Рамка запроса не проверена: формулировка может быть следствием, а не корнем."
+)
+
+
+def _unique_title(title: str, used: set[str]) -> str:
+    base = title[:TITLE_LIMIT]
+    candidate = base
+    suffix = 1
+    while candidate.lower() in used:
+        suffix += 1
+        candidate = f"{base[: TITLE_LIMIT - 4]} · {suffix}"
+    used.add(candidate.lower())
+    return candidate
+
+
+def _fallback_draft(
+    slice_name: SwarmSlice,
+    context: FinalContextPayload,
+    seed: int,
+    used: set[str],
+) -> SwarmHypothesisDraft:
+    """Детерминированная замена: не пересказ факта и не попугайство, но рабочий материал."""
+    if slice_name == ROOT_SLICE:
+        anomalies = context.structural_anomalies or []
+        anomaly = anomalies[seed % len(anomalies)] if anomalies else None
+        anomaly_text = anomaly.anomaly if anomaly else DEFAULT_ANOMALY_TEXT
+        why = anomaly.why_it_matters if anomaly else "Корень может лежать выше по течению, чем заявленная тема."
+        title, template = ROOT_ANGLES[seed % len(ROOT_ANGLES)]
+        return SwarmHypothesisDraft(
+            slice=slice_name,
+            title=_unique_title(title, used),
+            description=template.format(anomaly=anomaly_text, why=why)[:600],
+            initial_priority=6 + seed % 3,
+        )
+
+    templates = DEPTH_TEMPLATES.get(slice_name) or DEPTH_TEMPLATES["strategy_and_mechanics"]
+    title, description = templates[seed % len(templates)]
+    return SwarmHypothesisDraft(
+        slice=slice_name,
+        title=_unique_title(title, used),
+        description=description[:600],
+        initial_priority=5 + seed % 3,
+    )
+
+
+def _repair_drafts(
+    drafts: list[SwarmHypothesisDraft],
+    context: FinalContextPayload,
+    per_slice: int,
+) -> tuple[list[SwarmHypothesisDraft], list[str]]:
+    """Жёсткие инварианты без падения сессии: факты не пересказываются, попугайство не проходит.
+
+    Возвращает исправленный рой и список сработавших правил для лога.
+    """
+    used = {re.sub(r"\s+", " ", draft.title.strip().lower()) for draft in drafts}
+    repaired: list[SwarmHypothesisDraft] = []
+    notes: list[str] = []
+    seed = 0
+    for draft in drafts:
+        fact = _restates_fact(draft, context)
+        if fact:
+            notes.append(f"факт вынесен из роя: {draft.title} ~ {fact[:60]}")
+            repaired.append(_fallback_draft(draft.slice, context, seed, used))
+            seed += 1
+            continue
+        thesis = _parrots_admission(draft, context)
+        if thesis:
+            notes.append(f"анти-попугай: {draft.title} ~ {thesis[:60]}")
+            repaired.append(_fallback_draft(draft.slice, context, seed, used))
+            seed += 1
+            continue
+        repaired.append(draft)
+
+    need = math.ceil(per_slice / 2)
+    attacking = len([d for d in repaired if d.slice == ROOT_SLICE and _attacks_anomaly(d, context)])
+    if attacking < need:
+        candidates = [
+            index
+            for index, draft in enumerate(repaired)
+            if draft.slice == ROOT_SLICE and not _attacks_anomaly(draft, context)
+        ]
+        for index in candidates[: need - attacking]:
+            notes.append(f"корневой срез усилен: {repaired[index].title}")
+            repaired[index] = _fallback_draft(ROOT_SLICE, context, seed, used)
+            seed += 1
+    return repaired, notes
 
 
 def _clean_title(raw: str) -> str:
@@ -124,6 +379,10 @@ def generate(
     if len(drafts) != count:
         raise Agent2ContractError(f"рой собран неверно: {len(drafts)} гипотез вместо {count}")
 
+    drafts, guard_notes = _repair_drafts(drafts, context, per_slice)
+    if guard_notes:
+        logger.warning("agent 2 contract repair: %s", "; ".join(guard_notes[:6]))
+
     counts = Counter(d.slice for d in drafts)
     for slice_name in SLICES:
         if counts.get(slice_name, 0) != per_slice:
@@ -141,4 +400,7 @@ def generate(
         response_format=result.response_format,
         request_id=result.request_id,
     )
-    return swarm, run_info, output.swarm_note.strip()
+    note = output.swarm_note.strip()
+    if guard_notes:
+        note = (note + f" [контракт: {len(guard_notes)} правок]").strip()[:400]
+    return swarm, run_info, note

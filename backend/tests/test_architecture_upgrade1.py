@@ -21,7 +21,7 @@ from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
 SLICES = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
@@ -114,7 +114,7 @@ def test_status_thresholds_are_absolute():
 def test_slices_do_not_eat_each_other():
     """Гипотеза из «Стратегии» не обнуляет объективные факты из «Реальности»."""
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "reality_and_resources")
+    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
 
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
@@ -254,7 +254,7 @@ def test_mutation_drops_duplicates_and_respects_session_limit():
     swarm = _swarm(8)
     answer = ProbeAnswer(free_text="Показал 30 людям, 3 юзера, 0 платящих")
     duplicate = MutatedHypothesisDraft(
-        slice="reality_and_resources",
+        slice="root_anomaly_and_reframing",
         title=swarm[0].title,
         description="Пересказ уже существующей гипотезы под видом новой.",
     )
@@ -365,13 +365,13 @@ def test_verdicts_prompt_carries_eliminated_and_mutation_contract(client):
 
 def test_slice_strength_counts_confirmed_across_slices():
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "reality_and_resources")
+    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
     swarm, _ = weight_engine.apply_verdicts(swarm, {strategy.id: "support_hard"}, 8)
 
     strength = prompts.slice_strength(swarm)
-    assert strength["reality_and_resources"]["confirmed"] == 1
+    assert strength["root_anomaly_and_reframing"]["confirmed"] == 1
     assert strength["strategy_and_mechanics"]["confirmed"] == 1
     assert strength["attribution_and_illusions"]["confirmed"] == 0
 

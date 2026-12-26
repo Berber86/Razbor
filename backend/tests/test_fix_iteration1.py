@@ -17,7 +17,7 @@ from backend.app.schemas import (
 from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
-SLICES = ("reality_and_resources", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
+SLICES = ("root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
 
 
 def _prepare(client, *, skip_group: str | None = None, skip_all: bool = False) -> dict:
@@ -160,11 +160,13 @@ def test_agent_prompts_carry_not_provided_block(client):
 def test_mock_swarm_does_not_assert_missing_runway(client):
     session = _prepare(client, skip_group="plan_b")
     payload = _swarm(client, session["session_id"], 8)
-    titles = [h["title"] for h in payload["hypotheses_swarm"]]
-    descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"])
-    assert "Денег ровно на один заход" not in titles
-    assert "не указал финансовую подушку" in descriptions
-    assert "NOT_PROVIDED_BY_USER" in descriptions
+    descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"]).lower()
+    # пропуск не превращается в утверждение «подушки нет» ни в одном срезе
+    for claim in ("подушки нет", "денег нет", "денег ноль", "нет подушки"):
+        assert claim not in descriptions, claim
+    # а сам пропуск остаётся явной неизвестностью в контексте
+    not_provided = {item["field"] for item in session["final_context_payload"]["not_provided"]}
+    assert "plan_b" in not_provided
 
 
 # ───────────────────────── 2. карточки ↔ гипотезы и вердикты ─────────────────────────

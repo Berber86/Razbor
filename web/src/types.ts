@@ -7,7 +7,7 @@ export type LLMProviderId = 'hydra' | 'openrouter' | 'routerai'
 
 /** ── Итерация 2: рой гипотез, зонды, веса ── */
 export type SwarmSlice =
-  | 'reality_and_resources'
+  | 'root_anomaly_and_reframing'
   | 'strategy_and_mechanics'
   | 'attribution_and_illusions'
   | 'hidden_context_and_payoff'
@@ -224,6 +224,8 @@ export interface InitialExtraction {
   contradictions: ProfileContradiction[]
   context_gaps: ContextGap[]
   known_from_profile: KnownFact[]
+  self_reported_admissions?: SelfReportedAdmission[]
+  structural_anomalies?: StructuralAnomaly[]
 }
 
 export interface ChipOption {
@@ -294,10 +296,27 @@ export interface ConstraintEntry {
   parameter: string
   parameter_id: string
   answers: string[]
-  source: 'calibration' | 'profile'
+  source: 'calibration' | 'profile' | 'query'
+  signal_source?: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
   answered: boolean
   status?: 'confirmed' | 'not_provided'
   note: string | null
+}
+
+/** Тезис, который пользователь уже назвал вслух: его нельзя продавать как открытие. */
+export interface SelfReportedAdmission {
+  thesis: string
+  evidence: string
+  source: 'query' | 'calibration' | 'profile'
+}
+
+/** Кричащая нестыковка в данных: первый срез роя обязан её атаковать. */
+export interface StructuralAnomaly {
+  id: string
+  anomaly: string
+  why_it_matters: string
+  severity: Severity
+  kind: 'unexplained_survival' | 'abstract_plan' | 'broken_foundation' | 'missing_root' | 'other'
 }
 
 export interface NotProvidedField {
@@ -340,6 +359,9 @@ export interface FinalContextPayload {
   stuck_type: string
   urgency: Urgency
   confirmed_constraints: ConstraintEntry[]
+  verified_constraints?: ConstraintEntry[]
+  self_reported_admissions?: SelfReportedAdmission[]
+  structural_anomalies?: StructuralAnomaly[]
   profile_facts_in_play: ProfileFactInPlay[]
   linguistic_flags: LinguisticMarker[]
   contradictions_in_play: ProfileContradiction[]

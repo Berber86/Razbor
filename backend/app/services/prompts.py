@@ -155,6 +155,42 @@ def not_provided_payload(context: FinalContextPayload) -> str:
     )
 
 
+def verified_frame_payload(context: FinalContextPayload) -> str:
+    """Жёсткая рамка реальности: 100%-факты, которые в рой не попадают."""
+    frame = [
+        {
+            "parameter": entry.parameter,
+            "fact": entry.answers,
+            "source": entry.source,
+            "signal_source": entry.signal_source,
+        }
+        for entry in context.verified_constraints
+    ]
+    if not frame:
+        return "[]  # подтверждённых фактов нет: рамка пуста, но и выдумывать её нельзя"
+    return json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+
+
+def admissions_payload(context: FinalContextPayload) -> str:
+    if not context.self_reported_admissions:
+        return "[]  # пользователь ничего не признал вслух: правило анти-попугая не срабатывает"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.self_reported_admissions],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def anomalies_payload(context: FinalContextPayload) -> str:
+    if not context.structural_anomalies:
+        return "[]  # аномалий не найдено: тогда первый срез проверяет саму рамку запроса"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.structural_anomalies],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
@@ -166,6 +202,15 @@ def agent2_user_prompt(
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — НЕ ГИПОТЕЗЫ)\n"
+        "Пересказывать эти факты как гипотезы запрещено: они уже установлены и не проверяются роем.\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ПОЛЬЗОВАТЕЛЕМ (self_reported_admissions) — АНТИ-ПОПУГАЙ\n"
+        "Эти тезисы человек произнёс сам. Гипотезой-открытием они быть не могут: спрашивай глубже.\n"
+        f"{admissions_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ОБЯЗАТЕЛЬНАЯ ЦЕЛЬ ПЕРВОГО СРЕЗА\n"
+        "Минимум половина гипотез среза root_anomaly_and_reframing обязана атаковать эти аномалии.\n"
+        f"{anomalies_payload(context)}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
@@ -179,6 +224,13 @@ def agent2_user_prompt(
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
         f"Нужно ровно {total_count} гипотез: по {per_slice} на каждый из 4 срезов, без дублей и без банальностей. "
+        "Все четыре среза заняты ТОЛЬКО неизвестными причинами: известные факты живут в рамке реальности. "
+        "Запрещено писать гипотезы вида «у тебя нулевой доход», «жена против», «нет подушки» — это факты, а не версии. "
+        "Срез root_anomaly_and_reframing проверяет, не является ли сам запрос фасадом более базовой поломки; "
+        "минимум половина его гипотез обязана бить в structural_anomalies. "
+        "АНТИ-ПОПУГАЙ: тезисы из self_reported_admissions нельзя выдавать за гипотезы attribution и hidden_context — "
+        "если человек уже сам это сказал, спрашивай, почему он в этом оказался и что удерживает поведение. "
+        "Скрытая выгода и перенос — только те, которые пользователь НЕ называл. "
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
         "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
         "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
@@ -393,7 +445,7 @@ def _dossier_swarm_payload(
     winners = (facts + others)[:3]
     slices = {}
     for slice_name in (
-        "reality_and_resources",
+        "root_anomaly_and_reframing",
         "strategy_and_mechanics",
         "attribution_and_illusions",
         "hidden_context_and_payoff",

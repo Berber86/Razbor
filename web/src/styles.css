@@ -4377,3 +4377,138 @@ kbd {
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ── рамка реальности над срезами: факты, которые не обсуждаются ───────────── */
+.radar__frame {
+  margin: 0 0 8px;
+  padding: 7px 8px 8px;
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid var(--accent);
+  border-radius: 2px;
+  background: rgba(85, 238, 180, 0.03);
+}
+
+.radar__frame-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.radar__frame-head b {
+  color: var(--accent);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.radar__frame-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.radar__frame-list li {
+  display: grid;
+  gap: 1px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.radar__frame-param {
+  color: var(--faint);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.radar__frame-value {
+  color: var(--text);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.radar__frame-note {
+  margin-top: 5px;
+  font-size: 9.5px;
+  color: var(--faint);
+}
+
+.radar__anomalies {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line-soft);
+}
+
+.radar__anomalies-head {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--warn, #e8b04b);
+  margin-bottom: 3px;
+}
+
+.radar__anomalies ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.radar__anomalies li {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted, #9aa6a0);
+  padding-left: 8px;
+  position: relative;
+}
+
+.radar__anomalies li::before {
+  content: '!';
+  position: absolute;
+  left: 0;
+  color: var(--warn, #e8b04b);
+}
+
+/* инспектор: аномалии и «уже названо вслух» */
+.anomalies {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.anomaly {
+  display: grid;
+  grid-template-columns: 54px 1fr;
+  gap: 10px;
+  align-items: start;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.anomaly__text {
+  color: var(--text);
+  margin: 0;
+}
+
+.anomaly__why {
+  color: var(--faint);
+  margin: 2px 0 0;
+  font-size: 11.5px;
+}
+
+.facts__hint {
+  color: var(--faint);
+}

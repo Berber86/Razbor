@@ -184,7 +184,10 @@ USE_MOCK_LLM=false
 человеческим списком ошибок. `skipped: true` игнорирует переданные ответы и фиксирует честный пропуск.
 
 Рой: `hypotheses_count` по умолчанию 16, раскладка строго `N/4` на срез
-(`reality_and_resources`, `strategy_and_mechanics`, `attribution_and_illusions`, `hidden_context_and_payoff`).
+(`root_anomaly_and_reframing` — «корень / смена рамки», `strategy_and_mechanics`, `attribution_and_illusions`,
+`hidden_context_and_payoff`). Жёсткие факты в рой не попадают: они лежат в `final_context_payload.verified_constraints`
+(«рамка реальности», 100%), а первый срез обязан атаковать `structural_anomalies` — как минимум половина его гипотез.
+Старые сессии с `reality_and_resources` читаются через legacy-маппинг.
 Уверенности независимы и **не нормируются к 1.0**: `initial_priority` 1..10 переводится в старт `0.20 + priority × 0.04`
 с обрезкой к `0.25…0.60`. Вердикты Агента 3 дискретные — `refute_hard`, `refute_soft`, `neutral`, `support_soft`,
 `support_hard`; float не считает LLM, только бэкенд:

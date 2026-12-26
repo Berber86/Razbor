@@ -29,7 +29,7 @@ def _swarm_with_eliminated(count: int = 8) -> list[SwarmHypothesis]:
     swarm = weight_engine.build_swarm(
         [
             SwarmHypothesisDraft(
-                slice=["reality_and_resources", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff"][
+                slice=["root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff"][
                     i % 4
                 ],
                 title=f"Проверяемая версия {i}",

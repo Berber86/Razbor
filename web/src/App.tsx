@@ -528,6 +528,11 @@ export default function App() {
   const currentProbe = answer?.next_probe ?? swarm?.probe ?? session?.current_probe ?? null
   const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? session?.probes_history?.length ?? 0
   const activeCount = currentSwarm.filter((item) => item.status !== 'eliminated').length
+  // Рамка реальности: новые сессии отдают verified_constraints, восстановленные — считаем из confirmed.
+  const verifiedFrame =
+    session?.final_context_payload?.verified_constraints ??
+    (session?.final_context_payload?.confirmed_constraints ?? []).filter((entry) => entry.answered)
+  const structuralAnomalies = session?.final_context_payload?.structural_anomalies ?? []
   const dossier = session?.dossier ?? null
   const memory: MemoryConsolidation | null = session?.memory_consolidation ?? null
   const interactionCount = dossier
@@ -738,7 +743,13 @@ export default function App() {
             </div>
 
             {currentSwarm.length > 0 && (
-              <RadarPanel swarm={currentSwarm} hypothesesCount={hypothesesTotal} probesUsed={probesUsed} />
+              <RadarPanel
+                swarm={currentSwarm}
+                hypothesesCount={hypothesesTotal}
+                probesUsed={probesUsed}
+                verifiedConstraints={verifiedFrame}
+                structuralAnomalies={structuralAnomalies}
+              />
             )}
           </div>
         )}
@@ -793,6 +804,8 @@ export default function App() {
                 swarm={currentSwarm}
                 hypothesesCount={hypothesesTotal}
                 probesUsed={diagnosis.probes_used}
+                verifiedConstraints={verifiedFrame}
+                structuralAnomalies={structuralAnomalies}
               />
             )}
           </div>
