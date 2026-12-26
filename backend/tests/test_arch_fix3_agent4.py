@@ -18,8 +18,17 @@ VERDICT_TEXT = (
     "Пока ждёшь, ресурс тает, а выбор становится дороже."
 )
 LEVERAGE_TEXT = (
-    "**Ход 1. Закрыть одну опцию письменно.** Сформулируй оффер и отправь его трём адресатам. "
-    "**Ход 2. Назначить дату.** Поставь разговор на конкретный день и подготовь три вопроса."
+    "### Стоп-лист — что заморозить прямо сейчас\n"
+    "Пока фундамент не закрыт, ходы по основному вопросу не запускаются.\n\n"
+    "### Фаза 0 — Разблокировка фундамента (2–6 недель)\n"
+    "Сформулируй оффер и отправь его трём адресатам.\n"
+    "**Порог перехода:** три адресата ответили с датой и суммой.\n\n"
+    "### Фаза 1 — Основной стратегический маневр (1–3 месяца)\n"
+    "Запусти переговоры с теми, кто ответил.\n\n"
+    "### Первый открывающий шаг (48 часов – 7 дней)\n"
+    "Поставь разговор на конкретный день и подготовь три вопроса.\n"
+    "**Критерий срыва:** разговор не назначен или ответил отказом без даты.\n"
+    "**Цена бездействия:** ещё три месяца паузы."
 )
 
 
@@ -78,7 +87,7 @@ def _blocks() -> list[DossierBlock]:
     return [
         DossierBlock(id="verdict", title="Вердикт: выбор из двух опций", content=VERDICT_TEXT),
         DossierBlock(id="reality_vs_strategy", title="Реальность против стратегии", content=VERDICT_TEXT),
-        DossierBlock(id="leverage_action", title="Рычаг: что отрезать за 48 часов", content=LEVERAGE_TEXT),
+        DossierBlock(id="leverage_action", title="Рычаг: Стоп-лист, Фаза 0 и первый шаг", content=LEVERAGE_TEXT),
     ]
 
 
@@ -94,14 +103,14 @@ def test_root_anomaly_no_longer_opens_separate_root_reframing(client):
 
 
 def test_confirmed_root_still_requires_reframing_inside_verdict():
-    swarm = [_hypothesis("H01", "root_anomaly_and_reframing", 0.81, "confirmed", "Нет источника дохода")]
+    swarm = [_hypothesis("H01", "root_reframing", 0.81, "confirmed", "Нет источника дохода")]
     assert dossier_plan.reframing_required(swarm) is True
     assert "root_reframing" not in dossier_plan.block_plan(swarm)
 
 
 def test_confirmed_hidden_context_wins_over_failure_modes(client):
     context = _context(client, anomalies=[_anomaly()])
-    swarm = [_hypothesis("H02", "hidden_context_and_payoff", 0.74, "confirmed")]
+    swarm = [_hypothesis("H02", "hidden_payoff", 0.74, "confirmed")]
     plan = dossier_plan.block_plan(swarm, store.load_profile(), context)
     assert "hidden_context" in plan
     assert "failure_modes" not in plan
@@ -165,15 +174,20 @@ def test_feasibility_blocker_detects_zero_income_and_obligations(client):
 
 def test_feasibility_gate_rewrites_leverage_into_blocker_zero(client):
     context = _bankrupt_context(client)
-    blocks = dossier_generator._enforce_feasibility(_blocks(), context)
+    flat = _blocks()
+    flat[2].content = (
+        "**Ход 1. Закрыть одну опцию письменно.** Сформулируй оффер и отправь его трём адресатам. "
+        "**Ход 2. Назначить дату.** Поставь разговор на конкретный день."
+    )
+    blocks = dossier_generator._enforce_feasibility(flat, context)
     leverage = next(block for block in blocks if block.id == "leverage_action")
     reality = next(block for block in blocks if block.id == "reality_vs_strategy")
     assert "Блокер 0" in leverage.content
     assert "снят с повестки" in leverage.content
-    assert "Порог возврата" in leverage.content
-    assert "48 часов" in leverage.content
+    assert "Порог перехода" in leverage.content
+    assert "Первый открывающий шаг" in leverage.content
     assert "Расчёт не создаёт денег" in reality.content
-    assert LEVERAGE_TEXT in leverage.content
+    assert "Ход 1. Закрыть одну опцию письменно" in leverage.content
 
 
 def test_feasibility_gate_silent_when_resource_is_alive(client):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, getProfileMode, setProfileMode } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
 import { ModeSwitch } from './components/ModeSwitch'
@@ -29,10 +29,10 @@ import {
   stepFromSession,
 } from './lib/session-store'
 import {
+  DEFAULT_HYPOTHESES_COUNT,
   HYPOTHESES_HINT,
   HYPOTHESES_OPTIONS,
   loadHypothesesCount,
-  perSlice,
   saveHypothesesCount,
 } from './lib/swarm-settings'
 import type {
@@ -47,7 +47,9 @@ import type {
   ProbeAnswerPayload,
   ProbeAnswerResponse,
   ProvidersCatalog,
+  RouteId,
   SessionFile,
+  StrategySpace,
   StartResponse,
   SwarmInitResponse,
 } from './types'
@@ -59,6 +61,8 @@ import { InputScreen } from './screens/InputScreen'
 import { LoadingScreen } from './screens/LoadingScreen'
 import { ParadoxScreen } from './screens/ParadoxScreen'
 import { ProbeScreen } from './screens/ProbeScreen'
+import { RoutesLoadingScreen } from './screens/RoutesLoadingScreen'
+import { RoutesScreen } from './screens/RoutesScreen'
 import { SynthesisScreen } from './screens/SynthesisScreen'
 
 type Step =
@@ -69,6 +73,8 @@ type Step =
   | 'synthesizing'
   | 'probes'
   | 'diagnosis'
+  | 'routes'
+  | 'routes_loading'
   | 'dossier_loading'
   | 'dossier'
 
@@ -77,6 +83,7 @@ const STEPS = [
   { id: 'calibrate', label: 'калибровка' },
   { id: 'paradox', label: 'парадоксы' },
   { id: 'swarm', label: 'рой' },
+  { id: 'routes', label: 'маршруты' },
   { id: 'dossier', label: 'досье' },
 ] as const
 
@@ -87,7 +94,9 @@ const STEP_TITLES: Record<Step, string> = {
   paradox: 'парадоксы',
   synthesizing: 'синтез гипотез',
   probes: 'зонды',
-  diagnosis: 'итог шага 2',
+  diagnosis: 'итог диагностики',
+  routes: 'маршруты',
+  routes_loading: 'сборка маршрутов',
   dossier_loading: 'сборка досье',
   dossier: 'досье',
 }
@@ -99,7 +108,12 @@ const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve
 /** Сколько записей памяти сервер отдаёт для режима: этим проверяем, потерян ли профиль. */
 function memoryItems(health: Health | null, mode: ProfileMode): number {
   const state = health?.profile_modes?.[mode]
-  return (state?.traits_count ?? 0) + (state?.current_facts_count ?? 0) + (state?.blind_spots_count ?? 0)
+  return (
+    (state?.traits_count ?? 0) +
+    (state?.current_facts_count ?? 0) +
+    (state?.blind_spots_count ?? 0) +
+    (state?.assets_count ?? 0)
+  )
 }
 
 export default function App() {
@@ -120,7 +134,7 @@ export default function App() {
   const [resetOpen, setResetOpen] = useState(false)
   const [restoredNotice, setRestoredNotice] = useState(Boolean(restored && restored.step !== 'input'))
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null)
-  const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(16)
+  const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(DEFAULT_HYPOTHESES_COUNT)
   const [swarm, setSwarm] = useState<SwarmInitResponse | null>(null)
   const [answer, setAnswer] = useState<ProbeAnswerResponse | null>(null)
   const [busyBlock, setBusyBlock] = useState<string | null>(null)
@@ -128,6 +142,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<string[]>([])
   const [errorDiagnostics, setErrorDiagnostics] = useState<string[]>([])
+  // Один и тот же промис восстановления: старт сессии обязан дождаться импорта зеркала,
+  // иначе сервер холодным стартом отдаст пустой профиль и накопленная память «потеряется».
+  const hydrationRef = useRef<{ mode: ProfileMode; promise: Promise<void> } | null>(null)
 
   /** Свежий профиль → зеркало в браузере: при холодном старте инстанса память вернём сами. */
   const refreshProfileMirror = useCallback(async () => {
@@ -168,18 +185,29 @@ export default function App() {
     [refreshProfileMirror],
   )
 
+  const ensureMemoryHydrated = useCallback(
+    (mode: ProfileMode): Promise<void> => {
+      const current = hydrationRef.current
+      if (current && current.mode === mode) return current.promise
+      const promise = hydrateMemory(mode)
+      hydrationRef.current = { mode, promise }
+      return promise
+    },
+    [hydrateMemory],
+  )
+
   useEffect(() => {
     setSettings(loadSettings())
     setHypothesesCount(loadHypothesesCount())
     // режим памяти восстанавливается до первого запроса: api проставляет его в каждый вызов
     const mode = setProfileMode(loadProfileMode())
     setProfileModeState(mode)
-    void hydrateMemory(mode)
+    void ensureMemoryHydrated(mode)
     api
       .providers()
       .then(setCatalog)
       .catch(() => setCatalog(null))
-  }, [hydrateMemory])
+  }, [ensureMemoryHydrated])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -222,6 +250,8 @@ export default function App() {
     setRestoredNotice(false)
     setStep('loading')
     try {
+      // Жёсткий барьер: сначала профиль на сервере (включая импорт зеркала), только потом сессия.
+      await ensureMemoryHydrated(profileMode)
       const [response] = await Promise.all([
         api.startSession(text, toRequestSettings(settings)),
         sleep(750),
@@ -333,7 +363,36 @@ export default function App() {
     [refreshProfileMirror, settings],
   )
 
-  /** Агент 4: синтез досье сразу после остановки воронки, без ручного нажатия. */
+  /** Агент 6: пространство решений сразу после остановки воронки. */
+  const runRoutes = useCallback(
+    async (snapshot: SessionFile) => {
+      setBusy(true)
+      setError(null)
+      setStep('routes_loading')
+      try {
+        const [response] = await Promise.all([
+          api.generateRoutes(snapshot.session_id, toRequestSettings(settings), snapshot),
+          sleep(500),
+        ])
+        const merged: SessionFile = {
+          ...snapshot,
+          stage: response.stage,
+          strategy_space: response.strategy_space,
+        }
+        setSession(merged)
+        setStep('routes')
+      } catch (unknown) {
+        // маршруты не собрались — не проваливаемся в досье и не подменяем их заглушкой
+        fail(unknown)
+        setStep('routes')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [fail, settings],
+  )
+
+  /** Агент 4: досье строится только под выбранный маршрут, без автозапуска до выбора. */
   const runDossier = useCallback(
     async (snapshot: SessionFile) => {
       setBusy(true)
@@ -350,9 +409,9 @@ export default function App() {
         // как только досье собрано — сразу фиксируем знания в профиле
         void syncMemory(withDossier)
       } catch (unknown) {
-        // досье не собралось — не теряем итог Шага 2, показываем его с кнопкой повтора
+        // досье не собралось — не теряем выбранный маршрут, показываем его с кнопкой повтора
         fail(unknown)
-        setStep('diagnosis')
+        setStep(snapshot.strategy_space?.selected_route_id ? 'routes' : 'diagnosis')
       } finally {
         setBusy(false)
       }
@@ -451,9 +510,38 @@ export default function App() {
       setBusy(false)
       if (response.diagnosis_summary) {
         // сразу уводим с экрана зондов: next_probe уже null, показывать там нечего
-        setStep('dossier_loading')
-        await runDossier(merged)
+        setStep('routes_loading')
+        await runRoutes(merged)
       }
+    } catch (unknown) {
+      fail(unknown)
+      setBusy(false)
+    }
+  }
+
+  /** Выбор маршрута фиксируется на сервере до синтеза: досье не маскирует развилку. */
+  const handleRouteSelect = async (routeId: RouteId, note: string | null) => {
+    if (!session) return
+    setBusy(true)
+    setError(null)
+    setErrorDetails([])
+    setErrorDiagnostics([])
+    try {
+      const response = await api.selectRoute(
+        session.session_id,
+        routeId,
+        note,
+        toRequestSettings(settings),
+        session,
+      )
+      const merged: SessionFile = {
+        ...session,
+        stage: response.stage,
+        strategy_space: response.strategy_space,
+      }
+      setSession(merged)
+      setBusy(false)
+      await runDossier(merged)
     } catch (unknown) {
       fail(unknown)
       setBusy(false)
@@ -496,7 +584,9 @@ export default function App() {
     setErrorDetails([])
     setErrorDiagnostics([])
     setMemoryNotice(null)
-    void hydrateMemory(next)
+    // Новый режим — новый профиль: старый промис восстановления к нему не относится.
+    hydrationRef.current = null
+    void ensureMemoryHydrated(next)
   }
 
   const handleProfileReset = () => {
@@ -586,14 +676,18 @@ export default function App() {
           ? 'swarm'
           : step === 'diagnosis'
             ? 'swarm'
-            : step === 'dossier_loading'
-              ? 'dossier'
-              : step
+            : step === 'routes' || step === 'routes_loading'
+              ? 'routes'
+              : step === 'dossier_loading'
+                ? 'dossier'
+                : step
   const activeIndex = STEPS.findIndex((item) => item.id === activeStage)
   const swarmLocked =
     step === 'synthesizing' ||
     step === 'probes' ||
     step === 'diagnosis' ||
+    step === 'routes' ||
+    step === 'routes_loading' ||
     step === 'dossier_loading' ||
     step === 'dossier'
 
@@ -618,6 +712,7 @@ export default function App() {
     (item) => !resolvedAnomalyIds.has(item.id),
   )
   const dossier = session?.dossier ?? null
+  const strategySpace: StrategySpace | null = session?.strategy_space ?? null
   const memory: MemoryConsolidation | null = session?.memory_consolidation ?? null
   const interactionCount = dossier
     ? dossier.blocks.reduce(
@@ -627,8 +722,8 @@ export default function App() {
     : 0
   const unsyncedReactions = Math.max(0, interactionCount - (memory?.synced_interactions_count ?? 0))
   const diagnosis = answer?.diagnosis_summary ?? session?.diagnosis_summary ?? null
-  const hypothesesTotal = swarm?.hypotheses_count ?? session?.hypotheses_count ?? hypothesesCount
-  const wide = step === 'probes' || step === 'dossier'
+  const hypothesesTotal = swarm?.hypotheses_swarm?.length || session?.hypotheses_swarm?.length || swarm?.hypotheses_count || session?.hypotheses_count || hypothesesCount
+  const wide = step === 'probes' || step === 'routes' || step === 'routes_loading' || step === 'dossier'
 
   return (
     <div className="app">
@@ -642,15 +737,17 @@ export default function App() {
             <span className="brand__sub">
               {step === 'dossier' || step === 'dossier_loading'
                 ? memory
-                  ? 'stage 05 · memory'
-                  : 'stage 05 · strategic dossier'
-                : step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
-                  ? `stage 04 · swarm ${hypothesesCount}`
-                  : step === 'paradox'
-                    ? 'stage 03 · paradox funnel'
-                    : step === 'calibrate' || step === 'loading'
-                      ? 'stage 02 · calibration'
-                      : 'stage 01 · context collection'}
+                  ? 'stage 06 · memory'
+                  : 'stage 06 · strategic dossier'
+                : step === 'routes' || step === 'routes_loading'
+                  ? 'stage 05 · solution space'
+                  : step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
+                    ? `stage 04 · swarm ${hypothesesCount}`
+                    : step === 'paradox'
+                      ? 'stage 03 · paradox funnel'
+                      : step === 'calibrate' || step === 'loading'
+                        ? 'stage 02 · calibration'
+                        : 'stage 01 · context collection'}
             </span>
           </div>
         </div>
@@ -685,7 +782,7 @@ export default function App() {
                 {option}
               </button>
             ))}
-            <span className="swarm-pick__hint">{perSlice(hypothesesCount)} на срез</span>
+            <span className="swarm-pick__hint">{HYPOTHESES_HINT[hypothesesCount]}</span>
           </div>
 
           {health ? (
@@ -711,7 +808,7 @@ export default function App() {
           <button
             className="xray-button"
             onClick={() => setProfileOpen(true)}
-            title="Рентген профиля: нюансы, паттерны, противоречия, слепые зоны"
+            title="Рентген профиля: реальность, паттерны, противоречия, слепые зоны, активы"
             aria-haspopup="dialog"
           >
             <span className="xray-button__icon" aria-hidden>
@@ -841,9 +938,20 @@ export default function App() {
           )
         )}
         {step === 'synthesizing' && (
-          <SynthesisScreen count={hypothesesCount} perSlice={perSlice(hypothesesCount)} />
+          <SynthesisScreen count={hypothesesCount} />
         )}
+        {step === 'routes_loading' && <RoutesLoadingScreen />}
         {step === 'dossier_loading' && <DossierLoadingScreen hypothesisCount={hypothesesTotal} />}
+
+        {step === 'routes' && session && diagnosis && (
+          <RoutesScreen
+            space={strategySpace}
+            diagnosis={diagnosis}
+            busy={busy}
+            onGenerate={() => runRoutes(session)}
+            onSelect={handleRouteSelect}
+          />
+        )}
 
         {step === 'probes' && session && currentProbe && (
           <div className="split">
@@ -881,7 +989,7 @@ export default function App() {
           <div className="dossier-fallback">
             <div className="notice notice--error" role="alert">
               <div>
-                <b>Досье не собралось.</b> Итог Шага 2 сохранён — можно повторить синтез, не проходя зонды заново.
+                <b>Досье не собралось.</b> Итог диагностики сохранён — маршруты и зонды не нужно проходить заново.
               </div>
               <button
                 type="button"
@@ -889,7 +997,7 @@ export default function App() {
                 disabled={busy || !session}
                 onClick={() => session && runDossier(session)}
               >
-                {busy ? 'собираю…' : 'собрать досье'}
+                {busy ? 'собираю…' : 'повторить сборку досье'}
               </button>
             </div>
             <DiagnosisScreen
@@ -912,6 +1020,7 @@ export default function App() {
                 probes={session.probes_history ?? []}
                 hypothesesCount={hypothesesTotal}
                 paradoxFunnel={session.paradox_funnel}
+                strategySpace={strategySpace}
                 busyBlock={busyBlock}
                 memory={memory}
                 memoryUnsynced={unsyncedReactions}
@@ -947,16 +1056,20 @@ export default function App() {
         </span>
         <span className="statusbar__item statusbar__swarm">
           {step === 'dossier'
-            ? `досье · подтверждено ${dossier?.blocks.filter((block) => block.feedback === 'hit').length ?? 0} из ${
-                dossier?.blocks.length ?? 0
-              }`
-            : step === 'paradox'
+            ? `досье · маршрут ${strategySpace?.selected_route_id ?? '—'} · подтверждено ${
+                dossier?.blocks.filter((block) => block.feedback === 'hit').length ?? 0
+              } из ${dossier?.blocks.length ?? 0}`
+            : step === 'routes' || step === 'routes_loading'
+              ? `маршруты · ${strategySpace?.routes.length ?? 0} · ${
+                  strategySpace?.selected_route_id ? `выбран ${strategySpace.selected_route_id}` : 'выбор впереди'
+                }`
+              : step === 'paradox'
               ? session?.paradox_funnel
                 ? `парадоксы · раунд ${session.paradox_funnel.current_round} из 3 · истин ${session.paradox_funnel.synthesized_truths.length}`
                 : 'парадоксы · ожидание запуска'
               : step === 'probes' || step === 'diagnosis' || step === 'dossier_loading'
                 ? `рой ${hypothesesTotal} · живых ${activeCount} · зондов ${probesUsed}`
-                : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
+                : `рой ${hypothesesCount} · без квот по категориям`}
         </span>
         <span className="statusbar__item statusbar__grow">
           {session ? `сохранено · ${session.stage}` : start ? start.stage : 'ожидание запроса'}

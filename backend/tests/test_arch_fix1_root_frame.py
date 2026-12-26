@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 from backend.app.schemas import (
     Completeness,
     ConstraintEntry,
@@ -20,8 +18,8 @@ FACADE_QUERY = (
     "Доход ноль, платим аренду, на мне жена и двое детей. Верю, что потом будет рывок."
 )
 
-ROOT = "root_anomaly_and_reframing"
-OTHER_SLICES = ("strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
+ROOT = "root_reframing"
+OTHER_SLICES = ("strategy_and_mechanics", "cognitive_trap", "hidden_payoff")
 
 
 # ───────────────────────── 1. правила без LLM ─────────────────────────
@@ -195,10 +193,12 @@ def test_agent2_prompt_carries_three_hard_blocks():
     assert "Доход ноль" in text
     assert "откладываю" in text
     assert ROOT in text
-    assert "reality_and_resources" not in text
+    assert "economics_and_resources" in text
+    assert "root_anomaly_and_reframing" not in text
+    assert "per_slice" not in text
 
 
-# ───────────────────────── 4. ремонт роя без падения ─────────────────────────
+# ─────────────────── 4. смысловой контракт роя: замечания → LLM-retry ───────────────────
 
 
 def _draft(slice_name: str, title: str, description: str, mechanism: str = "проверка") -> SwarmHypothesisDraft:
@@ -213,54 +213,56 @@ def _draft(slice_name: str, title: str, description: str, mechanism: str = "пр
     )
 
 
-def test_repair_moves_restated_fact_out_of_swarm():
+def test_restated_fact_is_semantic_issue_not_replaced_by_template():
     context = _context()
-    drafts = [
-        _draft(ROOT, "Доход ноль", "Доход ноль, платим аренду, на мне жена и двое детей"),
-        _draft(ROOT, "Корень выше", "Корень может быть раньше темы: проверяется аномалия доходов"),
-        _draft(OTHER_SLICES[0], "Стратегия без шага", "Нет первого шага и механизма"),
-        _draft(OTHER_SLICES[1], "Оценка", "Переоценка готовности"),
-        _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода отсрочки"),
-    ]
-    repaired, notes = swarm_generator._repair_drafts(drafts, context, per_slice=2)
-    assert len(repaired) == len(drafts)
-    assert any("факт вынесен из роя" in note for note in notes)
-    assert all("доход ноль" not in draft.title.lower() for draft in repaired)
+    drafts = swarm_generator._normalize_drafts(
+        [
+            _draft(ROOT, "Доход ноль", "Доход ноль, платим аренду, на мне жена и двое детей"),
+            _draft(ROOT, "Корень выше", "Корень может быть раньше темы: проверяется аномалия доходов"),
+            _draft(OTHER_SLICES[0], "Стратегия без шага", "Нет первого шага и механизма"),
+            _draft(OTHER_SLICES[1], "Оценка", "Переоценка готовности"),
+            _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода отсрочки"),
+        ]
+    )
+    issues = swarm_generator._draft_issues(drafts, context, per_slice=2)
+    assert any("пересказ установленного факта" in note for note in issues)
+    assert not hasattr(swarm_generator, "_fallback_draft")
+    assert all("и это удерживает текущий тупик" not in draft.title for draft in drafts)
 
 
-def test_repair_blocks_parroting_own_admission():
+def test_parroting_own_admission_is_semantic_issue():
     context = _context()
-    drafts = [
-        _draft(ROOT, "Аномалия выживания", "Проверяется аномалия: за чей счёт живёт семья"),
-        _draft(ROOT, "Корень рамки", "Корень запроса может быть в другом месте"),
-        _draft(OTHER_SLICES[0], "Механика", "Нет первого проверяемого шага"),
-        _draft(OTHER_SLICES[1], "Откладываю", "Сам понимаю, что откладываю и ничего не делаю"),
-        _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода отсрочки"),
-    ]
-    repaired, notes = swarm_generator._repair_drafts(drafts, context, per_slice=2)
-    assert any("анти-попугай" in note for note in notes)
-    attribution = next(d for d in repaired if d.slice == OTHER_SLICES[1])
-    assert "откладываю" not in attribution.title.lower()
+    drafts = swarm_generator._normalize_drafts(
+        [
+            _draft(ROOT, "Аномалия выживания", "Проверяется аномалия: за чей счёт живёт семья"),
+            _draft(ROOT, "Корень рамки", "Корень запроса может быть в другом месте"),
+            _draft(OTHER_SLICES[0], "Механика", "Нет первого проверяемого шага"),
+            _draft(OTHER_SLICES[1], "Откладываю", "Сам понимаю, что откладываю и ничего не делаю"),
+            _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода отсрочки"),
+        ]
+    )
+    issues = swarm_generator._draft_issues(drafts, context, per_slice=2)
+    assert any("попугайство собственных слов" in note for note in issues)
 
 
-def test_repair_raises_root_slice_to_half_attacking():
+def test_root_slice_without_anomaly_attack_is_semantic_issue():
     context = _context()
-    drafts = [_draft(ROOT, f"Версия {index}", "Общая гипотеза без привязки к фактам") for index in range(4)]
-    drafts += [
-        _draft(OTHER_SLICES[0], "Механика", "Нет первого шага"),
-        _draft(OTHER_SLICES[1], "Оценка", "Переоценка готовности"),
-        _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода"),
-    ]
-    repaired, notes = swarm_generator._repair_drafts(drafts, context, per_slice=4)
-    attacking = [d for d in repaired if d.slice == ROOT and swarm_generator._attacks_anomaly(d, context)]
-    assert len(attacking) >= math.ceil(4 / 2)
-    assert any("корневой срез усилен" in note for note in notes)
+    drafts = swarm_generator._normalize_drafts(
+        [_draft(ROOT, f"Версия {index}", "Общая гипотеза без привязки к фактам") for index in range(4)]
+        + [
+            _draft(OTHER_SLICES[0], "Механика", "Нет первого шага"),
+            _draft(OTHER_SLICES[1], "Оценка", "Переоценка готовности"),
+            _draft(OTHER_SLICES[2], "Скрытое", "Вторичная выгода"),
+        ]
+    )
+    issues = swarm_generator._draft_issues(drafts, context, per_slice=4)
+    assert any("ни одна гипотеза root_reframing" in note for note in issues)
 
 
 # ───────────────────────── 5. рой из mock: первый срез — корень ─────────────────────────
 
 
-def _init_swarm(client, session_id: str, count: int = 16) -> dict:
+def _init_swarm(client, session_id: str, count: int = 12) -> dict:
     response = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": count})
     assert response.status_code == 200, response.text
     return response.json()
@@ -272,8 +274,8 @@ def test_swarm_starts_with_root_slice_and_attacks_anomalies(client):
     payload = _init_swarm(client, started["session_id"], 16)
     swarm = payload["hypotheses_swarm"]
 
-    assert [h["slice"] for h in swarm[:4]] == [ROOT] * 4
     assert payload["hypotheses_swarm"][0]["slice"] == ROOT
+    assert len([h for h in swarm if h["slice"] == ROOT]) >= 1
 
     anomalies = session["final_context_payload"]["structural_anomalies"]
     assert anomalies
@@ -284,7 +286,7 @@ def test_swarm_starts_with_root_slice_and_attacks_anomalies(client):
         if h["slice"] == ROOT
         and (any(word[:6] in h["description"].lower() for word in anomaly_words[:12]) or "аномали" in h["description"].lower())
     ]
-    assert len(attacking) >= 2, "минимум половина корневого среза обязана атаковать аномалии"
+    assert attacking, "корневая категория обязана атаковать открытую аномалию"
 
     # факты рамки не превращаются в гипотезы-открытия
     frame_text = " ".join(" ".join(c["answers"]) for c in session["final_context_payload"]["verified_constraints"])
@@ -298,13 +300,17 @@ def test_swarm_starts_with_root_slice_and_attacks_anomalies(client):
 def test_legacy_slice_name_is_migrated_on_read():
     from backend.app.schemas import SwarmHypothesis
 
+    # reality_and_resources когда-то значил «ресурсы», а не корень: ведём его в экономику.
     draft = _draft("reality_and_resources", "Старый срез", "Старое описание")
-    assert draft.slice == ROOT
+    assert draft.slice == "economics_and_resources"
+
+    root = _draft("root_anomaly_and_reframing", "Старый корень", "Старое описание")
+    assert root.slice == ROOT
 
     hypothesis = SwarmHypothesis.model_validate(
         {
             "id": "H01",
-            "slice": "reality_and_resources",
+            "slice": "root_anomaly_and_reframing",
             "title": "Старый срез",
             "description": "Старое описание",
             "weight": 0.4,

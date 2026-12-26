@@ -29,7 +29,7 @@ def _swarm_with_eliminated(count: int = 8) -> list[SwarmHypothesis]:
     swarm = weight_engine.build_swarm(
         [
             SwarmHypothesisDraft(
-                slice=["root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff"][
+                slice=["root_reframing", "strategy_and_mechanics", "cognitive_trap", "hidden_payoff"][
                     i % 4
                 ],
                 title=f"Проверяемая версия {i}",
@@ -63,11 +63,11 @@ def _diagnose(client) -> tuple[str, dict]:
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {}, "optional_answers": {}, "skipped": True},
     ).json()
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 12}).json()
     probe = initial["probe"]
     snapshot = {
         **calibrated,
-        "hypotheses_count": 16,
+        "hypotheses_count": 12,
         "hypotheses_swarm": initial["hypotheses_swarm"],
         "stage": initial["stage"],
         "current_probe": probe,

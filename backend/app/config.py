@@ -61,6 +61,9 @@ AGENT1_PROMPT_FILE = PROMPTS_DIR / "context_gap_analyzer.md"
 AGENT2_PROMPT_FILE = PROMPTS_DIR / "swarm_generator.md"
 AGENT3_PROMPT_FILE = PROMPTS_DIR / "info_gain_selector.md"
 
+# Шаг 2/3: Strategy_Architect — пространство решений между роем и досье.
+AGENT6_PROMPT_FILE = PROMPTS_DIR / "strategy_architect.md"
+
 # Итерация 3: три режима Агента 4 — синтез досье, углубление блока, разбор возражения.
 AGENT4_PROMPT_FILE = PROMPTS_DIR / "tough_strategist.md"
 AGENT4_DEEP_DIVE_FILE = PROMPTS_DIR / "tough_strategist_deep_dive.md"
@@ -74,8 +77,8 @@ PARADOX_ROUNDS_FILE = PROMPTS_DIR / "paradox_investigator.md"
 PARADOX_SYNTHESIS_FILE = PROMPTS_DIR / "paradox_investigator_synthesis.md"
 
 # Итерация 2: размеры роя и границы цикла зондов.
-HYPOTHESES_COUNTS: tuple[int, ...] = (8, 16, 32)
-DEFAULT_HYPOTHESES_COUNT = 16
+HYPOTHESES_COUNTS: tuple[int, ...] = (6, 12, 18)
+DEFAULT_HYPOTHESES_COUNT = 12
 
 
 def _truthy(raw: str | None, default: bool) -> bool:
@@ -95,8 +98,13 @@ def llm_timeout_seconds() -> float:
 
 
 def agent2_timeout_seconds() -> float:
-    """Агент 2 — один тяжёлый вызов (рой из 32 гипотез), но с запасом на ретрай."""
+    """Агент 2 — один тяжёлый вызов (рой до 18 гипотез), но с запасом на ретрай."""
     return float(os.getenv("LLM_AGENT2_TIMEOUT_SECONDS", "85"))
+
+
+def agent6_timeout_seconds() -> float:
+    """Агент 6 строит 2–3 маршрута: один вызов, запас как у Агента 2."""
+    return float(os.getenv("LLM_AGENT6_TIMEOUT_SECONDS", "85"))
 
 
 def agent3_timeout_seconds() -> float:

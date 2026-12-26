@@ -6,39 +6,44 @@ import type { HypothesesCount } from '../types'
  */
 export const SWARM_STORAGE_KEY = 'razbor.swarm-size.v1'
 
-export const HYPOTHESES_OPTIONS: HypothesesCount[] = [8, 16, 32]
-export const DEFAULT_HYPOTHESES_COUNT: HypothesesCount = 16
+export const HYPOTHESES_OPTIONS: HypothesesCount[] = [6, 12, 18]
+export const DEFAULT_HYPOTHESES_COUNT: HypothesesCount = 12
 
 export const HYPOTHESES_HINT: Record<HypothesesCount, string> = {
-  8: '2 гипотезы на срез · быстрее, грубее',
-  16: '4 гипотезы на срез · рабочий баланс',
-  32: '8 гипотез на срез · глубже, дольше',
+  6: '1–2 зонда · быстрее, грубее',
+  12: '2–3 зонда · рабочий баланс',
+  18: '2–4 зонда · глубже, дольше',
 }
 
 function isCount(value: unknown): value is HypothesesCount {
-  return value === 8 || value === 16 || value === 32
+  return value === 6 || value === 12 || value === 18
+}
+
+/**
+ * Любое сохранённое значение → безопасный размер роя.
+ * Старые 8/16/32 и мусор в localStorage не подставляются молча: фоллбек — 12.
+ */
+export function normalizeHypothesesCount(value: unknown): HypothesesCount {
+  const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10)
+  return isCount(parsed) ? parsed : DEFAULT_HYPOTHESES_COUNT
 }
 
 export function loadHypothesesCount(): HypothesesCount {
   try {
     const raw = window.localStorage.getItem(SWARM_STORAGE_KEY)
     if (!raw) return DEFAULT_HYPOTHESES_COUNT
-    const parsed = Number.parseInt(raw, 10)
-    return isCount(parsed) ? parsed : DEFAULT_HYPOTHESES_COUNT
+    return normalizeHypothesesCount(raw)
   } catch {
     return DEFAULT_HYPOTHESES_COUNT
   }
 }
 
 export function saveHypothesesCount(value: HypothesesCount): HypothesesCount {
+  const safe = normalizeHypothesesCount(value)
   try {
-    window.localStorage.setItem(SWARM_STORAGE_KEY, String(value))
+    window.localStorage.setItem(SWARM_STORAGE_KEY, String(safe))
   } catch {
     // приватный режим браузера: молча живём без сохранения
   }
-  return value
-}
-
-export function perSlice(count: HypothesesCount): number {
-  return count / 4
+  return safe
 }

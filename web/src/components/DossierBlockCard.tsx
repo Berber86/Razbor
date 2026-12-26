@@ -88,7 +88,10 @@ export function DossierBlockCard({ block, index, busy, onReact }: Props) {
         <h2 className="dossier-block__title">{block.title}</h2>
       </header>
 
-      <Markdown text={block.content} className="dossier-block__content" />
+      <Markdown
+        text={block.content}
+        className={`dossier-block__content${block.id === 'leverage_action' ? ' dossier-block__content--roadmap' : ''}`}
+      />
 
       {lastRewrite && (
         <p className="dossier-block__rewrite">

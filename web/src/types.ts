@@ -7,13 +7,15 @@ export type LLMProviderId = 'hydra' | 'openrouter' | 'routerai'
 
 /** ── Итерация 2: рой гипотез, зонды, веса ── */
 export type SwarmSlice =
-  | 'root_anomaly_and_reframing'
+  | 'root_reframing'
+  | 'economics_and_resources'
   | 'strategy_and_mechanics'
-  | 'attribution_and_illusions'
-  | 'hidden_context_and_payoff'
+  | 'risk_and_constraints'
+  | 'cognitive_trap'
+  | 'hidden_payoff'
 export type HypothesisStatus = 'active' | 'confirmed' | 'eliminated' | 'winner'
-export type HypothesesCount = 8 | 16 | 32
-export type ProbeType = 'provocation_cards' | 'direct_fork'
+export type HypothesesCount = 6 | 12 | 18
+export type ProbeType = 'provocation_cards' | 'direct_fork' | 'clarify_miss'
 export type Verdict = 'refute_hard' | 'refute_soft' | 'neutral' | 'support_soft' | 'support_hard'
 
 export interface SwarmHypothesis {
@@ -70,6 +72,10 @@ export interface ProbeStep {
   weight_updates: WeightUpdate[]
   /** Гипотезы, добавленные мутацией роя на этом шаге. */
   mutated_ids?: string[]
+  /** «Всё мимо»: промах карточек модели, не сопротивление пользователя. */
+  model_miss?: boolean
+  /** Что сделал бэкенд после промаха: уточнение или пересборка роя. */
+  recovery?: 'none' | 'clarify' | 'mutation'
   at: string
 }
 
@@ -171,6 +177,7 @@ export interface Health {
       user_id?: string
       traits_count?: number
       current_facts_count?: number
+      assets_count?: number
       blind_spots_count?: number
     }
   >
@@ -260,6 +267,7 @@ export interface ProfileSummary {
   user_id: string
   traits_count: number
   current_facts_count: number
+  assets_count?: number
   stale_facts_count: number
   blind_spots_count: number
   updated_at: string | null
@@ -297,6 +305,10 @@ export interface CalibrationAnswers {
 export interface ConstraintEntry {
   parameter: string
   parameter_id: string
+  /** ID группы чипсов, к которой жёстко привязан ответ (не позиция в массиве). */
+  chip_group_id?: string | null
+  /** Человеческая метка той же группы чипсов. */
+  chip_group_label?: string | null
   answers: string[]
   source: 'calibration' | 'profile' | 'query'
   signal_source?: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
@@ -476,6 +488,37 @@ export interface Dossier {
   blocks: DossierBlock[]
 }
 
+/** ── Шаг 2/3: пространство решений ── */
+export type RouteId = 'R1' | 'R2' | 'R3'
+export type RouteFeasibility = 'viable_now' | 'requires_blocker_zero' | 'high_tail_risk'
+export type StrategySpaceStatus = 'pending' | 'ready' | 'selected'
+
+export interface StrategyRoute {
+  id: RouteId
+  title: string
+  core_mechanism: string
+  what_it_buys: string
+  honest_cost_and_risks: string
+  feasibility_verdict: RouteFeasibility
+  first_condition: string
+}
+
+export interface StrategySpace {
+  status: StrategySpaceStatus
+  hard_constraints_summary: string[]
+  routes: StrategyRoute[]
+  selected_route_id: RouteId | null
+  user_route_note: string | null
+}
+
+export interface RoutesResponse {
+  session_id: string
+  stage: string
+  strategy_space: StrategySpace
+  cached: boolean
+  llm: LlmRunInfo[]
+}
+
 export interface DossierResponse {
   session_id: string
   stage: string
@@ -504,6 +547,7 @@ export interface SessionFile {
   current_probe?: Probe | null
   probes_history?: ProbeStep[]
   diagnosis_summary?: DiagnosisSummary | null
+  strategy_space?: StrategySpace | null
   dossier?: Dossier | null
   memory_consolidation?: MemoryConsolidation | null
   profile_mode?: ProfileMode
@@ -536,6 +580,8 @@ export type MemoryLayer =
   | 'life_nuances'
   | 'contradictions_and_defenses'
   | 'blind_spots'
+  | 'assets_and_superpowers'
+export type AssetCategory = 'skill' | 'traction' | 'resilience' | 'resource' | 'network'
 export type LifeCategory = 'finance' | 'relationships' | 'health' | 'career' | 'obligations'
 export type ImpactWeight = 'low' | 'medium' | 'high'
 export type TraitSource = 'inferred' | 'user_edited'
@@ -595,6 +641,18 @@ export interface BlindSpot {
   last_updated: string | null
 }
 
+export interface AssetAndSuperpower {
+  id: string
+  category: AssetCategory
+  asset: string
+  leverage_potential: string
+  evidence: string
+  confidence: number
+  source: TraitSource
+  created_at: string | null
+  last_updated: string | null
+}
+
 export interface ProfileView {
   schema_version: string
   mode: ProfileMode
@@ -605,6 +663,7 @@ export interface ProfileView {
   life_nuances: LifeNuance[]
   contradictions_and_defenses: Contradiction[]
   blind_spots: BlindSpot[]
+  assets_and_superpowers: AssetAndSuperpower[]
 }
 
 export interface AppliedChange {
@@ -641,6 +700,14 @@ export interface NuanceCreatePayload {
   expires_at?: string | null
 }
 
+export interface AssetCreatePayload {
+  category: AssetCategory
+  asset: string
+  leverage_potential: string
+  evidence: string
+  confidence?: number
+}
+
 export interface ProfileItemPatchPayload {
   label?: string
   fact?: string
@@ -650,6 +717,10 @@ export interface ProfileItemPatchPayload {
   observed_pattern?: string
   defense_mechanism?: string
   category?: LifeCategory
+  asset_category?: AssetCategory
+  asset?: string
+  leverage_potential?: string
+  evidence?: string
   impact_weight?: ImpactWeight
   confidence?: number
   resistance_level?: number

@@ -41,7 +41,7 @@ def _diagnose(client, query: str = CAREER_QUERY) -> tuple[str, dict]:
     """Шаг 2 целиком: рой N=8 → зонды до итога. Возвращает id сессии и снапшот состояния."""
     session = _prepare(client, query)
     session_id = session["session_id"]
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8})
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6})
     assert initial.status_code == 200, initial.text
     payload = initial.json()
     snapshot = {
@@ -280,7 +280,8 @@ def test_agent4_prompts_cover_three_modes():
     # анти-подхалимское правило и оба вердикта обязаны быть в промпте кросс-экзамена
     assert "resistance" in challenge and "model_miss" in challenge
     assert "updated_content" in challenge
-    assert "48 часов" in dossier
+    for marker in ("Стоп-лист", "Фаза 0", "Порог перехода", "Фаза 1", "Первый открывающий шаг"):
+        assert marker in dossier
     assert "проверочный вопрос" in deep_dive.lower()
     assert config.AGENT4_PROMPT_FILE.exists() and config.AGENT4_CHALLENGE_FILE.exists()
 

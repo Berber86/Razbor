@@ -53,7 +53,7 @@ export function ContextPeek({ session }: Props) {
             <ul>
               {constraints.map((item) => (
                 <li key={item.parameter_id}>
-                  <span className="peek__dim">{item.parameter}</span>{' '}
+                  <span className="peek__dim">{item.chip_group_label ?? item.parameter}</span>{' '}
                   {item.answers.length > 0
                     ? item.answers.join(' · ')
                     : item.status === 'not_provided'

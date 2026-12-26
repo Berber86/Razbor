@@ -1,27 +1,27 @@
 interface Props {
   count: number
-  perSlice: number
 }
 
 const LINES = [
   'передача контекста агенту 2 — swarm_generator',
-  'разложение на 4 среза реальности',
+  'разложение на шесть категорий без квот',
   'отсев банальностей и пересказа запроса',
   'привязка к противоречиям и белым пятнам',
-  'нормировка стартовых весов к 1.0',
+  'независимые уверенности — сумма к 100% не нормируется',
   'вызов агента 3 — info_gain_selector',
 ]
 
 /** Экран ожидания синтеза роя: пока Агент 2 собирает N версий, показываем ход. */
-export function SynthesisScreen({ count, perSlice }: Props) {
+export function SynthesisScreen({ count }: Props) {
   return (
     <section className="screen screen--loading" aria-busy>
       <div className="screen__head">
         <span className="kicker">03 — синтез роя</span>
         <h1 className="screen__title">Синтез {count} гипотез…</h1>
         <p className="screen__lede">
-          {perSlice} версии на каждый из четырёх срезов. Каждая гипотеза — проверяемое утверждение, а не пересказ
-          запроса.
+          Свободное распределение по шести категориям: категория может быть пустой, а может собрать больше
+          остальных — только там, где есть реальная неопределённость. Каждая гипотеза — проверяемое
+          утверждение, а не пересказ запроса.
         </p>
       </div>
 

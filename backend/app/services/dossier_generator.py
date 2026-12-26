@@ -28,6 +28,7 @@ from ..schemas import (
     LLMSettings,
     ParadoxFunnel,
     ProbeStep,
+    StrategySpace,
     SwarmHypothesis,
     UserProfile,
     utc_now,
@@ -48,7 +49,8 @@ REFRAMING_MARKERS = (
     "не ту поломку",
     "настоящий узел",
 )
-FEASIBILITY_MARKERS = ("блокер 0", "снят с повестки", "неисполним", "физическ")
+FEASIBILITY_MARKERS = ("блокер 0", "условие допуска", "снят с повестки", "неисполним", "физическ")
+ROADMAP_MARKERS = ("стоп-лист", "фаза 0", "порог перехода", "фаза 1")
 PHYSICS_MARKERS = ("не создаёт денег", "не создает денег", "физическ", "блокер")
 
 
@@ -109,10 +111,21 @@ def _clean_refs(raw: list[str]) -> list[str]:
 
 
 LEVERAGE_STEP_RE = re.compile(r"ход\s*[12]", re.IGNORECASE)
+# Четыре секции дорожной карты: Стоп-лист → Фаза 0 → Фаза 1 → первый шаг.
+# Ищем именно заголовки секций (### / ** в начале строки), а не упоминания внутри текста:
+# цитата условия маршрута может содержать слова «критерий провала» раньше порога.
+_SECTION_PREFIX = r"(?im)^[ \t]*(?:#{1,6}[ \t]*|\*\*[ \t]*)?"
 LEVERAGE_REQUIRED = (
-    ("48", re.compile(r"48\s*час", re.IGNORECASE)),
-    ("критерий провала", re.compile(r"критери\w*\s+провал|провал\s*[—:-]", re.IGNORECASE)),
-    ("цена бездействия", re.compile(r"цена\s+бездействия", re.IGNORECASE)),
+    ("Стоп-лист", re.compile(_SECTION_PREFIX + r"стоп[\s-]*лист")),
+    ("Фаза 0", re.compile(_SECTION_PREFIX + r"фаза\s*0")),
+    ("Порог перехода", re.compile(_SECTION_PREFIX + r"порог\w*\s+перехода")),
+    ("Фаза 1", re.compile(_SECTION_PREFIX + r"фаза\s*1")),
+    (
+        "Первый открывающий шаг",
+        re.compile(_SECTION_PREFIX + r"(?:перв\w+\s+открывающ\w*\s+шаг|первый\s+шаг)"),
+    ),
+    ("Критерий срыва", re.compile(_SECTION_PREFIX + r"критери\w*\s+(?:срыва|провала)")),
+    ("Цена бездействия", re.compile(_SECTION_PREFIX + r"цена\s+бездействия")),
 )
 
 
@@ -126,9 +139,21 @@ def _validate_leverage(title: str, content: str) -> None:
     for step, label in sorted(promised.items()):
         if step not in flat_content:
             raise Agent4ContractError(f"заголовок рычага обещает «{label}», но в content его нет — блок обрезан")
+    positions: list[tuple[int, str]] = []
     for label, pattern in LEVERAGE_REQUIRED:
-        if not pattern.search(content):
+        match = pattern.search(content)
+        if match is None:
             raise Agent4ContractError(f"в leverage_action нет обязательной части «{label}»")
+        positions.append((match.start(), label))
+    ordered = [label for _, label in sorted(positions)]
+    expected = [label for label, _ in LEVERAGE_REQUIRED]
+    if ordered != expected:
+        raise Agent4ContractError(
+            "в leverage_action нарушен порядок секций: нужно "
+            + " → ".join(expected)
+            + ", пришло "
+            + " → ".join(ordered)
+        )
 
 
 def _to_blocks(
@@ -231,18 +256,46 @@ def _enforce_feasibility(blocks: list[DossierBlock], context: FinalContextPayloa
         reality.content = (physics + "\n\n" + reality.content)[:6000]
 
     leverage = next((block for block in blocks if block.id == "leverage_action"), None)
-    if leverage is not None and not any(marker in leverage.content.lower() for marker in FEASIBILITY_MARKERS):
-        gate = (
-            f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
-            f"{blocker['weeks']} недель как физически неисполнимый, пока не снят блокер: "
-            f"{blocker['blocker']}. Ближайшие 48 часов уходят только на него: один разговор о доходе "
-            "с конкретной суммой и датой, одна заявка или оффер, один отказ от расходной опции — "
-            "с числом к дедлайну. Ходы по основному вопросу в этот горизонт запрещены."
-        )
-        threshold = (
-            f"**Порог возврата:** основной вопрос возвращается, {blocker['return_threshold']}."
-        )
-        leverage.content = (gate + "\n\n" + threshold + "\n\n" + leverage.content)[:6000]
+    if leverage is not None:
+        lowered = leverage.content.lower()
+        has_roadmap = all(marker in lowered for marker in ROADMAP_MARKERS)
+        has_gate = any(marker in lowered for marker in FEASIBILITY_MARKERS)
+        if not (has_roadmap and has_gate):
+            stop_list = (
+                "### Стоп-лист — что заморозить прямо сейчас\n"
+                f"Основной вопрос «{topic}» снят с повестки на {blocker['weeks']} недель: пока не снят "
+                f"Блокер 0 ({blocker['blocker']}), любые ходы по нему физически неисполнимы и только "
+                "сжигают ресурс."
+            )
+            phase_zero = (
+                f"### Фаза 0 — Разблокировка фундамента (2–6 недель)\n"
+                f"Работа идёт только с блокером: {blocker['blocker']}. Один разговор о доходе с конкретной "
+                "суммой и датой, одна заявка или оффер, один отказ от расходной опции — с числом к дедлайну.\n"
+                f"**Порог перехода:** основной вопрос возвращается, {blocker['return_threshold']}."
+            )
+            phase_one = (
+                "### Фаза 1 — Основной стратегический маневр (1–3 месяца)\n"
+                "После закрытия порога открывается исходная задача; ниже — ходы, которые запускаются только "
+                "в этот момент."
+            )
+            first_step = (
+                "### Первый открывающий шаг (48 часов – 7 дней)\n"
+                "Выбери один разговор о доходе с конкретной суммой и датой ответа и зафиксируй его в календаре.\n"
+                "**Критерий срыва:** разговор не состоялся, сумма и дата не названы или прозвучало «позже».\n"
+                "**Цена бездействия:** через 3–6 месяцев тот же нулевой доход при тех же обязательствах съест "
+                "остатки запаса, и выход придётся покупать уже из долговой ямы."
+            )
+            leverage.content = (
+                stop_list
+                + "\n\n"
+                + phase_zero
+                + "\n\n"
+                + phase_one
+                + "\n\n"
+                + leverage.content
+                + "\n\n"
+                + first_step
+            )[:6000]
     return blocks
 
 
@@ -267,14 +320,22 @@ def generate(
     swarm_note: str = "",
     settings: LLMSettings | None = None,
     funnel: ParadoxFunnel | None = None,
+    strategy_space: StrategySpace | None = None,
 ) -> tuple[list[DossierBlock], LLMRunInfo, str]:
     """Собирает досье по плану блоков (3–5). Возвращает (блоки, метаданные вызова, заметку стратега)."""
-    plan = dossier_plan.block_plan(swarm, profile, context)
+    plan = dossier_plan.block_plan(swarm, profile, context, strategy_space)
     model = _model_for(plan)
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("dossier"),
         user_prompt=prompts.agent4_dossier_user_prompt(
-            context, profile, swarm, history, diagnosis, swarm_note, funnel
+            context,
+            profile,
+            swarm,
+            history,
+            diagnosis,
+            swarm_note,
+            funnel,
+            strategy_space=strategy_space,
         ),
         json_schema=model.model_json_schema(),
         schema_model=model,
@@ -300,12 +361,21 @@ def deep_dive(
     swarm_note: str = "",
     settings: LLMSettings | None = None,
     funnel: ParadoxFunnel | None = None,
+    strategy_space: StrategySpace | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Режим углубления: разворачивает один блок, текст блока не переписывает."""
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("deep_dive"),
         user_prompt=prompts.agent4_deep_dive_user_prompt(
-            block, context, profile, swarm, history, diagnosis, swarm_note, funnel
+            block,
+            context,
+            profile,
+            swarm,
+            history,
+            diagnosis,
+            swarm_note,
+            funnel,
+            strategy_space=strategy_space,
         ),
         json_schema=Agent4DeepDiveOutput.model_json_schema(),
         schema_model=Agent4DeepDiveOutput,
@@ -342,13 +412,23 @@ def challenge(
     swarm_note: str = "",
     settings: LLMSettings | None = None,
     funnel: ParadoxFunnel | None = None,
+    strategy_space: StrategySpace | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Cross-Examination: сопротивление или промах модели, без автоматического согласия."""
     note = user_note.strip()
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("challenge"),
         user_prompt=prompts.agent4_challenge_user_prompt(
-            block, note, context, profile, swarm, history, diagnosis, swarm_note, funnel
+            block,
+            note,
+            context,
+            profile,
+            swarm,
+            history,
+            diagnosis,
+            swarm_note,
+            funnel,
+            strategy_space=strategy_space,
         ),
         json_schema=Agent4CrossExamOutput.model_json_schema(),
         schema_model=Agent4CrossExamOutput,

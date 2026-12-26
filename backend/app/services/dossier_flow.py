@@ -71,6 +71,16 @@ def generate_dossier(
         raise DossierNotReady(
             "Досье собирается после воронки зондов: сначала заверши диагностику, затем вызывай синтез."
         )
+    space = session.strategy_space
+    if (
+        space is not None
+        and space.status in {"ready", "selected"}
+        and space.routes
+        and space.selected_route_id is None
+    ):
+        raise DossierNotReady(
+            "Сначала выбери маршрут на этапе 05: /routes/select. Досье не строится до выбора."
+        )
     if session.dossier is not None and session.dossier.status == "ready" and session.dossier.blocks:
         return session, [], True
 
@@ -83,6 +93,7 @@ def generate_dossier(
         _swarm_note(session),
         settings,
         funnel=session.paradox_funnel,
+        strategy_space=session.strategy_space,
     )
     session.dossier = Dossier(
         status="ready",
@@ -142,6 +153,7 @@ def react_to_block(
             _swarm_note(session),
             settings,
             funnel=session.paradox_funnel,
+            strategy_space=session.strategy_space,
         )
         # углубление не переписывает блок: разбор живёт в треде под ним
         block.interactions.append(interaction)
@@ -171,6 +183,7 @@ def react_to_block(
             _swarm_note(session),
             settings,
             funnel=session.paradox_funnel,
+            strategy_space=session.strategy_space,
         )
         block.interactions.append(interaction)
         if interaction.updated_content:

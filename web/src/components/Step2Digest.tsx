@@ -1,4 +1,4 @@
-import { SLICE_LABELS, SLICE_ORDER, confirmedFactors, weightPercent } from '../lib/swarm-labels'
+import { PROBE_TYPE_LABELS, SLICE_LABELS, SLICE_ORDER, confirmedFactors, weightPercent } from '../lib/swarm-labels'
 import type { DiagnosisSummary, ProbeStep, SwarmHypothesis, SwarmSlice } from '../types'
 
 interface Props {
@@ -88,8 +88,9 @@ export function Step2Digest({ summary, swarm, probes, hypothesesCount }: Props) 
               <div className="diag__log-head">
                 <span className="diag__log-step">зонд {step.step}</span>
                 <span className="tag tag--dim">
-                  {step.probe.probe_type === 'direct_fork' ? 'развилка' : 'карточки'}
+                  {PROBE_TYPE_LABELS[step.probe.probe_type]}
                 </span>
+                {step.model_miss && <span className="tag tag--dim">промах модели</span>}
                 {step.mutated_ids && step.mutated_ids.length > 0 && (
                   <span className="tag tag--new">мутация роя: {step.mutated_ids.join(', ')}</span>
                 )}

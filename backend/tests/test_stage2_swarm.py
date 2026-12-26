@@ -9,10 +9,12 @@ from backend.app.services import weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
 SLICES = (
-    "root_anomaly_and_reframing",
+    "root_reframing",
+    "economics_and_resources",
     "strategy_and_mechanics",
-    "attribution_and_illusions",
-    "hidden_context_and_payoff",
+    "risk_and_constraints",
+    "cognitive_trap",
+    "hidden_payoff",
 )
 
 
@@ -45,7 +47,7 @@ def _answer(client, session_id: str, option_ids: list[str], free_text: str = "")
     return response.json()
 
 
-@pytest.mark.parametrize("count", [8, 16, 32])
+@pytest.mark.parametrize("count", [6, 12, 18])
 def test_swarm_init_builds_exactly_n_hypotheses(client, count):
     session = _prepare(client)
     payload = _init_swarm(client, session["session_id"], count)
@@ -55,16 +57,16 @@ def test_swarm_init_builds_exactly_n_hypotheses(client, count):
     assert len(swarm) == count
     assert [h["id"] for h in swarm] == [f"H{i:02d}" for i in range(1, count + 1)]
 
-    per_slice = count // 4
-    for slice_name in SLICES:
-        assert len([h for h in swarm if h["slice"] == slice_name]) == per_slice, slice_name
+    # квот нет: категории могут быть пустыми, но других значений и дублей быть не должно
+    assert {h["slice"] for h in swarm} <= set(SLICES)
+    assert len({h["title"] for h in swarm}) == count
 
     assert all(h["status"] == "active" for h in swarm)
     # независимые вероятности: старт 25.5–57%, сумма к 1.0 не нормируется
     assert all(0.255 <= h["weight"] <= 0.57 for h in swarm)
     assert sum(h["weight"] for h in swarm) > 1.0
-    assert payload["min_probes"] == (1 if count == 8 else 2)
-    assert payload["max_probes"] == (2 if count == 8 else 4)
+    limits = {6: (1, 2), 12: (2, 3), 18: (2, 4)}
+    assert (payload["min_probes"], payload["max_probes"]) == limits[count]
 
     probe = payload["probe"]
     assert probe["step"] == 1
@@ -74,20 +76,20 @@ def test_swarm_init_builds_exactly_n_hypotheses(client, count):
     assert set(probe["target_hypothesis_ids"]).issubset({h["id"] for h in swarm})
 
 
-def test_swarm_init_defaults_to_16(client):
+def test_swarm_init_defaults_to_12(client):
     session = _prepare(client)
     payload = _init_swarm(client, session["session_id"])
-    assert payload["hypotheses_count"] == 16
-    assert len(payload["hypotheses_swarm"]) == 16
+    assert payload["hypotheses_count"] == 12
+    assert len(payload["hypotheses_swarm"]) == 12
 
 
 def test_swarm_is_saved_in_session_file(client):
     session = _prepare(client)
-    _init_swarm(client, session["session_id"], 8)
+    _init_swarm(client, session["session_id"], 6)
     stored = client.get(f"/api/session/{session['session_id']}").json()
     assert stored["stage"] == "swarm_ready"
-    assert stored["hypotheses_count"] == 8
-    assert len(stored["hypotheses_swarm"]) == 8
+    assert stored["hypotheses_count"] == 6
+    assert len(stored["hypotheses_swarm"]) == 6
     assert stored["current_probe"]["step"] == 1
     steps = [event["step"] for event in stored["events"]]
     assert "swarm_generated" in steps
@@ -96,7 +98,7 @@ def test_swarm_is_saved_in_session_file(client):
 
 def test_probe_answer_updates_weights_deterministically(client):
     session = _prepare(client)
-    payload = _init_swarm(client, session["session_id"], 8)
+    payload = _init_swarm(client, session["session_id"], 6)
     probe = payload["probe"]
     first_option = probe["options"][0]["id"]
 
@@ -116,14 +118,14 @@ def test_probe_answer_updates_weights_deterministically(client):
 
     # тот же ответ на том же пройденном пути даёт те же числа (детерминизм)
     session_two = _prepare(client)
-    payload_two = _init_swarm(client, session_two["session_id"], 8)
+    payload_two = _init_swarm(client, session_two["session_id"], 6)
     second = _answer(client, session_two["session_id"], [payload_two["probe"]["options"][0]["id"]])
     assert [h["weight"] for h in first["hypotheses_swarm"]] == [h["weight"] for h in second["hypotheses_swarm"]]
 
 
 def test_funnel_stops_and_marks_winners(client):
     session = _prepare(client)
-    payload = _init_swarm(client, session["session_id"], 8)
+    payload = _init_swarm(client, session["session_id"], 6)
     session_id = session["session_id"]
 
     steps = 0
@@ -156,28 +158,30 @@ def test_funnel_stops_and_marks_winners(client):
     assert stored["probes_history"], "история зондов должна лежать в файле сессии"
 
 
-def test_elimination_threshold_zeroes_weak_hypotheses(client):
+def test_nothing_fits_is_model_miss_not_user_resistance(client):
     session = _prepare(client)
-    _init_swarm(client, session["session_id"], 8)
+    initial = _init_swarm(client, session["session_id"], 6)
     session_id = session["session_id"]
+    before = {h["id"]: h["weight"] for h in initial["hypotheses_swarm"]}
 
-    # ответ «всё мимо» роняет все проверяемые версии и заставляет часть отсечься
     response = client.post(
         f"/api/session/{session_id}/probe",
         json={"option_ids": [], "free_text": "", "nothing_fits": True},
     )
     assert response.status_code == 200, response.text
     data = response.json()
-    eliminated = [h for h in data["hypotheses_swarm"] if h["status"] == "eliminated"]
-    assert eliminated, "при тотальном промахе слабые гипотезы должны отсекаться"
-    # уверенность отсечённых сохраняется (нужна для реабилитации), но уже ниже порога 15%
-    assert all(0 < h["weight"] < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
-    assert all(h["weight"] <= 1.0 for h in data["hypotheses_swarm"])
+
+    assert data["diagnosis_summary"] is None, "нельзя останавливать воронку по «0 гипотез» после промаха модели"
+    assert data["applied"]["model_miss"] is True
+    assert data["next_probe"]["probe_type"] == "clarify_miss"
+    # веса не тронуты: промах карточек — не вердикт по гипотезам и не сопротивление
+    assert {h["id"]: h["weight"] for h in data["hypotheses_swarm"]} == before
+    assert all(h["status"] != "eliminated" for h in data["hypotheses_swarm"])
 
 
 def test_probe_rejects_unknown_option_and_empty_answer(client):
     session = _prepare(client)
-    payload = _init_swarm(client, session["session_id"], 8)
+    payload = _init_swarm(client, session["session_id"], 6)
     session_id = session["session_id"]
 
     unknown = client.post(
@@ -205,7 +209,7 @@ def test_swarm_requires_final_context(client):
 
 def test_probe_endpoint_carries_snapshot_for_serverless(client):
     session = _prepare(client)
-    payload = _init_swarm(client, session["session_id"], 8)
+    payload = _init_swarm(client, session["session_id"], 6)
     session_id = session["session_id"]
 
     snapshot = client.get(f"/api/session/{session_id}").json()
@@ -232,25 +236,25 @@ def test_probe_endpoint_carries_snapshot_for_serverless(client):
 
 def test_probe_limits_are_exposed_in_health(client):
     payload = client.get("/api/health").json()
-    assert payload["hypotheses_counts"] == [8, 16, 32]
-    assert payload["default_hypotheses_count"] == 16
-    assert payload["probe_limits"]["8"] == [1, 2]
-    assert payload["probe_limits"]["16"] == [2, 4]
-    assert payload["probe_limits"]["32"] == [2, 4]
+    assert payload["hypotheses_counts"] == [6, 12, 18]
+    assert payload["default_hypotheses_count"] == 12
+    assert payload["probe_limits"]["6"] == [1, 2]
+    assert payload["probe_limits"]["12"] == [2, 3]
+    assert payload["probe_limits"]["18"] == [2, 4]
 
 
 def test_weight_engine_eliminates_below_threshold():
     drafts = [
-        {"slice": SLICES[i % 4], "title": f"Версия {i}", "description": "Проверяемая гипотеза для теста весов.",
+        {"slice": SLICES[i % len(SLICES)], "title": f"Версия {i}", "description": "Проверяемая гипотеза для теста весов.",
          "initial_priority": 5, "profile_anchor": None}
-        for i in range(8)
+        for i in range(6)
     ]
     from backend.app.schemas import SwarmHypothesisDraft
 
-    swarm = weight_engine.build_swarm([SwarmHypothesisDraft(**d) for d in drafts], 8)
+    swarm = weight_engine.build_swarm([SwarmHypothesisDraft(**d) for d in drafts], 6)
     # жёсткое опровержение опускает эти факторы ниже абсолютного порога 0.20 — их отсекает
     verdicts = {h.id: "refute_hard" for h in swarm[:3]}
-    swarm, updates = weight_engine.apply_verdicts(swarm, verdicts, 8)
+    swarm, updates = weight_engine.apply_verdicts(swarm, verdicts, 6)
     eliminated = [h for h in swarm if h.status == "eliminated"]
     assert len(eliminated) == 3
     assert all(0 < h.weight < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
@@ -261,19 +265,16 @@ def test_weight_engine_eliminates_below_threshold():
 def test_weight_engine_stop_rules_by_count():
     from backend.app.schemas import SwarmHypothesisDraft
 
-    for count, (min_probes, max_probes) in ((8, (1, 2)), (16, (2, 4)), (32, (2, 4))):
-        per_slice = count // 4
-        drafts = []
-        for slice_name in SLICES:
-            for index in range(per_slice):
-                drafts.append(
-                    SwarmHypothesisDraft(
-                        slice=slice_name,
-                        title=f"{slice_name} {index}",
-                        description="Гипотеза для проверки правил остановки воронки.",
-                        initial_priority=5 + (index % 5),
-                    )
-                )
+    for count, (min_probes, max_probes) in ((6, (1, 2)), (12, (2, 3)), (18, (2, 4))):
+        drafts = [
+            SwarmHypothesisDraft(
+                slice=SLICES[index % len(SLICES)],
+                title=f"Версия {index}",
+                description="Гипотеза для проверки правил остановки воронки.",
+                initial_priority=5 + (index % 5),
+            )
+            for index in range(count)
+        ]
         swarm = weight_engine.build_swarm(drafts, count)
         assert weight_engine.probe_limits(count) == (min_probes, max_probes)
         # сценарий: один фактор подтверждён, в зоне неопределённости осталось не больше двух

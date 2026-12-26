@@ -12,9 +12,9 @@ Pydantic-модели одновременно являются JSON Schema дл
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION = "1.1.0"
 
@@ -48,16 +48,35 @@ Urgency = Literal["low", "medium", "high", "critical"]
 
 # ── Итерация 2: рой гипотез, зонды, веса ─────────────────────────────────────
 SwarmSlice = Literal[
-    "root_anomaly_and_reframing",
+    "root_reframing",
+    "economics_and_resources",
     "strategy_and_mechanics",
-    "attribution_and_illusions",
-    "hidden_context_and_payoff",
+    "risk_and_constraints",
+    "cognitive_trap",
+    "hidden_payoff",
 ]
-# Старое имя первого среза: сессии, записанные до фикс-итерации, читаются без миграции файлов.
-LEGACY_SWARM_SLICES: dict[str, str] = {"reality_and_resources": "root_anomaly_and_reframing"}
+# Старые имена срезов: сессии и LLM-ответы, записанные до апгрейда, читаются без миграции файлов.
+LEGACY_SWARM_SLICES: dict[str, str] = {
+    "root_anomaly_and_reframing": "root_reframing",
+    "attribution_and_illusions": "cognitive_trap",
+    "hidden_context_and_payoff": "hidden_payoff",
+    "reality_and_resources": "economics_and_resources",
+}
 HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
-HypothesesCount = Literal[8, 16, 32]
-ProbeType = Literal["provocation_cards", "direct_fork"]
+
+
+def _migrate_hypotheses_count(value: Any) -> Any:
+    """Старые размеры роя 8/16/32 → безопасный дефолт 12, допустимые 6/12/18 не трогаем."""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return 12 if value in {8, 16, 32} else value
+
+
+HypothesesCount = Annotated[Literal[6, 12, 18], BeforeValidator(_migrate_hypotheses_count)]
+ProbeType = Literal["provocation_cards", "direct_fork", "clarify_miss"]
+Agent3ProbeType = Literal["provocation_cards", "direct_fork"]
 Verdict = Literal["refute_hard", "refute_soft", "neutral", "support_soft", "support_hard"]
 StopStatus = Literal["completed_early", "max_probes_reached"]
 
@@ -108,11 +127,12 @@ def utc_now() -> datetime:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Слой 1. Профиль пользователя: 4 слоя памяти + TTL и patch-движок (Итерация 4)
+# Слой 1. Профиль пользователя: 5 слоёв памяти + TTL и patch-движок (Итерация 4, шаг 2/3)
 # ─────────────────────────────────────────────────────────────────────────────
 
 ProfileSource = Literal["inferred", "user_edited"]
 LifeCategory = Literal["finance", "relationships", "health", "career", "obligations"]
+AssetCategory = Literal["skill", "traction", "resilience", "resource", "network"]
 ImpactWeight = Literal["low", "medium", "high"]
 ContradictionStatus = Literal["active", "resolved", "rejected_by_user"]
 BlindSpotStatus = Literal["latent", "testing", "confirmed", "rejected"]
@@ -236,6 +256,28 @@ class BlindSpot(BaseModel):
     last_updated: datetime | None = None
 
 
+class AssetAndSuperpower(BaseModel):
+    """Доказанная сильная сторона: навык, трекшн, резерв прочности, ресурс или сеть.
+
+    Отличие от ``Trait``: актив — это то, на что можно опереться в решении, и он обязан
+    иметь проверяемое доказательство. Пустые комплименты и оценки без факта сюда не попадают.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    category: AssetCategory
+    asset: str = Field(max_length=500, description="Что именно умеет или имеет человек — одной фразой")
+    leverage_potential: str = Field(
+        default="", max_length=800, description="Как этот актив можно использовать в текущей ситуации"
+    )
+    evidence: str = Field(default="", max_length=800, description="Проверяемый факт: цифра, срок, чужие действия")
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    source: ProfileSource = "inferred"
+    created_at: datetime | None = None
+    last_updated: datetime | None = None
+
+
 class ProfileTombstone(BaseModel):
     """След ручного удаления: снимок профиля не должен воскрешать удалённые записи."""
 
@@ -253,13 +295,14 @@ class UserProfile(BaseModel):
     life_nuances: list[LifeNuance] = Field(default_factory=list)
     contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
     blind_spots: list[BlindSpot] = Field(default_factory=list)
+    assets_and_superpowers: list[AssetAndSuperpower] = Field(default_factory=list)
     deleted_items: list[ProfileTombstone] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _stamp_timestamps(self) -> "UserProfile":
         """Старый профиль не знал created_at/last_updated — подставляем дату файла, чтобы UI не показывал пустоту."""
         stamp = self.updated_at or utc_now()
-        for item in [*self.traits_and_cognitive, *self.life_nuances]:
+        for item in [*self.traits_and_cognitive, *self.life_nuances, *self.assets_and_superpowers]:
             if item.created_at is None:
                 item.created_at = stamp
             if item.last_updated is None:
@@ -297,7 +340,7 @@ ProfileMode = Literal["demo", "fresh"]
 
 
 class ProfileView(BaseModel):
-    """Все четыре слоя для «Рентгена профиля» + актуальность фактов."""
+    """Все пять слоёв для «Рентгена профиля» + актуальность фактов."""
 
     schema_version: str
     mode: ProfileMode = "demo"
@@ -308,6 +351,7 @@ class ProfileView(BaseModel):
     life_nuances: list[LifeNuanceView] = Field(default_factory=list)
     contradictions_and_defenses: list[Contradiction] = Field(default_factory=list)
     blind_spots: list[BlindSpot] = Field(default_factory=list)
+    assets_and_superpowers: list[AssetAndSuperpower] = Field(default_factory=list)
     # следы ручных удалений: снимок из браузера не должен воскрешать удалённое
     deleted_items: list[ProfileTombstone] = Field(default_factory=list)
 
@@ -329,6 +373,7 @@ class ProfileView(BaseModel):
             life_nuances=[LifeNuanceView.from_nuance(nuance, moment) for nuance in profile.life_nuances],
             contradictions_and_defenses=list(profile.contradictions_and_defenses),
             blind_spots=list(profile.blind_spots),
+            assets_and_superpowers=list(profile.assets_and_superpowers),
             deleted_items=list(profile.deleted_items),
         )
 
@@ -547,6 +592,14 @@ class CalibrationAnswers(BaseModel):
 class ConstraintEntry(BaseModel):
     parameter: str
     parameter_id: str
+    chip_group_id: str | None = Field(
+        default=None,
+        description="ID группы чипсов, к которой жёстко привязан ответ; не позиция в массиве",
+    )
+    chip_group_label: str | None = Field(
+        default=None,
+        description="Человеческая метка той же группы чипсов (chip_group.parameter)",
+    )
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
     source: Literal["calibration", "profile", "query"]
     signal_source: SignalSource = Field(
@@ -769,7 +822,7 @@ class Agent3ProbeOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    probe_type: ProbeType
+    probe_type: Agent3ProbeType
     question: str = Field(min_length=5, max_length=240)
     why_this_split: str = Field(default="", max_length=400)
     target_hypothesis_ids: list[str] = Field(default_factory=list)
@@ -807,6 +860,12 @@ class MutatedHypothesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     slice: SwarmSlice
+
+    @field_validator("slice", mode="before")
+    @classmethod
+    def _legacy_slice(cls, value: object) -> object:
+        return LEGACY_SWARM_SLICES.get(str(value), value)
+
     title: str = Field(
         min_length=6,
         max_length=360,
@@ -842,6 +901,20 @@ class WeightUpdate(BaseModel):
     eliminated: bool = False
 
 
+class MissRecoveryOutput(BaseModel):
+    """Контракт восстановления после «всё мимо»: 2–4 свежие гипотезы, не повторяющие отброшенный контур."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    read: str = Field(min_length=3, max_length=600, description="Что стало ясно из пояснения пользователя")
+    hypotheses: list[MutatedHypothesisDraft] = Field(
+        min_length=2,
+        max_length=4,
+        description="Свежие версии следующего уровня, а не пересказ уже отброшенных карточек",
+    )
+    next_focus: str | None = Field(default=None, max_length=240)
+
+
 class ProbeStep(BaseModel):
     """Шаг зондирования: что спросили, что ответили, что это дало весам."""
 
@@ -853,6 +926,14 @@ class ProbeStep(BaseModel):
     mutated_ids: list[str] = Field(
         default_factory=list,
         description="Гипотезы, добавленные мутацией роя на этом шаге",
+    )
+    model_miss: bool = Field(
+        default=False,
+        description="Пользователь нажал «всё мимо»: это промах карточек модели, а не сопротивление",
+    )
+    recovery: Literal["none", "clarify", "mutation"] = Field(
+        default="none",
+        description="Что сделал бэкенд после промаха: уточнение, мутация роя или ничего",
     )
     at: datetime = Field(default_factory=utc_now)
 
@@ -1004,6 +1085,60 @@ class ParadoxSynthesisResult(BaseModel):
     new_open_anomalies: list[StructuralAnomaly] = Field(default_factory=list, max_length=3)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Шаг 2/3. Solution Space & Trade-offs: маршруты между роем и досье
+# ─────────────────────────────────────────────────────────────────────────────
+
+RouteId = Literal["R1", "R2", "R3"]
+RouteFeasibility = Literal["viable_now", "requires_blocker_zero", "high_tail_risk"]
+StrategySpaceStatus = Literal["pending", "ready", "selected"]
+
+
+class StrategyRoute(BaseModel):
+    """Один принципиально отличающийся маршрут решения, а не вариант одной тактики."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: RouteId
+    title: str = Field(min_length=8, max_length=240)
+    core_mechanism: str = Field(min_length=20, max_length=1200)
+    what_it_buys: str = Field(min_length=10, max_length=600)
+    honest_cost_and_risks: str = Field(min_length=20, max_length=1200)
+    feasibility_verdict: RouteFeasibility
+    first_condition: str = Field(min_length=5, max_length=600)
+
+
+class StrategyArchitectOutput(BaseModel):
+    """Сырой выход Strategy_Architect: бэкенд проверяет и нормализует его перед сохранением."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    hard_constraints_summary: list[str] = Field(default_factory=list, max_length=6)
+    routes: list[StrategyRoute] = Field(min_length=2, max_length=3)
+
+    @model_validator(mode="after")
+    def _unique_route_ids(self) -> "StrategyArchitectOutput":
+        ids = [route.id for route in self.routes]
+        if len(ids) != len(set(ids)):
+            raise ValueError("маршруты должны иметь уникальные id R1/R2/R3")
+        return self
+
+
+class StrategySpace(BaseModel):
+    """Пространство решений сессии: жёсткие ограничения, маршруты и выбор пользователя."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: StrategySpaceStatus = "pending"
+    hard_constraints_summary: list[str] = Field(default_factory=list, max_length=6)
+    routes: list[StrategyRoute] = Field(default_factory=list, max_length=3)
+    selected_route_id: RouteId | None = None
+    user_route_note: str | None = Field(default=None, max_length=1200)
+
+    def route(self, route_id: str) -> StrategyRoute | None:
+        return next((route for route in self.routes if route.id == route_id), None)
+
+
 class ParadoxAnswerInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1057,6 +1192,8 @@ class SessionFile(BaseModel):
         "swarm_ready",
         "probing",
         "diagnosed",
+        "routes_ready",
+        "routes_selected",
         "dossier_ready",
         "memory_synced",
     ] = "initial_analysis"
@@ -1074,6 +1211,8 @@ class SessionFile(BaseModel):
     current_probe: Probe | None = None
     probes_history: list[ProbeStep] = Field(default_factory=list)
     diagnosis_summary: DiagnosisSummary | None = None
+    # ── Шаг 2/3: пространство решений ──
+    strategy_space: StrategySpace | None = None
     # ── Итерация 3 ──
     dossier: "Dossier | None" = None
     # ── Итерация 4 ──
@@ -1140,6 +1279,7 @@ class ProfileSummary(BaseModel):
     current_facts_count: int
     stale_facts_count: int
     blind_spots_count: int
+    assets_count: int = 0
     updated_at: datetime | None = None
 
 
@@ -1163,7 +1303,7 @@ class StartSessionResponse(BaseModel):
 class SwarmInitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    hypotheses_count: HypothesesCount | None = Field(default=None, description="8 | 16 | 32; по умолчанию из настроек")
+    hypotheses_count: HypothesesCount | None = Field(default=None, description="6 | 12 | 18; по умолчанию из настроек")
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = Field(
         default=None,
@@ -1325,6 +1465,38 @@ class Agent4CrossExamOutput(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+class RoutesGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+
+class RoutesSelectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    route_id: RouteId
+    user_note: str | None = Field(default=None, max_length=1200)
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+    @field_validator("user_note")
+    @classmethod
+    def _strip_route_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class RoutesResponse(BaseModel):
+    session_id: str
+    stage: str
+    strategy_space: StrategySpace
+    cached: bool = False
+    llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
 class DossierGenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1366,7 +1538,13 @@ class DossierResponse(BaseModel):
 # Слой 5.7. Агент 5 (Memory_Consolidator): patch-движок памяти (Итерация 4)
 # ─────────────────────────────────────────────────────────────────────────────
 
-MemoryLayer = Literal["traits_and_cognitive", "life_nuances", "contradictions_and_defenses", "blind_spots"]
+MemoryLayer = Literal[
+    "traits_and_cognitive",
+    "life_nuances",
+    "contradictions_and_defenses",
+    "blind_spots",
+    "assets_and_superpowers",
+]
 
 # Бейджи для виджета «Синхронизация с памятью»: фронтенд раскрашивает по ним.
 ChangeKind = Literal[
@@ -1474,6 +1652,49 @@ class BlindSpotOp(BaseModel):
         return self
 
 
+class AssetOp(BaseModel):
+    """Дискретная команда по активу. Уверенность считает бэкенд, а не модель.
+
+    ``add`` — новый доказанный актив (0.65). ``reinforce`` — новое доказательство уже
+    известного актива (рост по формуле). ``update`` — уточнение формулировки без
+    пересчёта уверенности. ``archive`` — актив больше не актуален.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    op: Literal["add", "reinforce", "update", "archive"]
+    item_id: str | None = Field(default=None, description="id существующего актива для reinforce/update/archive")
+    category: AssetCategory | None = None
+    asset: str | None = Field(default=None, max_length=500)
+    leverage_potential: str | None = Field(default=None, max_length=800)
+    evidence: str | None = Field(default=None, max_length=800)
+    reason: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _check(self) -> "AssetOp":
+        if self.op == "add":
+            missing = [
+                name
+                for name, value in (
+                    ("category", self.category),
+                    ("asset", self.asset),
+                    ("leverage_potential", self.leverage_potential),
+                    ("evidence", self.evidence),
+                )
+                if value is None or (isinstance(value, str) and not value.strip())
+            ]
+            if missing:
+                raise ValueError(f"asset_op add требует {', '.join(sorted(set(missing)))}")
+        if self.op != "add" and not (self.item_id or "").strip():
+            raise ValueError(f"asset_op {self.op} требует item_id")
+        if self.op == "update" and not any(
+            value is not None
+            for value in (self.category, self.asset, self.leverage_potential, self.evidence)
+        ):
+            raise ValueError("asset_op update требует хотя бы одно поле для изменения")
+        return self
+
+
 class MemoryPatch(BaseModel):
     """То, что возвращает Агент 5: только операции, никогда не весь профиль."""
 
@@ -1483,6 +1704,7 @@ class MemoryPatch(BaseModel):
     nuance_ops: list[NuanceOp] = Field(default_factory=list)
     contradiction_ops: list[ContradictionOp] = Field(default_factory=list)
     blind_spot_ops: list[BlindSpotOp] = Field(default_factory=list)
+    asset_ops: list[AssetOp] = Field(default_factory=list)
     learnings_summary: list[str] = Field(default_factory=list)
 
     @field_validator("learnings_summary")
@@ -1496,7 +1718,13 @@ class MemoryPatch(BaseModel):
         return cleaned[:4]
 
     def operations_count(self) -> int:
-        return len(self.trait_ops) + len(self.nuance_ops) + len(self.contradiction_ops) + len(self.blind_spot_ops)
+        return (
+            len(self.trait_ops)
+            + len(self.nuance_ops)
+            + len(self.contradiction_ops)
+            + len(self.blind_spot_ops)
+            + len(self.asset_ops)
+        )
 
 
 class AppliedChange(BaseModel):
@@ -1559,6 +1787,18 @@ class NuanceCreateRequest(BaseModel):
     verified_by_user: bool = True
 
 
+class AssetCreateRequest(BaseModel):
+    """Ручное добавление актива из «Рентгена профиля»: источник сразу user_edited."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: AssetCategory
+    asset: str = Field(min_length=4, max_length=500)
+    leverage_potential: str = Field(default="", max_length=800)
+    evidence: str = Field(default="", max_length=800)
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+
+
 class ProfileItemPatch(BaseModel):
     """Одно универсальное тело PATCH: допустимые поля проверяет сервис по слою."""
 
@@ -1572,6 +1812,10 @@ class ProfileItemPatch(BaseModel):
     observed_pattern: str | None = Field(default=None, max_length=600)
     defense_mechanism: str | None = Field(default=None, max_length=400)
     category: LifeCategory | None = None
+    asset_category: AssetCategory | None = None
+    asset: str | None = Field(default=None, max_length=500)
+    leverage_potential: str | None = Field(default=None, max_length=800)
+    evidence: str | None = Field(default=None, max_length=800)
     impact_weight: ImpactWeight | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     resistance_level: float | None = Field(default=None, ge=0.0, le=1.0)

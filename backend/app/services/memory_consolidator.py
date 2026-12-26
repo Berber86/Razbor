@@ -19,6 +19,7 @@ from ..schemas import (
     MemoryPatch,
     ParadoxFunnel,
     ProbeStep,
+    StrategySpace,
     SwarmHypothesis,
     UserProfile,
 )
@@ -41,7 +42,13 @@ def _strict_patch_model() -> type[MemoryPatch]:
         def _check_patch(self) -> "_Patch":
             if self.operations_count() > MAX_OPERATIONS:
                 raise ValueError(f"слишком большой патч: {self.operations_count()} операций, максимум {MAX_OPERATIONS}")
-            ops = [*self.trait_ops, *self.nuance_ops, *self.contradiction_ops, *self.blind_spot_ops]
+            ops = [
+                *self.trait_ops,
+                *self.nuance_ops,
+                *self.contradiction_ops,
+                *self.blind_spot_ops,
+                *self.asset_ops,
+            ]
             missing = [op.op for op in ops if not (op.reason or "").strip()]
             if missing:
                 raise ValueError("у каждой операции должно быть поле reason — на каком сигнале сессии она основана")
@@ -74,6 +81,7 @@ def consolidate(
     settings: LLMSettings | None = None,
     raw_query: str = "",
     funnel: ParadoxFunnel | None = None,
+    strategy_space: StrategySpace | None = None,
 ) -> tuple[MemoryPatch, LLMRunInfo]:
     """Извлекает патч памяти из завершённой сессии. Профиль не меняет."""
     model = _strict_patch_model()
@@ -89,6 +97,7 @@ def consolidate(
             reconsolidation=reconsolidation,
             raw_query=raw_query,
             funnel=funnel,
+            strategy_space=strategy_space,
         ),
         json_schema=model.model_json_schema(),
         schema_model=model,

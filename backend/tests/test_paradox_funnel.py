@@ -240,14 +240,14 @@ def test_swarm_is_blocked_until_funnel_finishes(client):
     session = _calibrate(client)
     _init(client, session["session_id"])
     blocked = client.post(
-        f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 8}
+        f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 6}
     )
     assert blocked.status_code == 409
     assert "paradox" in blocked.text.lower() or "парадокс" in blocked.text.lower()
 
     _submit(client, session["session_id"], _init(client, session["session_id"])["round"], skip=True)
     allowed = client.post(
-        f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 8}
+        f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 6}
     )
     assert allowed.status_code == 200, allowed.text
 
@@ -255,7 +255,7 @@ def test_swarm_is_blocked_until_funnel_finishes(client):
 def test_legacy_swarm_after_calibration_still_works(client):
     """Старые клиенты/тесты, не знающие о воронке, не ломаются: они её просто пропускают."""
     session = _calibrate(client, CAREER_QUERY)
-    response = client.post(f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 8})
+    response = client.post(f"/api/session/{session['session_id']}/swarm/init", json={"hypotheses_count": 6})
     assert response.status_code == 200, response.text
 
 

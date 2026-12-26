@@ -26,6 +26,13 @@ function changeBadge(change: AppliedChange): { label: string; tone: string } {
     if (kind === 'removed') return { label: '− паттерн снят', tone: 'dim' }
     return { label: '· паттерн', tone: 'dim' }
   }
+  if (layer === 'assets_and_superpowers') {
+    if (kind === 'added') return { label: '★ Новый актив', tone: 'asset' }
+    if (kind === 'reinforced') return { label: '↑ Усилен актив', tone: 'asset' }
+    if (kind === 'updated') return { label: '~ актив уточнён', tone: 'upd' }
+    if (kind === 'archived' || kind === 'removed') return { label: '− актив снят', tone: 'dim' }
+    return { label: '★ актив', tone: 'asset' }
+  }
   if (layer === 'contradictions_and_defenses') {
     if (kind === 'added') return { label: '⚡ зафиксировано противоречие', tone: 'warn' }
     if (kind === 'reinforced') return { label: '⚡ противоречие подтвердилось', tone: 'warn' }
@@ -46,6 +53,7 @@ const LAYER_LABEL: Record<string, string> = {
   traits_and_cognitive: 'Паттерны',
   contradictions_and_defenses: 'Противоречия',
   blind_spots: 'Слепые зоны',
+  assets_and_superpowers: 'Активы',
 }
 
 /**

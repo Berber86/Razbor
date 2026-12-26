@@ -6,7 +6,13 @@ import json
 
 from backend.tests.conftest import CAREER_QUERY
 
-LAYERS = ("traits_and_cognitive", "life_nuances", "contradictions_and_defenses", "blind_spots")
+LAYERS = (
+    "traits_and_cognitive",
+    "life_nuances",
+    "contradictions_and_defenses",
+    "blind_spots",
+    "assets_and_superpowers",
+)
 
 FRESH = {"X-Razbor-Profile-Mode": "fresh"}
 DEMO = {"X-Razbor-Profile-Mode": "demo"}
@@ -22,7 +28,9 @@ def test_default_mode_is_demo_with_seed_facts(client):
     view = client.get("/api/profile").json()
     assert view["mode"] == "demo"
     assert view["user_id"] == "u_test_001"
-    assert all(count > 0 for count in _layers(view).values())
+    counts = _layers(view)
+    assert all(counts[layer] > 0 for layer in LAYERS if layer != "assets_and_superpowers")
+    assert counts["assets_and_superpowers"] == 0
 
 
 def test_fresh_mode_has_empty_memory(client):
@@ -34,6 +42,7 @@ def test_fresh_mode_has_empty_memory(client):
         "life_nuances": 0,
         "contradictions_and_defenses": 0,
         "blind_spots": 0,
+        "assets_and_superpowers": 0,
     }
     # демо-профиль не пострадал
     demo = client.get("/api/profile", headers=DEMO).json()
@@ -47,6 +56,7 @@ def test_modes_live_in_separate_files(client):
     fresh = json.loads(client.fresh_profile_state.read_text(encoding="utf-8"))
     assert fresh["user_id"].startswith("u_new_")
     assert fresh["traits_and_cognitive"] == [] and fresh["life_nuances"] == []
+    assert fresh["assets_and_superpowers"] == []
     demo = json.loads(client.profile_state.read_text(encoding="utf-8"))
     assert demo["user_id"] == "u_test_001"
     assert client.profile_state != client.fresh_profile_state
@@ -147,6 +157,7 @@ def test_reset_fresh_profile_clears_memory(client):
         "life_nuances": 0,
         "contradictions_and_defenses": 0,
         "blind_spots": 0,
+        "assets_and_superpowers": 0,
     }
     assert "Чистый профиль" in body["message"]
 
@@ -184,7 +195,7 @@ def _fresh_dossier_session(client) -> str:
         headers=FRESH,
     )
     initial = client.post(
-        f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}, headers=FRESH
+        f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6}, headers=FRESH
     ).json()
     probe = initial["probe"]
     for _ in range(6):

@@ -63,7 +63,7 @@ export function RadarPanel({
       SLICE_ORDER.map((slice) => ({
         slice,
         items: swarm.filter((h) => h.slice === slice).sort((a, b) => b.weight - a.weight),
-      })),
+      })).filter((group) => group.items.length > 0),
     [swarm],
   )
 
@@ -107,7 +107,9 @@ export function RadarPanel({
           <div className="radar__body">
             <p>{hypothesis.description}</p>
             <div className="radar__meta">
-              <span className="tag tag--dim">{SLICE_LABELS[hypothesis.slice]}</span>
+              <span className={`tag radar__slice-tag radar__slice-tag--${hypothesis.slice}`}>
+                {SLICE_LABELS[hypothesis.slice]}
+              </span>
               <span className={`tag radar__tag--${tone}`}>{CONFIDENCE_TAG[tone]}</span>
               {hypothesis.is_mutated && <span className="tag tag--new">NEW · из нового факта</span>}
               {hypothesis.profile_anchor && <span className="tag tag--dim">профиль: {hypothesis.profile_anchor}</span>}
@@ -157,7 +159,7 @@ export function RadarPanel({
               className={`radar__tab${mode === 'slices' ? ' radar__tab--on' : ''}`}
               onClick={() => setMode('slices')}
             >
-              по срезам
+              по категориям
             </button>
             <button
               type="button"
@@ -214,21 +216,28 @@ export function RadarPanel({
             )}
 
             {mode === 'slices' ? (
-              groups.map((group) => {
-                const power = strength[group.slice]
-                return (
-                  <div key={group.slice} className="radar__group">
-                    <div className="radar__group-head">
-                      <span>{SLICE_SHORT[group.slice]}</span>
-                      <span className="radar__group-strength">
-                        {power.confirmed > 0 && <b>{power.confirmed} conf</b>}
-                        <span>макс {Math.round(power.maxConfidence * 100)}%</span>
-                      </span>
+              groups.length > 0 ? (
+                groups.map((group) => {
+                  const power = strength[group.slice]
+                  return (
+                    <div key={group.slice} className="radar__group">
+                      <div className="radar__group-head">
+                        <span className="radar__group-name">
+                          <span className={`slice-dot slice-dot--${group.slice}`} aria-hidden />
+                          {SLICE_SHORT[group.slice]}
+                        </span>
+                        <span className="radar__group-strength">
+                          {power.confirmed > 0 && <b>{power.confirmed} conf</b>}
+                          <span>макс {Math.round(power.maxConfidence * 100)}%</span>
+                        </span>
+                      </div>
+                      <ul className="radar__list">{group.items.map(row)}</ul>
                     </div>
-                    <ul className="radar__list">{group.items.map(row)}</ul>
-                  </div>
-                )
-              })
+                  )
+                })
+              ) : (
+                <p className="radar__empty">Живых категорий нет: все версии вычеркнуты зондами.</p>
+              )
             ) : (
               <ul className="radar__list">{top.map(row)}</ul>
             )}

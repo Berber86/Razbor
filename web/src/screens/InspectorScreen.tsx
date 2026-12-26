@@ -56,7 +56,7 @@ function Constraint({ entry }: { entry: ConstraintEntry }) {
   return (
     <li className={entry.answered ? 'constraint' : 'constraint constraint--empty'}>
       <div className="constraint__head">
-        <span className="constraint__parameter">{entry.parameter}</span>
+        <span className="constraint__parameter">{entry.chip_group_label ?? entry.parameter}</span>
         <span className={`badge ${entry.source === 'profile' ? 'badge--profile' : 'badge--calib'}`}>
           {entry.source === 'profile' ? 'из профиля' : entry.answered ? 'калибровка' : 'без ответа'}
         </span>

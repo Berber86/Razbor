@@ -21,6 +21,7 @@ interface Props {
 const MAX_PICK: Record<Probe['probe_type'], number> = {
   provocation_cards: 2,
   direct_fork: 1,
+  clarify_miss: 1,
 }
 
 export function ProbeScreen({
@@ -48,6 +49,7 @@ export function ProbeScreen({
 
   const maxPick = MAX_PICK[probe.probe_type] ?? 2
   const isFork = probe.probe_type === 'direct_fork'
+  const isClarify = probe.probe_type === 'clarify_miss'
   const alive = useMemo(() => swarm.filter((h) => h.status !== 'eliminated').length, [swarm])
 
   const toggle = (optionId: string) => {
@@ -62,11 +64,16 @@ export function ProbeScreen({
   const submit = (nothingFits: boolean) => {
     if (busy) return
     const text = note.trim()
+    if (isClarify) {
+      if (text.length < 3) return
+      onSubmit({ option_ids: [], free_text: text, nothing_fits: false })
+      return
+    }
     if (!nothingFits && picked.length === 0 && text.length === 0) return
     onSubmit({ option_ids: nothingFits ? [] : picked, free_text: text, nothing_fits: nothingFits })
   }
 
-  const canSubmit = !busy && (picked.length > 0 || note.trim().length > 0)
+  const canSubmit = !busy && (isClarify ? note.trim().length >= 3 : picked.length > 0 || note.trim().length > 0)
 
   return (
     <section className="screen screen--probe">
@@ -77,22 +84,31 @@ export function ProbeScreen({
         </div>
         <div className="screen__title-row">
           <h1 className="screen__title">
-            Зонд {probesUsed + 1} <span className="probe__of">из макс. {maxProbes}</span>
+            {isClarify ? (
+              'Где обрывается ситуация?'
+            ) : (
+              <>
+                Зонд {probesUsed + 1} <span className="probe__of">из макс. {maxProbes}</span>
+              </>
+            )}
           </h1>
-          <span className="probe__flow">
-            {Array.from({ length: maxProbes }, (_, index) => (
-              <span
-                key={index}
-                className={`probe__dot${index < probesUsed ? ' probe__dot--done' : ''}${
-                  index === probesUsed ? ' probe__dot--now' : ''
-                }`}
-              />
-            ))}
-          </span>
+          {!isClarify && (
+            <span className="probe__flow">
+              {Array.from({ length: maxProbes }, (_, index) => (
+                <span
+                  key={index}
+                  className={`probe__dot${index < probesUsed ? ' probe__dot--done' : ''}${
+                    index === probesUsed ? ' probe__dot--now' : ''
+                  }`}
+                />
+              ))}
+            </span>
+          )}
         </div>
         <p className="screen__lede">
-          Минимум {minProbes} зонда, максимум {maxProbes}. Каждый ответ пересчитывает веса {hypothesesCount} гипотез;
-          проверяем только те, что ещё живы.
+          {isClarify
+            ? 'Карточки модели прошли мимо — это промах модели, а не ваше сопротивление. Одна фраза о том, где на самом деле обрывается ситуация, пересоберёт рой.'
+            : `Минимум ${minProbes} зонда, максимум ${maxProbes}. Каждый ответ пересчитывает веса ${hypothesesCount} гипотез; проверяем только те, что ещё живы.`}
         </p>
       </div>
 
@@ -126,8 +142,9 @@ export function ProbeScreen({
         <p className="probe__question">{probe.question}</p>
         <p className="probe__why">{probe.why_this_split}</p>
 
-        <div className={`probe__options${isFork ? ' probe__options--fork' : ''}`} role="group" aria-label="варианты ответа">
-          {probe.options.map((option) => {
+        {!isClarify && (
+          <div className={`probe__options${isFork ? ' probe__options--fork' : ''}`} role="group" aria-label="варианты ответа">
+            {probe.options.map((option) => {
             const on = picked.includes(option.id)
             return (
               <button
@@ -143,14 +160,19 @@ export function ProbeScreen({
                 </span>
                 <span className="probe__label">{option.label}</span>
                 <span className="probe__targets">{option.target_hypothesis_ids.join(' · ')}</span>
-              </button>
-            )
-          })}
-        </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         <p className="probe__hint">
-          {isFork ? 'выберите одну кнопку — это бинарная развилка' : `можно выбрать 1–${maxPick} карточки`}
-          {picked.length > 0 && ` · выбрано: ${picked.length}`}
+          {isClarify
+            ? 'нужна одна короткая фраза — без неё новые гипотезы не из чего собрать'
+            : isFork
+              ? 'выберите одну кнопку — это бинарная развилка'
+              : `можно выбрать 1–${maxPick} карточки`}
+          {!isClarify && picked.length > 0 && ` · выбрано: ${picked.length}`}
         </p>
 
         <div className="probe__free">
@@ -158,17 +180,19 @@ export function ProbeScreen({
             className="input"
             value={note}
             disabled={busy}
-            placeholder="Всё не так / уточнить в 3 слова"
+            placeholder={isClarify ? 'Одна фраза: где на самом деле обрывается?' : 'Всё не так / уточнить в 3 слова'}
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && canSubmit) submit(false)
             }}
           />
-          <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => submit(true)}>
-            всё мимо
-          </button>
+          {!isClarify && (
+            <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => submit(true)}>
+              всё мимо
+            </button>
+          )}
           <button type="button" className="btn btn--primary" disabled={!canSubmit} onClick={() => submit(false)}>
-            {busy ? 'считаю веса…' : 'ответить'}
+            {busy ? (isClarify ? 'пересобираю рой…' : 'считаю веса…') : isClarify ? 'пересобрать рой' : 'ответить'}
           </button>
         </div>
 

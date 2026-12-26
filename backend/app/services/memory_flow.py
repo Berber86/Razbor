@@ -13,6 +13,8 @@ import re
 
 from .. import store
 from ..schemas import (
+    AssetAndSuperpower,
+    AssetCreateRequest,
     LifeNuance,
     LifeNuanceView,
     LLMRunInfo,
@@ -26,7 +28,7 @@ from ..schemas import (
     UserProfile,
     utc_now,
 )
-from . import memory_consolidator, profile_engine
+from . import memory_consolidator, profile_engine, risk_boundary
 
 
 class MemoryNotReady(RuntimeError):
@@ -42,16 +44,10 @@ PROFILE_LAYERS = (
     "life_nuances",
     "contradictions_and_defenses",
     "blind_spots",
+    "assets_and_superpowers",
 )
 
 # ── детерминированные фильтры памяти: модель предлагает, код проверяет ──
-
-# Прямое отрицание в зондах: «всё мимо», «дело не в этом», «не согласен».
-DENIAL_RE = re.compile(
-    r"вс[её]\s+мимо|\bмимо\b|не\s+про\s+это|дело\s+не\s+в\s+этом|не\s+согласен|"
-    r"это\s+не\s+так|неправда|это\s+неверно|не\s+об\s+этом",
-    re.IGNORECASE,
-)
 
 # Предметная лексика кейса: в устойчивых чертах её быть не может.
 CASE_LEXICON = (
@@ -94,7 +90,9 @@ EXCLUDED_LEAK_OVERLAP = 3
 MAX_TRAITS_PER_SESSION = 2
 MAX_TRAIT_OPS_PER_SESSION = 2
 MAX_NUANCES_PER_SESSION = 3
+MAX_ASSET_OPS_PER_SESSION = 2
 STEM_OVERLAP_FOR_DUPLICATE = 2
+ASSET_DUPLICATE_OVERLAP = 3
 
 
 def _stems(text: str) -> set[str]:
@@ -143,6 +141,42 @@ def _has_case_vocabulary(text: str) -> str | None:
     return None
 
 
+# Пустой комплимент: «умный», «ответственный», «стрессоустойчивый» без цифры и без поступка.
+ASSET_COMPLIMENT_RE = re.compile(
+    r"^(?:очень\s+)?(?:умн\w*|талантлив\w*|способн\w*|ответственн\w*|коммуникабельн\w*|"
+    r"стрессоустойчив\w*|трудолюбив\w*|целеустремлённ\w*|целеустремленн\w*|креативн\w*|"
+    r"харизмат\w*|лидерск\w*|хорош\w*|сильн\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _asset_fact_text(session: SessionFile) -> str:
+    """Слова пользователя, на которые может опираться актив: запрос, зонды, парадоксы, реакции."""
+    parts = [_user_words(session)]
+    if session.paradox_funnel is not None:
+        for round_ in session.paradox_funnel.rounds:
+            for item in round_.paradoxes:
+                if item.free_text:
+                    parts.append(item.free_text)
+    return "\n".join(parts)
+
+
+def _asset_has_factual_evidence(asset_text: str, evidence: str, session: SessionFile) -> bool:
+    """Актив без проверяемого факта не пишем: цифра, срок, чужое действие или дословные слова."""
+    clean = " ".join(evidence.split())
+    if len(clean) < 12:
+        return False
+    fact_text = _asset_fact_text(session)
+    if not fact_text.strip():
+        return False
+    numbers = set(re.findall(r"\d+", clean))
+    if numbers & set(re.findall(r"\d+", fact_text)):
+        return True
+    if ASSET_COMPLIMENT_RE.search(clean) and len(_stems(clean) & _stems(fact_text)) < 2:
+        return False
+    return bool(_stems(clean) & _stems(fact_text))
+
+
 def _user_words(session: SessionFile) -> str:
     """Только слова самого пользователя: запрос, свободные ответы в зондах, возражения."""
     parts: list[str] = [session.raw_query or ""]
@@ -186,12 +220,10 @@ def resistance_evidence(session: SessionFile) -> profile_engine.ResistanceEviden
             for interaction in block.interactions:
                 if interaction.type == "challenge" and interaction.mode == "resistance":
                     challenges += 1
+    # «Всё мимо» и свободный текст зондов — НЕ сопротивление: это промах карточек модели.
+    # Сопротивление фиксируется только там, где Агент 4 в досье квалифицировал его как
+    # психологическую защиту (challenge + mode=resistance). Иначе счётчик остаётся нулевым.
     denials = 0
-    for step in session.probes_history:
-        answer = step.answer
-        text = (answer.free_text or "").strip()
-        if answer.nothing_fits or (text and DENIAL_RE.search(text)):
-            denials += 1
     return profile_engine.ResistanceEvidence(
         challenges=challenges,
         denials=denials,
@@ -250,6 +282,9 @@ def sanitize_patch(
     excluded_titles = _excluded_titles(session)
     chip_refinement = _chip_refinement_signal(session)
     gap_evidence = behavioral_gap_evidence(session)
+    risk_markers = risk_boundary.asymmetric_risk_markers(
+        session.final_context_payload, base, session.strategy_space
+    )
 
     trait_ops = []
     added_traits = 0
@@ -257,6 +292,16 @@ def sanitize_patch(
     reinforced: set[str] = set()
     for op in patch.trait_ops:
         if op.op != "add":
+            if op.op == "reinforce" and op.item_id:
+                existing = next(
+                    (trait for trait in base.traits_and_cognitive if trait.id == op.item_id), None
+                )
+                if risk_markers and existing is not None and risk_boundary.is_pathologizing(existing.label):
+                    warnings.append(
+                        f"усиление {op.item_id} не записано: это ярлык на рациональную защиту от "
+                        "невосполнимого риска, а не устойчивая черта"
+                    )
+                    continue
             if op.op == "reinforce" and (not op.item_id or op.item_id in reinforced):
                 continue
             if op.op == "reinforce" and trait_ops_used >= MAX_TRAIT_OPS_PER_SESSION:
@@ -271,6 +316,12 @@ def sanitize_patch(
             trait_ops.append(op)
             continue
         label = (op.label or "").strip()
+        if risk_markers and risk_boundary.is_pathologizing(label):
+            warnings.append(
+                f"черта «{label[:70]}» не записана: выбранный маршрут защищает от асимметричного "
+                "невосполнимого риска, поэтому осторожность — ограничение среды, а не патология личности"
+            )
+            continue
         leaked = _leaks_excluded(label, excluded_titles)
         if leaked:
             warnings.append(
@@ -323,8 +374,14 @@ def sanitize_patch(
     nuance_ops = []
     added_nuances = 0
     for op in patch.nuance_ops:
-        if op.op == "add":
+        if op.op in {"add", "update_fact"}:
             fact = (op.fact or "").strip()
+            if risk_markers and risk_boundary.is_pathologizing(fact):
+                warnings.append(
+                    f"факт «{fact[:70]}» не записан: это ярлык на рациональную защиту, а не факт реальности; "
+                    "формулируй ограничение среды без диагноза"
+                )
+                continue
             if added_nuances >= MAX_NUANCES_PER_SESSION:
                 warnings.append(f"факт «{fact[:70]}» не записан: лимит {MAX_NUANCES_PER_SESSION} новых нюансов на сессию")
                 continue
@@ -353,7 +410,21 @@ def sanitize_patch(
     ]
     contradiction_ops = []
     for op in patch.contradiction_ops:
-        text = f"{op.declared or ''} {op.observed_pattern or ''}"
+        text = f"{op.declared or ''} {op.observed_pattern or ''} {op.defense_mechanism or ''}"
+        if op.op in {"reinforce", "resolve"} and op.item_id:
+            existing = next(
+                (item for item in base.contradictions_and_defenses if item.id == op.item_id), None
+            )
+            if existing is not None:
+                text = " ".join(
+                    [text, existing.declared, existing.observed_pattern, existing.defense_mechanism]
+                )
+        if risk_markers and risk_boundary.is_pathologizing(text):
+            warnings.append(
+                "противоречие не записано: защита от реального асимметричного риска не является "
+                "самообманом или «требованием нулевого риска»"
+            )
+            continue
         if op.op == "add":
             copied = next(
                 (label for label in option_labels if len(_stems(text) & _stems(label)) >= 3),
@@ -396,6 +467,75 @@ def sanitize_patch(
                 continue
         blind_spot_ops.append(op)
 
+    asset_ops = []
+    asset_ops_used = 0
+    reinforced_assets: set[str] = set()
+    for op in patch.asset_ops:
+        if op.op == "add":
+            asset_text = " ".join((op.asset or "").split())
+            leverage = " ".join((op.leverage_potential or "").split())
+            evidence = " ".join((op.evidence or "").split())
+            if not asset_text or not leverage or not evidence:
+                warnings.append(
+                    f"актив «{asset_text[:70]}» не записан: нужны суть, рычаг применения и доказательство"
+                )
+                continue
+            if not _asset_has_factual_evidence(asset_text, evidence, session):
+                warnings.append(
+                    f"актив «{asset_text[:70]}» не записан: это оценка без проверяемого факта "
+                    "(нужна цифра, срок, чужое действие или дословные слова пользователя)"
+                )
+                continue
+            related = max(
+                base.assets_and_superpowers,
+                key=lambda item: len(_stems(asset_text) & _stems(item.asset)),
+                default=None,
+            )
+            if (
+                related is not None
+                and len(_stems(asset_text) & _stems(related.asset)) >= ASSET_DUPLICATE_OVERLAP
+            ):
+                if related.id not in reinforced_assets and asset_ops_used < MAX_ASSET_OPS_PER_SESSION:
+                    reinforced_assets.add(related.id)
+                    asset_ops_used += 1
+                    asset_ops.append(
+                        op.model_copy(
+                            update={
+                                "op": "reinforce",
+                                "item_id": related.id,
+                                "evidence": evidence,
+                                "category": None,
+                                "asset": None,
+                                "leverage_potential": None,
+                            }
+                        )
+                    )
+                continue
+            if asset_ops_used >= MAX_ASSET_OPS_PER_SESSION:
+                warnings.append(
+                    f"актив «{asset_text[:70]}» не записан: за сессию меняем не более "
+                    f"{MAX_ASSET_OPS_PER_SESSION} активов"
+                )
+                continue
+            asset_ops_used += 1
+            asset_ops.append(op)
+            continue
+
+        if not op.item_id:
+            continue
+        if op.op == "reinforce" and op.item_id in reinforced_assets:
+            continue
+        if asset_ops_used >= MAX_ASSET_OPS_PER_SESSION:
+            warnings.append(
+                f"операция {op.op} по активу {op.item_id} не записана: лимит "
+                f"{MAX_ASSET_OPS_PER_SESSION} изменений активов за сессию"
+            )
+            continue
+        if op.op == "reinforce":
+            reinforced_assets.add(op.item_id)
+        asset_ops_used += 1
+        asset_ops.append(op)
+
     learnings_summary = []
     for item in patch.learnings_summary:
         leaked = _leaks_excluded(item, excluded_titles)
@@ -412,6 +552,7 @@ def sanitize_patch(
             "nuance_ops": nuance_ops,
             "contradiction_ops": contradiction_ops,
             "blind_spot_ops": blind_spot_ops,
+            "asset_ops": asset_ops,
             "learnings_summary": learnings_summary,
         }
     )
@@ -486,6 +627,7 @@ def consolidate(
         settings=settings,
         raw_query=session.raw_query,
         funnel=session.paradox_funnel,
+        strategy_space=session.strategy_space,
     )
     evidence = resistance_evidence(session)
     patch, filter_warnings = sanitize_patch(patch, session, base)
@@ -571,6 +713,26 @@ def create_nuance(payload: NuanceCreateRequest) -> tuple[ProfileView, LifeNuance
     return _view(profile), LifeNuanceView.from_nuance(nuance)
 
 
+def create_asset(payload: AssetCreateRequest) -> tuple[ProfileView, AssetAndSuperpower]:
+    """Ручное добавление актива: сразу user_edited, доказательство сохраняется как введено."""
+    profile = store.load_profile()
+    now = utc_now()
+    asset = AssetAndSuperpower(
+        id=store.next_profile_id(profile, "assets_and_superpowers"),
+        category=payload.category,
+        asset=" ".join(payload.asset.split())[:500],
+        leverage_potential=" ".join((payload.leverage_potential or "").split())[:800],
+        evidence=" ".join((payload.evidence or "").split())[:800],
+        confidence=payload.confidence,
+        source="user_edited",
+        created_at=now,
+        last_updated=now,
+    )
+    profile.assets_and_superpowers.append(asset)
+    store.save_profile(profile)
+    return _view(profile), asset
+
+
 def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[ProfileView, str | None]:
     """Ручное редактирование записи любого слоя. Допустимые поля зависят от слоя."""
     profile = store.load_profile()
@@ -623,6 +785,22 @@ def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[Pro
             item.status = fields["status"]
         item.last_updated = now
 
+    elif layer == "assets_and_superpowers":
+        allowed = {"asset", "asset_category", "leverage_potential", "evidence", "confidence"}
+        _check_fields(fields, allowed, layer)
+        if "asset_category" in fields:
+            item.category = fields["asset_category"]
+        if "asset" in fields:
+            item.asset = " ".join(str(fields["asset"]).split())[:500]
+        if "leverage_potential" in fields:
+            item.leverage_potential = " ".join(str(fields["leverage_potential"]).split())[:800]
+        if "evidence" in fields:
+            item.evidence = " ".join(str(fields["evidence"]).split())[:800]
+        if "confidence" in fields:
+            item.confidence = float(fields["confidence"])
+        item.source = "user_edited"
+        item.last_updated = now
+
     else:  # blind_spots
         allowed = {"hypothesis", "domain", "confidence", "status"}
         _check_fields(fields, allowed, layer)
@@ -668,6 +846,7 @@ __all__ = [
     "MemoryNotReady",
     "ProfileItemNotFound",
     "consolidate",
+    "create_asset",
     "create_nuance",
     "delete_item",
     "has_unsynced_interactions",

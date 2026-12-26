@@ -67,7 +67,7 @@ def profile_state_path(mode: str | None = None) -> Path:
 
 
 def empty_profile() -> UserProfile:
-    """Пустой профиль нового пользователя: четыре слоя без единой записи."""
+    """Пустой профиль нового пользователя: пять слоёв без единой записи."""
     return UserProfile(
         user_id=f"u_new_{secrets.token_hex(4)}",
         updated_at=utc_now(),
@@ -134,6 +134,7 @@ def profile_item_count(profile: UserProfile) -> int:
         + len(profile.life_nuances)
         + len(profile.contradictions_and_defenses)
         + len(profile.blind_spots)
+        + len(profile.assets_and_superpowers)
     )
 
 
@@ -155,12 +156,13 @@ def import_profile(
 
 
 def next_profile_id(profile: UserProfile, layer: str) -> str:
-    """Следующий свободный id слоя: T6, L7, C4, B4. Тома не переиспользуются."""
+    """Следующий свободный id слоя: T6, L7, C4, B4, A3. Номера не переиспользуются."""
     prefixes = {
         "traits_and_cognitive": ("T", profile.traits_and_cognitive),
         "life_nuances": ("L", profile.life_nuances),
         "contradictions_and_defenses": ("C", profile.contradictions_and_defenses),
         "blind_spots": ("B", profile.blind_spots),
+        "assets_and_superpowers": ("A", profile.assets_and_superpowers),
     }
     prefix, items = prefixes[layer]
     used: set[int] = set()
@@ -190,30 +192,62 @@ def profile_summary(profile: UserProfile) -> ProfileSummary:
         current_facts_count=current,
         stale_facts_count=len(profile.life_nuances) - current,
         blind_spots_count=len(profile.blind_spots),
+        assets_count=len(profile.assets_and_superpowers),
         updated_at=profile.updated_at,
     )
 
 
-def profile_as_prompt_json(profile: UserProfile, now: datetime | None = None) -> str:
-    """Компактный JSON для промпта Агентов 1–5 + флаги актуальности каждого факта."""
+ASSET_CATEGORY_LABELS = {
+    "skill": "навык",
+    "traction": "трекшн",
+    "resilience": "резерв прочности",
+    "resource": "ресурс",
+    "network": "связи и сеть",
+}
+
+
+def serialize_full_profile_for_llm(profile: UserProfile, now: datetime | None = None) -> str:
+    """100% накопленной памяти для промптов: без top-k, срезов и фильтрации.
+
+    Все пять слоёв уходят целиком. Активы — отдельным явным массивом
+    ``assets_and_superpowers``: агенты должны видеть сильные стороны так же полно, как ограничения.
+    Просроченные ``life_nuances`` не выкидываются:
+    они помечаются ``is_expired``/``is_current``, чтобы агент видел и старые, и текущие
+    обстоятельства. ``deleted_items`` оставлены как защита от воскрешения удалённых записей.
+    """
     moment = now or utc_now()
     payload = {
         "user_id": profile.user_id,
         "today": moment.date().isoformat(),
-        "traits_and_cognitive": [t.model_dump(mode="json") for t in profile.traits_and_cognitive],
+        "traits_and_cognitive": [item.model_dump(mode="json") for item in profile.traits_and_cognitive],
         "life_nuances": [
             {
-                **n.model_dump(mode="json"),
-                "is_expired": n.is_expired(moment),
-                "is_current": n.is_current(moment),
+                **item.model_dump(mode="json"),
+                "is_expired": item.is_expired(moment),
+                "is_current": item.is_current(moment),
             }
-            for n in profile.life_nuances
+            for item in profile.life_nuances
         ],
-        "contradictions_and_defenses": [c.model_dump(mode="json") for c in profile.contradictions_and_defenses],
-        "blind_spots": [b.model_dump(mode="json") for b in profile.blind_spots],
-        "deleted_items": [t.model_dump(mode="json") for t in profile.deleted_items],
+        "contradictions_and_defenses": [
+            item.model_dump(mode="json") for item in profile.contradictions_and_defenses
+        ],
+        "blind_spots": [item.model_dump(mode="json") for item in profile.blind_spots],
+        # Явный блок: активы не тонут среди ограничений и всегда доступны каждому агенту.
+        "assets_and_superpowers": [
+            {
+                **item.model_dump(mode="json"),
+                "category_label": ASSET_CATEGORY_LABELS.get(item.category, item.category),
+            }
+            for item in profile.assets_and_superpowers
+        ],
+        "deleted_items": [item.model_dump(mode="json") for item in profile.deleted_items],
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def profile_as_prompt_json(profile: UserProfile, now: datetime | None = None) -> str:
+    """Обратная совместимость: раньше это был единственный сериализатор профиля."""
+    return serialize_full_profile_for_llm(profile, now)
 
 
 def stale_facts_payload(profile: UserProfile, now: datetime | None = None) -> str:
