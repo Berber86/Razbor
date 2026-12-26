@@ -30,13 +30,10 @@ from ..schemas import (
 )
 from . import llm_client, prompts, weight_engine
 
-VERDICT_WEIGHT: dict[Verdict, float] = {
-    "refute_hard": 0.05,
-    "refute_soft": 0.35,
-    "neutral": 1.0,
-    "support_soft": 2.2,
-    "support_hard": 4.5,
-}
+# Множители живут в одном месте: сравнение вердиктов и веса не должны разъезжаться.
+VERDICT_WEIGHT: dict[Verdict, float] = weight_engine.VERDICT_MULTIPLIERS
+SUPPORT: tuple[Verdict, ...] = ("support_soft", "support_hard")
+REFUTE: tuple[Verdict, ...] = ("refute_soft", "refute_hard")
 
 FORK_OPTIONS: tuple[tuple[str, str], ...] = (
     ("hit", "Попал в точку"),
@@ -73,6 +70,11 @@ def _filter_ids(ids: list[str], known: set[str]) -> list[str]:
     return seen
 
 
+def _linked_ids(option: ProbeOption) -> list[str]:
+    """Гипотезы, которые карточка представляет. Для старых зондов — target_hypothesis_ids."""
+    return option.linked_hypothesis_ids or option.target_hypothesis_ids
+
+
 def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: int) -> Probe:
     known = set(_active_ids(swarm))
     if not known:
@@ -82,14 +84,22 @@ def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: 
     targets = _filter_ids(output.target_hypothesis_ids, known) or top[:3]
 
     if output.probe_type == "direct_fork":
+        fork_targets = targets[:2] or top[:2]
         options = [
-            ProbeOption(id=oid, label=label, target_hypothesis_ids=targets[:2] or top[:2])
+            ProbeOption(
+                id=oid,
+                label=label,
+                target_hypothesis_ids=fork_targets,
+                linked_hypothesis_ids=fork_targets,
+            )
             for oid, label in FORK_OPTIONS
         ]
     else:
         options = []
         for index, option in enumerate(output.options[:4]):
             option_targets = _filter_ids(option.target_hypothesis_ids, known) or [top[index % len(top)]]
+            # linked_hypothesis_ids — «кого представляет карточка»: по ним и считаются вердикты
+            linked = _filter_ids(option.linked_hypothesis_ids, known) or option_targets
             label = re.sub(r"\s+", " ", option.label.strip())[:180]
             if len(label) < 3:
                 continue
@@ -98,6 +108,7 @@ def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: 
                     id=_slug(option.id, f"card_{index + 1}"),
                     label=label,
                     target_hypothesis_ids=option_targets,
+                    linked_hypothesis_ids=linked,
                 )
             )
         # чистим дубли id, сохраняя порядок
@@ -151,6 +162,70 @@ def next_probe(
     return probe, _run_info(result)
 
 
+def apply_answer_guards(
+    probe: Probe,
+    answer: ProbeAnswer,
+    swarm: list[SwarmHypothesis],
+    verdicts: dict[str, Verdict],
+) -> tuple[dict[str, Verdict], list[str]]:
+    """Детерминированно дочиняет вердикты модели до правил карточек и развилки.
+
+    Модель может оставить `neutral` у карточки, которую пользователь отверг, или механически
+    бустить цель при «Частично». Здесь это исправляется без доверия к LLM — сигнал воронки
+    не должен зависеть от аккуратности модели.
+    """
+    known = {h.id for h in swarm if h.status == "active"}
+    result: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in known}
+    notes: list[str] = []
+    selected = [option for option in probe.options if option.id in set(answer.option_ids)]
+    unselected = [option for option in probe.options if option.id not in set(answer.option_ids)]
+    selected_linked = {hid for option in selected for hid in _linked_ids(option) if hid in known}
+    unselected_linked = {hid for option in unselected for hid in _linked_ids(option) if hid in known}
+    text = answer.free_text.strip()
+
+    if probe.probe_type == "provocation_cards":
+        for hid in sorted(selected_linked):
+            current = result.get(hid, "neutral")
+            if current in REFUTE and text:
+                continue  # текст пользователя сильнее выбранной карточки — не перебиваем
+            if current not in SUPPORT:
+                result[hid] = "support_soft"
+                notes.append(f"{hid}: выбранная карточка → support_soft")
+        for hid in sorted(unselected_linked - selected_linked):
+            current = result.get(hid, "neutral")
+            if current in REFUTE:
+                continue
+            result[hid] = "refute_soft"
+            notes.append(f"{hid}: карточка не выбрана → refute_soft")
+
+    elif probe.probe_type == "direct_fork":
+        targets = {hid for hid in probe.target_hypothesis_ids if hid in known}
+        chosen = {option.id for option in selected}
+        if "hit" in chosen:
+            for hid in sorted(targets):
+                if result.get(hid, "neutral") not in SUPPORT:
+                    result[hid] = "support_soft"
+                    notes.append(f"{hid}: «попал в точку» → support_soft")
+        elif "miss" in chosen:
+            for hid in sorted(targets):
+                if result.get(hid, "neutral") not in REFUTE:
+                    result[hid] = "refute_soft"
+                    notes.append(f"{hid}: «вообще мимо» → refute_soft")
+        elif "partial" in chosen:
+            for hid in sorted(targets):
+                current = result.get(hid, "neutral")
+                if text:
+                    # «Частично» + текст: автоматический буст запрещён, цель максимум neutral
+                    if current in SUPPORT:
+                        result[hid] = "neutral"
+                        notes.append(f"{hid}: «частично» с текстом — буст снят, neutral")
+                elif current == "support_hard":
+                    result[hid] = "support_soft"
+                    notes.append(f"{hid}: «частично» без текста — максимум support_soft")
+
+    return result, notes
+
+
 def evaluate_answer(
     context: FinalContextPayload,
     probe: Probe,
@@ -158,7 +233,7 @@ def evaluate_answer(
     swarm: list[SwarmHypothesis],
     settings: LLMSettings | None = None,
 ) -> tuple[Agent3VerdictsOutput, LLMRunInfo, dict[str, Verdict]]:
-    """Возвращает (сырой разбор, метаданные, карта вердиктов по активным гипотезам)."""
+    """Возвращает (сырой разбор, метаданные, карта вердиктов, заметки детерминированных правок)."""
     answer_payload = {
         "option_ids": answer.option_ids,
         "chosen_labels": [o.label for o in probe.options if o.id in answer.option_ids],
@@ -186,7 +261,8 @@ def evaluate_answer(
         if current is None or abs(math.log(VERDICT_WEIGHT[entry.verdict])) > abs(math.log(VERDICT_WEIGHT[current])):
             verdicts[hid] = entry.verdict
 
-    return output, _run_info(result), verdicts
+    verdicts, guard_notes = apply_answer_guards(probe, answer, swarm, verdicts)
+    return output, _run_info(result), verdicts, guard_notes
 
 
 def _run_info(result) -> LLMRunInfo:

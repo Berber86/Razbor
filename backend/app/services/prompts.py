@@ -89,6 +89,17 @@ def agent2_system_prompt() -> str:
     return _with_schema(base, Agent2Output.model_json_schema())
 
 
+def not_provided_payload(context: FinalContextPayload) -> str:
+    """Явный блок пропусков: агенты обязаны видеть их как неизвестность, а не как ноль."""
+    if not context.not_provided:
+        return "[]  # пропусков нет: все параметры калибровки и открытые вопросы заполнены"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.not_provided],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
@@ -102,6 +113,8 @@ def agent2_user_prompt(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## ПАРАМЕТРЫ РОЯ\n"
         f"total_count: {total_count}\n"
         f"per_slice: {per_slice}\n\n"
@@ -110,6 +123,8 @@ def agent2_user_prompt(
         "## НАПОМИНАНИЕ\n"
         f"Нужно ровно {total_count} гипотез: по {per_slice} на каждый из 4 срезов, без дублей и без банальностей. "
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
+        "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
+        "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
         "Верни только JSON по схеме."
     )
 
@@ -178,11 +193,14 @@ def agent3_probe_user_prompt(
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_history_as_prompt_json(history)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## ГРАНИЦЫ ЦИКЛА\n"
         f"step: {step}\n"
         f"min_probes: {min_probes}\n"
         f"max_probes: {max_probes}\n\n"
         "## НАПОМИНАНИЕ\n"
+        "Пропуск в калибровке — неизвестность: проверяй параметр, а не утверждай, что его нет. "
         "Твой зонд должен расколоть массу верхних гипотез, а не хвоста. "
         "Если активных много и они близки по весу — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
@@ -197,12 +215,26 @@ def agent3_verdicts_user_prompt(
     swarm: list[SwarmHypothesis],
 ) -> str:
     living = [h for h in swarm if h.status == "active"]
+    chosen_labels = [
+        option.label for option in probe.options if option.id in set(answer.get("option_ids") or [])
+    ]
+    not_chosen = [
+        {"option_id": option.id, "label": option.label, "linked_hypothesis_ids": option.target_hypothesis_ids}
+        for option in probe.options
+        if option.id not in set(answer.get("option_ids") or [])
+    ]
     return (
         "## РЕЖИМ\n\nverdicts\n\n"
         "## ЗОНД (JSON)\n"
         f"{json.dumps(probe.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ОТВЕТ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{json.dumps(answer, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## ВЫБРАННЫЕ КАРТОЧКИ / ВАРИАНТЫ\n"
+        f"{json.dumps(chosen_labels, ensure_ascii=False)}\n\n"
+        "## НЕВЫБРАННЫЕ ВАРИАНТЫ (их гипотезы обязаны ослабнуть, а не остаться neutral)\n"
+        f"{json.dumps(not_chosen, ensure_ascii=False)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
@@ -210,7 +242,11 @@ def agent3_verdicts_user_prompt(
         "## НАПОМИНАНИЕ\n"
         "Оцени только те гипотезы, которые действительно затронуты ответом, дискретными вердиктами. "
         "Дробей не считай, их посчитает бэкенд. support_hard — максимум двум гипотезам. "
-        "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. Верни только JSON по схеме verdicts."
+        "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. "
+        "Правила жёсткие: гипотезы выбранных карточек — support_soft/support_hard; гипотезы невыбранных "
+        "карточек — refute_soft/refute_hard, никогда neutral; при `partial` с текстом, отрицающим причину "
+        "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
+        "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. Верни только JSON по схеме verdicts."
     )
 
 
@@ -235,9 +271,8 @@ def agent4_system_prompt(mode: str = "dossier") -> str:
 
 
 def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
-    """Верх роя для досье: победители, отсечённые (как негативные ограничения) и вес скрытого среза."""
+    """Верх роя для досье: победители и вес скрытого среза. Снятые версии идут отдельным тегом."""
     living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
-    eliminated = [h for h in swarm if h.status == "eliminated"]
     hidden = [h for h in living if h.slice == "hidden_context_and_payoff"]
     payload = {
         "winners": [
@@ -255,14 +290,30 @@ def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
         "other_living": [
             {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)} for h in living[3:8]
         ],
-        "eliminated": [
-            {"id": h.id, "slice": h.slice, "title": h.title, "description": h.description[:200]} for h in eliminated
-        ],
         "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),
         "hidden_context_eliminated": bool(hidden) and all(h.status == "eliminated" for h in hidden),
         "swarm_note": note,
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _excluded_hypotheses_block(swarm: list[SwarmHypothesis]) -> str:
+    """Снятые версии — только короткие заголовки под строгим тегом, без описаний.
+
+    Описание отсечённой гипотезы модель пересказывает как «её механику», и отброшенная версия
+    возвращается в диагноз. Поэтому здесь нет ни description, ни веса, ни среза — только имя,
+    чтобы модель не могла зацепиться за формулировку.
+    """
+    eliminated = [h for h in swarm if h.status == "eliminated"]
+    header = (
+        "## EXCLUDED_HYPOTHESES (STRICTLY DO NOT USE OR MENTION)\n"
+        "Ниже — только заголовки проверенных тупиков. Их нельзя упоминать в досье ни как причину, "
+        "ни как «механику», ни в отрицательном ключе («снята, но…»): для диагноза их не существует.\n"
+    )
+    if not eliminated:
+        return header + "- нет: ни одна гипотеза не отсечена\n\n"
+    lines = "\n".join(f"- {h.id}: {h.title}" for h in eliminated)
+    return f"{header}{lines}\n\n"
 
 
 def _dossier_history_payload(history: list[ProbeStep]) -> str:
@@ -300,8 +351,13 @@ def _dossier_inputs(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
-        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
+        "## РОЙ: ВЕРХ (JSON)\n"
         f"{_dossier_swarm_payload(swarm, swarm_note)}\n\n"
+        f"{_excluded_hypotheses_block(swarm)}"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
+        "Пропуск калибровки — это отсутствие данных, а не доказанный ноль: нельзя писать «денег нет», "
+        "«срока нет», «подушки нет» и нельзя достраивать значение за пользователя.\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_dossier_history_payload(history)}\n\n"
         "## ДИАГНОСТИКА (JSON)\n"
@@ -328,11 +384,14 @@ def agent4_dossier_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Пользователь сказал мало — верни рентген, а не пересказ. Пять блоков, ни одного лишнего. "
-        "Диагноз опирай на победившие гипотезы и на его собственные ответы; отсечённые версии — "
-        "только как проверенные тупики, не как причина. Если срез hidden_context отсеялся — "
-        "зафиксируй это прямо, не выдумывай вторичную выгоду. В leverage_action нужен проверочный "
-        "эксперимент на 48 часов с числом или датой. Верни только JSON по схеме режима dossier."
+        "Пиши только во втором лице: «ты», «твой», «тебе». Слова «человек», «пользователь», «клиент», "
+        "«он/она» о собеседнике запрещены. Пять блоков — пять разных зон ответственности: ни один тезис "
+        "и ни одна цитата не повторяются между блоками, одна и та же дословная цитата допустима один раз "
+        "на всё досье. Верх роя — единственный источник диагноза; содержимое EXCLUDED_HYPOTHESES не "
+        "упоминается ни в каком виде. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
+        "Если срез hidden_context отсеялся — скажи это прямо, не выдумывай вторичную выгоду. "
+        "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
+        "Верни только JSON по схеме режима dossier."
     )
 
 
@@ -379,9 +438,11 @@ def agent4_deep_dive_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Углубляй только этот блок: механика из 3–5 звеньев, сценарий провала, сценарий выхода и "
-        "острый проверочный вопрос в конце. Не повторяй текст блока и не переходи к другим темам. "
-        "Верни только JSON по схеме режима deep_dive."
+        "Только второе лицо: «ты», «твой», «тебе»; «человек», «пользователь», «клиент», «он/она» "
+        "о собеседнике запрещены. Углубляй только этот блок: механика из 3–5 звеньев, сценарий провала, "
+        "сценарий выхода и острый проверочный вопрос в конце. Не повторяй текст блока, не пересказывай "
+        "цитаты из досье повторно и не переходи к другим темам. Снятые версии из EXCLUDED_HYPOTHESES "
+        "не упоминаются. Верни только JSON по схеме режима deep_dive."
     )
 
 
@@ -408,8 +469,10 @@ def agent4_challenge_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Сначала проверь возражение по фактам: история зондов, слои профиля, калибровка. "
-        "Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
+        "Только второе лицо: «ты», «твой», «тебе»; «человек», «пользователь», «клиент», «он/она» "
+        "о собеседнике запрещены. Сначала проверь возражение по фактам: история зондов, слои профиля, "
+        "калибровка. Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
+        "Снятые версии из EXCLUDED_HYPOTHESES не упоминаются даже как «снятая, но проявилась». "
         "resistance → держи позицию, updated_content = null. model_miss → полная новая редакция блока "
         "в updated_content. Верни только JSON по схеме режима challenge."
     )
@@ -491,8 +554,15 @@ def agent5_user_prompt(
     dossier: Dossier | None,
     reconsolidation: bool = False,
     today: datetime | None = None,
+    raw_query: str = "",
 ) -> str:
     today = today or datetime.now()
+    query_block = (
+        "## ЗАПРОС ПОЛЬЗОВАТЕЛЯ (ДОСЛОВНО)\n"
+        f"{raw_query.strip()[:1200]}\n\n"
+        if raw_query.strip()
+        else ""
+    )
     diagnosis_payload = (
         diagnosis.model_dump(mode="json")
         if diagnosis is not None
@@ -507,10 +577,16 @@ def agent5_user_prompt(
     return (
         "## РЕЖИМ\n\nmemory\n\n"
         f"{repeat_note}"
+        f"{query_block}"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
+        "Пропуск калибровки нельзя консолидировать в факт: «подушки нет», «денег ноль», «срока нет» — "
+        "это фантом, а не наблюдение. Факт из пропуска возможен только тогда, когда пользователь сам "
+        "написал об этом словами в запросе или в свободных ответах.\n\n"
         "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
         f"{_swarm_full_payload(swarm)}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
@@ -522,8 +598,13 @@ def agent5_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Только операции над памятью, без пересказа сессии. Существующие id используй, новые не плоди. "
-        "Реакция `resistance` усиливает противоречие, `model_miss` — обновляет факт. "
+        "Только операции над памятью, без пересказа сессии. Существующие id используй, новые не плоди: "
+        "не более 1–2 новых черт и 1–3 новых фактов за сессию. В `traits_and_cognitive` — только "
+        "кросс-ситуативные паттерны без предметной лексики кейса и без деталей одной ситуации; все "
+        "конкретные обстоятельства идут в `life_nuances`. `resistance_level` не указывай: его считает "
+        "бэкенд по фактам сессии (споры и прямые отрицания), а не модель. Противоречие добавляй только "
+        "из расхождения «декларируемая цель vs отсутствие шагов», а не из формулировки карточки зонда. "
+        "Реакция `resistance` подтверждает защиту, `model_miss` — обновляет факт. "
         "`hit` — подтверждение, а не повод для новой записи. Устаревшее не удаляй без прямого факта. "
         "Верни только JSON по схеме MemoryPatch."
     )

@@ -22,6 +22,7 @@ export function ContextPeek({ session }: Props) {
   const constraints = payload.confirmed_constraints ?? []
   const facts = payload.profile_facts_in_play ?? []
   const unknowns = payload.remaining_unknowns ?? []
+  const notProvided = payload.not_provided ?? []
 
   return (
     <details className="peek">
@@ -53,7 +54,24 @@ export function ContextPeek({ session }: Props) {
               {constraints.map((item) => (
                 <li key={item.parameter_id}>
                   <span className="peek__dim">{item.parameter}</span>{' '}
-                  {item.answers.length > 0 ? item.answers.join(' · ') : 'ответа нет'}
+                  {item.answers.length > 0
+                    ? item.answers.join(' · ')
+                    : item.status === 'not_provided'
+                      ? 'не указано — неизвестность, не ноль'
+                      : 'ответа нет'}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {notProvided.length > 0 && (
+          <div className="peek__section">
+            <h4>пропущено в калибровке</h4>
+            <ul>
+              {notProvided.map((item) => (
+                <li key={`${item.kind}-${item.field}`}>
+                  <span className="peek__dim">{item.parameter}</span> — {item.meaning}
                 </li>
               ))}
             </ul>
