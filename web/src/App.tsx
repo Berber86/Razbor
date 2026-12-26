@@ -19,6 +19,7 @@ import {
 } from './lib/swarm-settings'
 import type {
   CalibratePayload,
+  DossierAction,
   Health,
   HypothesesCount,
   LLMSettings,
@@ -31,18 +32,28 @@ import type {
 } from './types'
 import { CalibrationScreen } from './screens/CalibrationScreen'
 import { DiagnosisScreen } from './screens/DiagnosisScreen'
+import { DossierLoadingScreen } from './screens/DossierLoadingScreen'
+import { DossierScreen } from './screens/DossierScreen'
 import { InputScreen } from './screens/InputScreen'
 import { LoadingScreen } from './screens/LoadingScreen'
 import { ProbeScreen } from './screens/ProbeScreen'
 import { SynthesisScreen } from './screens/SynthesisScreen'
 
-type Step = 'input' | 'loading' | 'calibrate' | 'synthesizing' | 'probes' | 'diagnosis'
+type Step =
+  | 'input'
+  | 'loading'
+  | 'calibrate'
+  | 'synthesizing'
+  | 'probes'
+  | 'diagnosis'
+  | 'dossier_loading'
+  | 'dossier'
 
 const STEPS = [
   { id: 'input', label: 'вход' },
   { id: 'calibrate', label: 'калибровка' },
   { id: 'swarm', label: 'рой' },
-  { id: 'diagnosis', label: 'итог' },
+  { id: 'dossier', label: 'досье' },
 ] as const
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -59,6 +70,7 @@ export default function App() {
   const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(16)
   const [swarm, setSwarm] = useState<SwarmInitResponse | null>(null)
   const [answer, setAnswer] = useState<ProbeAnswerResponse | null>(null)
+  const [busyBlock, setBusyBlock] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<string[]>([])
@@ -146,6 +158,30 @@ export default function App() {
     [fail, settings],
   )
 
+  /** Агент 4: синтез досье сразу после остановки воронки, без ручного нажатия. */
+  const runDossier = useCallback(
+    async (snapshot: SessionFile) => {
+      setBusy(true)
+      setError(null)
+      setStep('dossier_loading')
+      try {
+        const [response] = await Promise.all([
+          api.generateDossier(snapshot.session_id, toRequestSettings(settings), snapshot),
+          sleep(700),
+        ])
+        setSession({ ...snapshot, stage: response.stage, dossier: response.dossier })
+        setStep('dossier')
+      } catch (unknown) {
+        // досье не собралось — не теряем итог Шага 2, показываем его с кнопкой повтора
+        fail(unknown)
+        setStep('diagnosis')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [fail, settings],
+  )
+
   const handleCalibrate = async (payload: CalibratePayload) => {
     if (!start) return
     setBusy(true)
@@ -171,7 +207,7 @@ export default function App() {
 
   const handleSkip = () => handleCalibrate({ selected_chips: {}, optional_answers: {}, skipped: true })
 
-  /** Ответ на зонд: бэкенд пересчитывает веса, мы держим свежий снапшот сессии. */
+  /** Ответ на зонд: бэкенд пересчитывает веса; на последнем зонде сразу собираем досье. */
   const handleProbeAnswer = async (payload: ProbeAnswerPayload) => {
     const sessionId = session?.session_id ?? swarm?.session_id
     if (!session || !sessionId) return
@@ -179,8 +215,7 @@ export default function App() {
     setError(null)
     try {
       const response = await api.answerProbe(sessionId, payload, toRequestSettings(settings), session)
-      setAnswer(response)
-      setSession({
+      const merged: SessionFile = {
         ...session,
         stage: response.stage,
         hypotheses_count: response.hypotheses_count,
@@ -188,12 +223,41 @@ export default function App() {
         current_probe: response.next_probe,
         diagnosis_summary: response.diagnosis_summary,
         probes_history: [...(session.probes_history ?? []), response.applied],
-      })
-      if (response.diagnosis_summary) setStep('diagnosis')
+      }
+      setAnswer(response)
+      setSession(merged)
+      setBusy(false)
+      if (response.diagnosis_summary) {
+        // сразу уводим с экрана зондов: next_probe уже null, показывать там нечего
+        setStep('dossier_loading')
+        await runDossier(merged)
+      }
+    } catch (unknown) {
+      fail(unknown)
+      setBusy(false)
+    }
+  }
+
+  const handleDossierReact = async (blockId: string, action: DossierAction, note: string | null) => {
+    if (!session) return
+    setBusyBlock(blockId)
+    setError(null)
+    setErrorDetails([])
+    setErrorDiagnostics([])
+    try {
+      const response = await api.reactDossier(
+        session.session_id,
+        blockId,
+        action,
+        note,
+        toRequestSettings(settings),
+        session,
+      )
+      setSession({ ...session, stage: response.stage, dossier: response.dossier })
     } catch (unknown) {
       fail(unknown)
     } finally {
-      setBusy(false)
+      setBusyBlock(null)
     }
   }
 
@@ -211,6 +275,7 @@ export default function App() {
     setSession(null)
     setSwarm(null)
     setAnswer(null)
+    setBusyBlock(null)
     setQuery('')
     setError(null)
     setErrorDetails([])
@@ -219,19 +284,36 @@ export default function App() {
   }
 
   const activeStage =
-    step === 'loading' ? 'calibrate' : step === 'synthesizing' || step === 'probes' ? 'swarm' : step
+    step === 'loading'
+      ? 'calibrate'
+      : step === 'synthesizing' || step === 'probes'
+        ? 'swarm'
+        : step === 'diagnosis'
+          ? 'swarm'
+          : step === 'dossier_loading'
+            ? 'dossier'
+            : step
   const activeIndex = STEPS.findIndex((item) => item.id === activeStage)
-  const swarmLocked = step === 'synthesizing' || step === 'probes' || step === 'diagnosis'
+  const swarmLocked =
+    step === 'synthesizing' ||
+    step === 'probes' ||
+    step === 'diagnosis' ||
+    step === 'dossier_loading' ||
+    step === 'dossier'
 
   const providerMeta = PROVIDERS[settings.provider]
   const envConfigured = catalog?.providers.find((item) => item.id === settings.provider)?.env_key_configured
   const keyReady = activeKey(settings).length > 0 || Boolean(envConfigured)
   const serverMock = health?.llm_mode === 'mock'
 
-  const currentSwarm = answer?.hypotheses_swarm ?? swarm?.hypotheses_swarm ?? []
+  const currentSwarm = answer?.hypotheses_swarm ?? swarm?.hypotheses_swarm ?? session?.hypotheses_swarm ?? []
   const currentProbe = answer?.next_probe ?? swarm?.probe ?? null
-  const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? 0
+  const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? session?.probes_history?.length ?? 0
   const activeCount = currentSwarm.filter((item) => item.status !== 'eliminated').length
+  const dossier = session?.dossier ?? null
+  const diagnosis = answer?.diagnosis_summary ?? session?.diagnosis_summary ?? null
+  const hypothesesTotal = swarm?.hypotheses_count ?? session?.hypotheses_count ?? hypothesesCount
+  const wide = step === 'probes' || step === 'dossier'
 
   return (
     <div className="app">
@@ -243,9 +325,11 @@ export default function App() {
           <div className="brand__text">
             <span className="brand__name">РАЗБОР</span>
             <span className="brand__sub">
-              {step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
-                ? `stage 02 · swarm ${hypothesesCount}`
-                : 'stage 01 · context collection'}
+              {step === 'dossier' || step === 'dossier_loading'
+                ? 'stage 03 · strategic dossier'
+                : step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
+                  ? `stage 02 · swarm ${hypothesesCount}`
+                  : 'stage 01 · context collection'}
             </span>
           </div>
         </div>
@@ -330,7 +414,7 @@ export default function App() {
         </div>
       )}
 
-      <main className={`main${step === 'probes' ? ' main--wide' : ''}`}>
+      <main className={`main${wide ? ' main--wide' : ''}`}>
         {step === 'input' && (
           <InputScreen health={health} busy={busy} initialQuery={query} onSubmit={handleStart} />
         )}
@@ -341,6 +425,7 @@ export default function App() {
         {step === 'synthesizing' && (
           <SynthesisScreen count={hypothesesCount} perSlice={perSlice(hypothesesCount)} />
         )}
+        {step === 'dossier_loading' && <DossierLoadingScreen hypothesisCount={hypothesesTotal} />}
 
         {step === 'probes' && session && currentProbe && (
           <div className="split">
@@ -349,7 +434,7 @@ export default function App() {
                 session={session}
                 probe={currentProbe}
                 swarm={currentSwarm}
-                hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
+                hypothesesCount={hypothesesTotal}
                 probesUsed={probesUsed}
                 minProbes={answer?.min_probes ?? swarm?.min_probes ?? 1}
                 maxProbes={answer?.max_probes ?? swarm?.max_probes ?? 3}
@@ -362,23 +447,59 @@ export default function App() {
             </div>
 
             {currentSwarm.length > 0 && (
-              <RadarPanel
-                swarm={currentSwarm}
-                hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
-                probesUsed={probesUsed}
-              />
+              <RadarPanel swarm={currentSwarm} hypothesesCount={hypothesesTotal} probesUsed={probesUsed} />
             )}
           </div>
         )}
 
-        {step === 'diagnosis' && answer?.diagnosis_summary && (
-          <DiagnosisScreen
-            swarm={currentSwarm}
-            summary={answer.diagnosis_summary}
-            probes={session?.probes_history ?? []}
-            hypothesesCount={swarm?.hypotheses_count ?? hypothesesCount}
-            onReset={reset}
-          />
+        {step === 'diagnosis' && diagnosis && (
+          <div className="dossier-fallback">
+            <div className="notice notice--error" role="alert">
+              <div>
+                <b>Досье не собралось.</b> Итог Шага 2 сохранён — можно повторить синтез, не проходя зонды заново.
+              </div>
+              <button
+                type="button"
+                className="btn btn--primary btn--small"
+                disabled={busy || !session}
+                onClick={() => session && runDossier(session)}
+              >
+                {busy ? 'собираю…' : 'собрать досье'}
+              </button>
+            </div>
+            <DiagnosisScreen
+              swarm={currentSwarm}
+              summary={diagnosis}
+              probes={session?.probes_history ?? []}
+              hypothesesCount={hypothesesTotal}
+              onReset={reset}
+            />
+          </div>
+        )}
+
+        {step === 'dossier' && session && dossier && diagnosis && (
+          <div className="split">
+            <div className="split__main">
+              <DossierScreen
+                dossier={dossier}
+                summary={diagnosis}
+                swarm={currentSwarm}
+                probes={session.probes_history ?? []}
+                hypothesesCount={hypothesesTotal}
+                busyBlock={busyBlock}
+                onReact={handleDossierReact}
+                onReset={reset}
+              />
+            </div>
+
+            {currentSwarm.length > 0 && (
+              <RadarPanel
+                swarm={currentSwarm}
+                hypothesesCount={hypothesesTotal}
+                probesUsed={diagnosis.probes_used}
+              />
+            )}
+          </div>
         )}
       </main>
 
@@ -391,9 +512,13 @@ export default function App() {
           {activeKey(settings) ? 'ключ в браузере' : envConfigured ? 'ключ на сервере' : 'ключа нет'}
         </span>
         <span className="statusbar__item statusbar__swarm">
-          {step === 'probes' || step === 'diagnosis'
-            ? `рой ${hypothesesCount} · живых ${activeCount} · зондов ${probesUsed}`
-            : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
+          {step === 'dossier'
+            ? `досье · подтверждено ${dossier?.blocks.filter((block) => block.feedback === 'hit').length ?? 0} из ${
+                dossier?.blocks.length ?? 5
+              }`
+            : step === 'probes' || step === 'diagnosis' || step === 'dossier_loading'
+              ? `рой ${hypothesesTotal} · живых ${activeCount} · зондов ${probesUsed}`
+              : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
         </span>
         <span className="statusbar__item statusbar__grow">
           {session ? `сохранено · ${session.stage}` : start ? start.stage : 'ожидание запроса'}

@@ -11,6 +11,7 @@ from .. import config, store
 from ..schemas import (
     CalibrationAnswers,
     DiagnosisSummary,
+    Dossier,
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
@@ -66,6 +67,7 @@ def init_swarm(
     session.current_probe = probe
     session.probes_history = []
     session.diagnosis_summary = None
+    session.dossier = None  # новый рой — старое досье больше не актуально
     session.stage = "swarm_ready"
 
     store.touch(
@@ -138,6 +140,8 @@ def apply_probe_answer(
             probes_used=probes_done,
             active_left=len(weight_engine.active(swarm)),
         )
+        # досье создаётся в статусе pending: синтез Агента 4 запускается отдельным вызовом
+        session.dossier = Dossier(status="pending")
         session.current_probe = None
         session.stage = "diagnosed"
         store.touch(

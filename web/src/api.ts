@@ -3,6 +3,8 @@ import type {
   Health,
   HypothesesCount,
   LLMRequestSettings,
+  DossierAction,
+  DossierResponse,
   ProbeAnswerPayload,
   ProbeAnswerResponse,
   ProvidersCatalog,
@@ -97,6 +99,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         hypotheses_count: hypothesesCount,
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
+
+  // ── Итерация 3 ──
+  generateDossier: (sessionId: string, llm?: LLMRequestSettings, snapshot?: SessionFile) =>
+    request<DossierResponse>(`/session/${sessionId}/dossier/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(llm ? { llm } : {}), ...(snapshot ? { session_snapshot: snapshot } : {}) }),
+    }),
+
+  reactDossier: (
+    sessionId: string,
+    blockId: string,
+    action: DossierAction,
+    userNote: string | null,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<DossierResponse>(`/session/${sessionId}/dossier/block/${blockId}/react`, {
+      method: 'POST',
+      body: JSON.stringify({
+        action,
+        ...(userNote ? { user_note: userNote } : {}),
         ...(llm ? { llm } : {}),
         ...(snapshot ? { session_snapshot: snapshot } : {}),
       }),

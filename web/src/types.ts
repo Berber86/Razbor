@@ -317,6 +317,54 @@ export interface SessionEvent {
   note: string
 }
 
+/** ── Итерация 3: стратегическое досье ── */
+export type DossierBlockId =
+  | 'verdict'
+  | 'reality_vs_strategy'
+  | 'self_deception'
+  | 'hidden_context'
+  | 'leverage_action'
+export type DossierStatus = 'pending' | 'ready'
+export type DossierFeedback = 'hit' | 'challenged'
+export type DossierAction = 'hit' | 'deep_dive' | 'challenge'
+export type DossierInteractionType = 'challenge' | 'deep_dive'
+export type CrossExamMode = 'resistance' | 'model_miss'
+
+export interface DossierInteraction {
+  type: DossierInteractionType
+  user_note: string | null
+  strategist_reply: string
+  updated_content: string | null
+  mode: CrossExamMode | null
+  timestamp: string
+}
+
+export interface DossierBlock {
+  id: DossierBlockId
+  title: string
+  content: string
+  evidence_refs: string[]
+  feedback: DossierFeedback | null
+  interactions: DossierInteraction[]
+}
+
+export interface Dossier {
+  status: DossierStatus
+  generated_at: string | null
+  strategist_note: string
+  blocks: DossierBlock[]
+}
+
+export interface DossierResponse {
+  session_id: string
+  stage: string
+  dossier: Dossier
+  block: DossierBlock | null
+  interaction: DossierInteraction | null
+  cached: boolean
+  llm: LlmRunInfo[]
+}
+
 export interface SessionFile {
   schema_version: string
   session_id: string
@@ -334,6 +382,7 @@ export interface SessionFile {
   current_probe?: Probe | null
   probes_history?: ProbeStep[]
   diagnosis_summary?: DiagnosisSummary | null
+  dossier?: Dossier | null
   events: SessionEvent[]
 }
 

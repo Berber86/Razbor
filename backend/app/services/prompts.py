@@ -7,10 +7,16 @@ from datetime import datetime
 
 from .. import config
 from ..schemas import (
+    DOSSIER_BLOCK_IDS,
     Agent1Output,
     Agent2Output,
     Agent3ProbeOutput,
     Agent3VerdictsOutput,
+    Agent4CrossExamOutput,
+    Agent4DeepDiveOutput,
+    Agent4DossierOutput,
+    DiagnosisSummary,
+    DossierBlock,
     FinalContextPayload,
     Probe,
     ProbeStep,
@@ -199,4 +205,205 @@ def agent3_verdicts_user_prompt(
         "Оцени только те гипотезы, которые действительно затронуты ответом, дискретными вердиктами. "
         "Дробей не считай, их посчитает бэкенд. support_hard — максимум двум гипотезам. "
         "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. Верни только JSON по схеме verdicts."
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Итерация 3: Агент 4 (Tough_Strategist) — три режима
+# ─────────────────────────────────────────────────────────────────────────────
+
+AGENT4_PROMPTS = {
+    "dossier": (lambda: config.AGENT4_PROMPT_FILE, Agent4DossierOutput, "досье"),
+    "deep_dive": (lambda: config.AGENT4_DEEP_DIVE_FILE, Agent4DeepDiveOutput, "углубление"),
+    "challenge": (lambda: config.AGENT4_CHALLENGE_FILE, Agent4CrossExamOutput, "кросс-экзамен"),
+}
+
+
+def agent4_system_prompt(mode: str = "dossier") -> str:
+    """Системный промпт Агента 4 под конкретный режим + JSON Schema этого режима."""
+    if mode not in AGENT4_PROMPTS:
+        raise ValueError(f"unknown agent 4 mode: {mode}")
+    path_getter, model, label = AGENT4_PROMPTS[mode]
+    base = _read_prompt(path_getter(), f"agent 4 ({label})")
+    return _with_schema(base, model.model_json_schema(), title=f"JSON SCHEMA (режим {mode})")
+
+
+def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
+    """Верх роя для досье: победители, отсечённые (как негативные ограничения) и вес скрытого среза."""
+    living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
+    eliminated = [h for h in swarm if h.status == "eliminated"]
+    hidden = [h for h in living if h.slice == "hidden_context_and_payoff"]
+    payload = {
+        "winners": [
+            {
+                "id": h.id,
+                "slice": h.slice,
+                "title": h.title,
+                "description": h.description,
+                "weight": round(h.weight, 4),
+                "status": h.status,
+                "profile_anchor": h.profile_anchor,
+            }
+            for h in living[:3]
+        ],
+        "other_living": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)} for h in living[3:8]
+        ],
+        "eliminated": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "description": h.description[:200]} for h in eliminated
+        ],
+        "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),
+        "hidden_context_eliminated": bool(hidden) and all(h.status == "eliminated" for h in hidden),
+        "swarm_note": note,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _dossier_history_payload(history: list[ProbeStep]) -> str:
+    payload = [
+        {
+            "step": step.step,
+            "probe_type": step.probe.probe_type,
+            "question": step.probe.question,
+            "options": [o.label for o in step.probe.options],
+            "chosen_labels": [o.label for o in step.probe.options if o.id in step.answer.option_ids],
+            "free_text": step.answer.free_text,
+            "nothing_fits": step.answer.nothing_fits,
+            "read": step.read,
+        }
+        for step in history
+    ]
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _dossier_inputs(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+) -> str:
+    diagnosis_payload = (
+        diagnosis.model_dump(mode="json")
+        if diagnosis is not None
+        else {"status": "unknown", "reason": "воронка не остановлена", "winner_ids": [], "probes_used": len(history)}
+    )
+    return (
+        "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
+        f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
+        f"{profile_as_prompt_json(profile)}\n\n"
+        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
+        f"{_dossier_swarm_payload(swarm, swarm_note)}\n\n"
+        "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
+        f"{_dossier_history_payload(history)}\n\n"
+        "## ДИАГНОСТИКА (JSON)\n"
+        f"{json.dumps(diagnosis_payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+    )
+
+
+def agent4_dossier_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    order = " → ".join(f"`{block_id}`" for block_id in DOSSIER_BLOCK_IDS)
+    return (
+        "## РЕЖИМ\n\ndossier\n\n"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        "## ОБЯЗАТЕЛЬНЫЙ ПОРЯДОК БЛОКОВ\n"
+        f"{order}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Пользователь сказал мало — верни рентген, а не пересказ. Пять блоков, ни одного лишнего. "
+        "Диагноз опирай на победившие гипотезы и на его собственные ответы; отсечённые версии — "
+        "только как проверенные тупики, не как причина. Если срез hidden_context отсеялся — "
+        "зафиксируй это прямо, не выдумывай вторичную выгоду. В leverage_action нужен проверочный "
+        "эксперимент на 48 часов с числом или датой. Верни только JSON по схеме режима dossier."
+    )
+
+
+def _block_as_prompt_json(block: DossierBlock) -> str:
+    return json.dumps(
+        {
+            "id": block.id,
+            "title": block.title,
+            "content": block.content,
+            "evidence_refs": block.evidence_refs,
+            "feedback": block.feedback,
+            "interactions": [
+                {
+                    "type": item.type,
+                    "mode": item.mode,
+                    "user_note": item.user_note,
+                    "strategist_reply": item.strategist_reply[:1200],
+                    "updated_content": (item.updated_content or "")[:1200] or None,
+                }
+                for item in block.interactions[-4:]
+            ],
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def agent4_deep_dive_user_prompt(
+    block: DossierBlock,
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    return (
+        "## РЕЖИМ\n\ndeep_dive\n\n"
+        "## БЛОК ДОСЬЕ (JSON)\n"
+        f"{_block_as_prompt_json(block)}\n\n"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Углубляй только этот блок: механика из 3–5 звеньев, сценарий провала, сценарий выхода и "
+        "острый проверочный вопрос в конце. Не повторяй текст блока и не переходи к другим темам. "
+        "Верни только JSON по схеме режима deep_dive."
+    )
+
+
+def agent4_challenge_user_prompt(
+    block: DossierBlock,
+    user_note: str,
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    objection = json.dumps({"action": "challenge", "user_note": user_note.strip()}, ensure_ascii=False)
+    return (
+        "## РЕЖИМ\n\nchallenge\n\n"
+        "## БЛОК ДОСЬЕ (JSON)\n"
+        f"{_block_as_prompt_json(block)}\n\n"
+        "## ВОЗРАЖЕНИЕ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
+        f"{objection}\n\n"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Сначала проверь возражение по фактам: история зондов, слои профиля, калибровка. "
+        "Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
+        "resistance → держи позицию, updated_content = null. model_miss → полная новая редакция блока "
+        "в updated_content. Верни только JSON по схеме режима challenge."
     )

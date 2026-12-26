@@ -1,0 +1,244 @@
+"""Агент 4 — Tough_Strategist: стратегическое досье, углубление блока, кросс-экзамен.
+
+Модуль отвечает за контракт с моделью, а не за «творчество»: собирает промпт, вызывает
+``llm_client.call_structured`` (тот же путь, что у Агентов 1–3, mock-режим подхватывается сам),
+проверяет ровно пять блоков с нужными id и чистит разметку.
+
+Никакой арифметики здесь нет: веса и воронка остались в Итерации 2. Досье — только чтение
+результатов роя, зондов и профиля.
+"""
+
+from __future__ import annotations
+
+import re
+
+from pydantic import ConfigDict, model_validator
+
+from .. import config
+from ..schemas import (
+    DOSSIER_BLOCK_IDS,
+    DOSSIER_BLOCK_TITLES,
+    Agent4CrossExamOutput,
+    Agent4DeepDiveOutput,
+    Agent4DossierOutput,
+    DiagnosisSummary,
+    DossierBlock,
+    DossierInteraction,
+    FinalContextPayload,
+    LLMRunInfo,
+    LLMSettings,
+    ProbeStep,
+    SwarmHypothesis,
+    UserProfile,
+    utc_now,
+)
+from . import llm_client, prompts
+
+CONTENT_LIMIT = 4000
+REPLY_LIMIT = 4000
+TITLE_LIMIT = 120
+
+
+class Agent4ContractError(RuntimeError):
+    """Модель вернула досье или разбор, который нельзя привести к контракту."""
+
+
+def _model_for() -> type[Agent4DossierOutput]:
+    """Схема с жёстким набором блоков: ошибка валится внутри call_structured и уходит на ремонт-ретрай."""
+
+    class _DossierOutput(Agent4DossierOutput):
+        model_config = ConfigDict(extra="ignore")
+
+        @model_validator(mode="after")
+        def _check_blocks(self) -> "_DossierOutput":
+            ids = [block.id for block in self.blocks]
+            if len(ids) != len(DOSSIER_BLOCK_IDS):
+                raise ValueError(f"нужно ровно {len(DOSSIER_BLOCK_IDS)} блоков, пришло {len(ids)}")
+            if len(set(ids)) != len(ids):
+                raise ValueError("блоки дублируются по id")
+            missing = [block_id for block_id in DOSSIER_BLOCK_IDS if block_id not in ids]
+            if missing:
+                raise ValueError("не хватает блоков: " + ", ".join(missing))
+            return self
+
+    _DossierOutput.__name__ = "Agent4DossierOutput"
+    return _DossierOutput
+
+
+def _clean_text(raw: str, limit: int) -> str:
+    text = raw.replace("\r\n", "\n").strip()
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text[:limit].strip()
+
+
+def _clean_title(raw: str, fallback: str) -> str:
+    title = re.sub(r"\s+", " ", raw.strip()).strip(" -—–:;,.!*#`")
+    if not title:
+        return fallback
+    return title[:TITLE_LIMIT]
+
+
+def _clean_refs(raw: list[str]) -> list[str]:
+    refs: list[str] = []
+    for item in raw:
+        ref = re.sub(r"\s+", " ", str(item).strip()).strip("`.,;")
+        if not ref or len(ref) > 90:
+            continue
+        if ref.lower() not in {r.lower() for r in refs}:
+            refs.append(ref)
+    return refs[:8]
+
+
+def _to_blocks(output: Agent4DossierOutput, fallback_refs: list[str]) -> list[DossierBlock]:
+    """Приводит блоки к каноническому порядку и подставляет заголовки, если модель их потеряла."""
+    by_id = {block.id: block for block in output.blocks}
+    blocks: list[DossierBlock] = []
+    for block_id in DOSSIER_BLOCK_IDS:
+        source = by_id.get(block_id)
+        if source is None:  # страховка: схема уже проверила наличие, но пусть будет явно
+            raise Agent4ContractError(f"в досье нет обязательного блока {block_id}")
+        content = _clean_text(source.content, CONTENT_LIMIT)
+        if len(content) < 120:
+            raise Agent4ContractError(f"блок {block_id} слишком пустой ({len(content)} знаков)")
+        refs = _clean_refs(source.evidence_refs)
+        blocks.append(
+            DossierBlock(
+                id=block_id,
+                title=_clean_title(source.title, DOSSIER_BLOCK_TITLES[block_id]),
+                content=content,
+                # пустой список тегов ломал бы контракт: подставляем проверяемую ссылку на верх роя
+                evidence_refs=refs or fallback_refs,
+                feedback=None,
+                interactions=[],
+            )
+        )
+    return blocks
+
+
+def _run_info(result) -> LLMRunInfo:
+    return LLMRunInfo(
+        mode=result.mode,
+        provider=result.provider,
+        model=result.model,
+        latency_ms=max(result.latency_ms, 1),
+        attempts=result.attempts,
+        response_format=result.response_format,
+        request_id=result.request_id,
+    )
+
+
+def generate(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    settings: LLMSettings | None = None,
+) -> tuple[list[DossierBlock], LLMRunInfo, str]:
+    """Собирает досье из пяти блоков. Возвращает (блоки, метаданные вызова, заметку стратега)."""
+    model = _model_for()
+    result = llm_client.call_structured(
+        system_prompt=prompts.agent4_system_prompt("dossier"),
+        user_prompt=prompts.agent4_dossier_user_prompt(context, profile, swarm, history, diagnosis, swarm_note),
+        json_schema=model.model_json_schema(),
+        schema_model=model,
+        settings=settings,
+        timeout_seconds=config.agent4_timeout_seconds(),
+        max_tokens=config.agent4_max_tokens(),
+    )
+    output = Agent4DossierOutput.model_validate(result.data)
+    fallback_refs = [f"гипотеза.{item.id}" for item in swarm if item.status == "alive"][:1]
+    if not fallback_refs and history:
+        fallback_refs = [f"зонд.{history[-1].step}"]
+    blocks = _to_blocks(output, fallback_refs or ["диагностика"])
+    note = re.sub(r"\s+", " ", output.strategist_note.strip())[:300]
+    return blocks, _run_info(result), note
+
+
+def deep_dive(
+    block: DossierBlock,
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    settings: LLMSettings | None = None,
+) -> tuple[DossierInteraction, LLMRunInfo]:
+    """Режим углубления: разворачивает один блок, текст блока не переписывает."""
+    result = llm_client.call_structured(
+        system_prompt=prompts.agent4_system_prompt("deep_dive"),
+        user_prompt=prompts.agent4_deep_dive_user_prompt(
+            block, context, profile, swarm, history, diagnosis, swarm_note
+        ),
+        json_schema=Agent4DeepDiveOutput.model_json_schema(),
+        schema_model=Agent4DeepDiveOutput,
+        settings=settings,
+        timeout_seconds=config.agent4_timeout_seconds(),
+        max_tokens=config.agent4_max_tokens(),
+    )
+    output = Agent4DeepDiveOutput.model_validate(result.data)
+    reply = _clean_text(output.strategist_reply, REPLY_LIMIT)
+    if len(reply) < 120:
+        raise Agent4ContractError("углубление получилось пустым — стратег не сказал ничего по существу")
+    updated = _clean_text(output.updated_content, CONTENT_LIMIT) if output.updated_content else None
+    if updated is not None and len(updated) < 120:
+        updated = None
+    interaction = DossierInteraction(
+        type="deep_dive",
+        user_note=None,
+        strategist_reply=reply,
+        updated_content=updated,
+        mode=None,
+        timestamp=utc_now(),
+    )
+    return interaction, _run_info(result)
+
+
+def challenge(
+    block: DossierBlock,
+    user_note: str,
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    swarm_note: str = "",
+    settings: LLMSettings | None = None,
+) -> tuple[DossierInteraction, LLMRunInfo]:
+    """Cross-Examination: сопротивление или промах модели, без автоматического согласия."""
+    note = user_note.strip()
+    result = llm_client.call_structured(
+        system_prompt=prompts.agent4_system_prompt("challenge"),
+        user_prompt=prompts.agent4_challenge_user_prompt(
+            block, note, context, profile, swarm, history, diagnosis, swarm_note
+        ),
+        json_schema=Agent4CrossExamOutput.model_json_schema(),
+        schema_model=Agent4CrossExamOutput,
+        settings=settings,
+        timeout_seconds=config.agent4_timeout_seconds(),
+        max_tokens=config.agent4_max_tokens(),
+    )
+    output = Agent4CrossExamOutput.model_validate(result.data)
+    reply = _clean_text(output.strategist_reply, REPLY_LIMIT)
+    if len(reply) < 120:
+        raise Agent4ContractError("разбор возражения получился пустым")
+
+    updated = _clean_text(output.updated_content, CONTENT_LIMIT) if output.updated_content else None
+    if output.verdict == "model_miss":
+        if updated is None or len(updated) < 120:
+            raise Agent4ContractError("вердикт model_miss без полной новой редакции блока")
+    else:
+        # сопротивление не переписывает блок: позиция не меняется
+        updated = None
+
+    interaction = DossierInteraction(
+        type="challenge",
+        user_note=note,
+        strategist_reply=reply,
+        updated_content=updated,
+        mode=output.verdict,
+        timestamp=utc_now(),
+    )
+    return interaction, _run_info(result)

@@ -36,6 +36,11 @@ AGENT1_PROMPT_FILE = PROMPTS_DIR / "context_gap_analyzer.md"
 AGENT2_PROMPT_FILE = PROMPTS_DIR / "swarm_generator.md"
 AGENT3_PROMPT_FILE = PROMPTS_DIR / "info_gain_selector.md"
 
+# Итерация 3: три режима Агента 4 — синтез досье, углубление блока, разбор возражения.
+AGENT4_PROMPT_FILE = PROMPTS_DIR / "tough_strategist.md"
+AGENT4_DEEP_DIVE_FILE = PROMPTS_DIR / "tough_strategist_deep_dive.md"
+AGENT4_CHALLENGE_FILE = PROMPTS_DIR / "tough_strategist_challenge.md"
+
 # Итерация 2: размеры роя и границы цикла зондов.
 HYPOTHESES_COUNTS: tuple[int, ...] = (8, 16, 32)
 DEFAULT_HYPOTHESES_COUNT = 16
@@ -65,6 +70,16 @@ def agent2_timeout_seconds() -> float:
 def agent3_timeout_seconds() -> float:
     """Агент 3 вызывается дважды за /probe (вердикты + следующий зонд): бюджет на каждый вызов."""
     return float(os.getenv("LLM_AGENT3_TIMEOUT_SECONDS", "70"))
+
+
+def agent4_timeout_seconds() -> float:
+    """Агент 4 делает один вызов на запрос: досье целиком, углубление блока или кросс-экзамен."""
+    return float(os.getenv("LLM_AGENT4_TIMEOUT_SECONDS", "120"))
+
+
+def agent4_max_tokens() -> int:
+    """Досье — самый длинный ответ: 5 блоков по 700–1400 знаков не влезают в дефолтные 4096 токенов."""
+    return int(os.getenv("LLM_AGENT4_MAX_TOKENS", "8000"))
 
 
 def llm_model_label() -> str:
