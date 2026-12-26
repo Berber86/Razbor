@@ -334,16 +334,16 @@ def test_guard_fixes_sloppy_model_verdicts():
 
 def test_multipliers_match_fix_spec():
     assert weight_engine.VERDICT_MULTIPLIERS == {
-        "refute_hard": 0.08,
-        "refute_soft": 0.35,
+        "refute_hard": 0.05,
+        "refute_soft": 0.25,
         "neutral": 1.0,
-        "support_soft": 2.4,
-        "support_hard": 5.0,
+        "support_soft": 2.6,
+        "support_hard": 5.5,
     }
     assert info_gain_selector.VERDICT_WEIGHT == weight_engine.VERDICT_MULTIPLIERS
     # отсечение больше не зависит от размера роя: порог абсолютный
-    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.15)
-    assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.68)
+    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.18)
+    assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.72)
 
 
 def test_eliminated_keep_confidence_and_can_be_resurrected():
@@ -353,7 +353,7 @@ def test_eliminated_keep_confidence_and_can_be_resurrected():
             slice=SLICES[i % 4],
             title=f"Версия {i}",
             description="Проверяемая гипотеза для теста независимых уверенностей.",
-            initial_priority=5,
+            initial_priority=7,
         )
         for i in range(8)
     ]

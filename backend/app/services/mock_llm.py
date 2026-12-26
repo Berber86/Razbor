@@ -1203,11 +1203,42 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     asked = {str(item.get("question", "")).strip() for item in history if isinstance(item, dict)}
     context = _json_block(CONTEXT_JSON_RE, user_prompt, {})
 
-    cards_probe = len(living) >= 3 and step % 2 == 1
+    # direct_fork двигает 1–2 гипотезы и бессмыслен, когда у лидера нет живых конкурентов
+    # в его срезе: такая развилка оставит остальной рой с дельтой 0.0%. Тогда — карточки.
+    top_slice = str(living[0].get("slice"))
+    top_slice_alive = sum(1 for item in living if item.get("slice") == top_slice)
+    fork_is_narrow = top_slice_alive < 2 and len(living) >= 3
+    cards_probe = len(living) >= 3 and (step % 2 == 1 or fork_is_narrow)
     if cards_probe:
-        # Эмпирика прежде метафор: первый зонд обязан проверить твёрдые факты — шаги и цифры,
+        # Анти-фасадный зонд: пока в контексте есть структурные аномалии или живые версии
+        # корневого среза, один из первых двух зондов обязан проверять именно корень,
+        # а не тему запроса. Карточки — про механизм, а не про житейскую осторожность.
+        facade_cards = _anti_facade_cards(context, living)
+        if step <= 2 and not asked and facade_cards:
+            question = "Что из этого объясняет, почему ситуация держится именно так — без варианта «всё понемногу»?"
+            return {
+                "probe_type": "provocation_cards",
+                "question": question,
+                "why_this_split": (
+                    "Проверяется корень и ложный фасад: сначала выясняется механизм аномалии "
+                    "(откуда деньги, что за «рывок», где поломка выше по течению), а уже потом тема запроса."
+                ),
+                "target_hypothesis_ids": [hid for _, hid in facade_cards],
+                "options": [
+                    {
+                        "id": f"root_{index + 1}",
+                        "label": label,
+                        "target_hypothesis_ids": [hid],
+                        "linked_hypothesis_ids": [hid],
+                    }
+                    for index, (label, hid) in enumerate(facade_cards)
+                ],
+            }
+
+        # Эмпирика прежде метафор: зонд обязан проверить твёрдые факты — шаги и цифры,
         # а не психологические образы. Карточки жёсткие и проверяемые, без трюизмов.
-        empirical = step == 1 and not asked and _empirical_relevant(context)
+        empirical_asked = any("реальные шаги" in question for question in asked)
+        empirical = step <= 3 and not empirical_asked and _empirical_relevant(context)
         if empirical:
             targets = _empirical_targets(living)
             question = "Что из этого — правда про реальные шаги и цифры, без самооценок и планов?"
@@ -1275,7 +1306,46 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     }
 
 
-# Твёрдые факты вместо метафор: зонд 1 проверяет реальные шаги и цифры.
+# Карточки анти-фасадного зонда: проверяют механизм аномалии, а не житейскую очевидность.
+ANTI_FACADE_CARDS: tuple[str, ...] = (
+    "Доход ноль только на бумаге: деньги приходят из источника, который не назван",
+    "Сначала обрушилась база — деньги, здоровье или семья, — а не выбор темы",
+    "«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего",
+)
+
+
+def _anti_facade_cards(context: dict[str, Any], living: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Корневые карточки: привязка к аномалиям и срезу «корень», а не к теме запроса."""
+    anomalies = context.get("structural_anomalies") or []
+    root = [item for item in living if item.get("slice") == "root_anomaly_and_reframing"]
+    pool = root or living
+    if not anomalies and not root:
+        return []
+    labels: list[str] = []
+    for anomaly in anomalies:
+        text = str(anomaly.get("anomaly") or "").lower()
+        if "доход" in text and "нулев" in text:
+            labels.append("Доход ноль только на бумаге: деньги приходят из источника, который не назван")
+        elif "абстракт" in text or "рывок" in text:
+            labels.append("«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего")
+        elif "фундамент" in text or "истощ" in text:
+            labels.append("Сначала обрушилась база — деньги, здоровье или семья, — а не выбор темы")
+    for label in ANTI_FACADE_CARDS:
+        if len(labels) >= 3:
+            break
+        if label not in labels:
+            labels.append(label)
+    ordered: list[str] = []
+    for item in pool + [item for item in living if item not in pool]:
+        hid = str(item.get("id"))
+        if hid and hid not in ordered:
+            ordered.append(hid)
+    if len(ordered) < 3:
+        return []
+    return list(zip(labels[:3], ordered[:3]))
+
+
+# Твёрдые факты вместо метафор: зонд проверяет реальные шаги и цифры.
 EMPIRICAL_CARDS: tuple[str, ...] = (
     "Никому не показывал результат: проверки на реальных людях не было",
     "Показывал единицам, твёрдых цифр и отказов нет",

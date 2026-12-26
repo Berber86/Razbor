@@ -49,9 +49,9 @@ export function deltaTone(weight: number, previous: number): 'up' | 'down' | 'fl
 }
 
 /** Порог «фактор подтверждён» — тот же, что в бэкенде (weight_engine.CONFIRMED_THRESHOLD). */
-export const CONFIDENCE_CONFIRMED = 0.68
+export const CONFIDENCE_CONFIRMED = 0.72
 /** Порог отсечения — тот же, что в бэкенде (weight_engine.ELIMINATION_THRESHOLD). */
-export const CONFIDENCE_ELIMINATED = 0.15
+export const CONFIDENCE_ELIMINATED = 0.18
 
 export type ConfidenceTone = 'confirmed' | 'active' | 'eliminated'
 
