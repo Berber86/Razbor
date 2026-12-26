@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, status
 from . import config, store
 from .schemas import (
     DOSSIER_BLOCK_IDS,
+    DOSSIER_MANDATORY_BLOCK_IDS,
     CalibrateRequest,
     CalibrationAnswers,
     DossierGenerateRequest,
@@ -37,6 +38,7 @@ from .services import (
     context_gap_analyzer,
     dossier_flow,
     dossier_generator,
+    dossier_plan,
     info_gain_selector,
     llm_client,
     memory_consolidator,
@@ -172,6 +174,8 @@ def health() -> dict:
         "sessions_dir": str(config.SESSIONS_DIR),
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
         "dossier_block_ids": list(DOSSIER_BLOCK_IDS),
+        "dossier_mandatory_blocks": list(DOSSIER_MANDATORY_BLOCK_IDS),
+        "dossier_slice_signal_threshold": dossier_plan.SLICE_SIGNAL_THRESHOLD,
         "memory_layers": list(memory_flow.PROFILE_LAYERS),
         "profile_state_path": str(store.profile_state_path()),
         "profile_state_writable": os.access(store.profile_state_path().parent, os.W_OK)

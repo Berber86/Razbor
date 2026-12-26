@@ -362,6 +362,7 @@ export type DossierBlockId =
   | 'reality_vs_strategy'
   | 'self_deception'
   | 'hidden_context'
+  | 'failure_modes'
   | 'leverage_action'
 export type DossierStatus = 'pending' | 'ready'
 export type DossierFeedback = 'hit' | 'challenged'

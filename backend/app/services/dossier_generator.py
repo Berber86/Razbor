@@ -16,7 +16,6 @@ from pydantic import ConfigDict, model_validator
 
 from .. import config
 from ..schemas import (
-    DOSSIER_BLOCK_IDS,
     DOSSIER_BLOCK_TITLES,
     Agent4CrossExamOutput,
     Agent4DeepDiveOutput,
@@ -32,7 +31,7 @@ from ..schemas import (
     UserProfile,
     utc_now,
 )
-from . import llm_client, prompts
+from . import dossier_plan, llm_client, prompts
 
 CONTENT_LIMIT = 4000
 REPLY_LIMIT = 4000
@@ -43,8 +42,9 @@ class Agent4ContractError(RuntimeError):
     """Модель вернула досье или разбор, который нельзя привести к контракту."""
 
 
-def _model_for() -> type[Agent4DossierOutput]:
-    """Схема с жёстким набором блоков: ошибка валится внутри call_structured и уходит на ремонт-ретрай."""
+def _model_for(plan: list[str]) -> type[Agent4DossierOutput]:
+    """Схема с планом блоков этой сессии: ошибка валится в call_structured и уходит на ремонт-ретрай."""
+    expected = list(plan)
 
     class _DossierOutput(Agent4DossierOutput):
         model_config = ConfigDict(extra="ignore")
@@ -52,13 +52,18 @@ def _model_for() -> type[Agent4DossierOutput]:
         @model_validator(mode="after")
         def _check_blocks(self) -> "_DossierOutput":
             ids = [block.id for block in self.blocks]
-            if len(ids) != len(DOSSIER_BLOCK_IDS):
-                raise ValueError(f"нужно ровно {len(DOSSIER_BLOCK_IDS)} блоков, пришло {len(ids)}")
+            if len(ids) != len(expected):
+                raise ValueError(f"нужно ровно {len(expected)} блоков, пришло {len(ids)}")
             if len(set(ids)) != len(ids):
                 raise ValueError("блоки дублируются по id")
-            missing = [block_id for block_id in DOSSIER_BLOCK_IDS if block_id not in ids]
+            missing = [block_id for block_id in expected if block_id not in ids]
             if missing:
                 raise ValueError("не хватает блоков: " + ", ".join(missing))
+            extra = [block_id for block_id in ids if block_id not in expected]
+            if extra:
+                raise ValueError(
+                    "лишние блоки без сигнала Радара: " + ", ".join(extra) + " (не выдумывай психологию на пустом месте)"
+                )
             return self
 
     _DossierOutput.__name__ = "Agent4DossierOutput"
@@ -89,24 +94,34 @@ def _clean_refs(raw: list[str]) -> list[str]:
     return refs[:8]
 
 
-def _to_blocks(output: Agent4DossierOutput, fallback_refs: list[str]) -> list[DossierBlock]:
-    """Приводит блоки к каноническому порядку и подставляет заголовки, если модель их потеряла."""
+def _to_blocks(
+    output: Agent4DossierOutput,
+    plan: list[str],
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+) -> list[DossierBlock]:
+    """Приводит блоки к плану сессии, подставляет заголовки и переводит ссылки в человеческие ярлыки."""
     by_id = {block.id: block for block in output.blocks}
+    fallback_refs = dossier_plan.fallback_evidence_refs(swarm, history)
     blocks: list[DossierBlock] = []
-    for block_id in DOSSIER_BLOCK_IDS:
+    for block_id in plan:
         source = by_id.get(block_id)
         if source is None:  # страховка: схема уже проверила наличие, но пусть будет явно
             raise Agent4ContractError(f"в досье нет обязательного блока {block_id}")
         content = _clean_text(source.content, CONTENT_LIMIT)
         if len(content) < 120:
             raise Agent4ContractError(f"блок {block_id} слишком пустой ({len(content)} знаков)")
-        refs = _clean_refs(source.evidence_refs)
+        refs = dossier_plan.humanize_evidence_refs(
+            _clean_refs(source.evidence_refs), context, profile, swarm, history
+        )
         blocks.append(
             DossierBlock(
-                id=block_id,
+                id=block_id,  # type: ignore[arg-type]
                 title=_clean_title(source.title, DOSSIER_BLOCK_TITLES[block_id]),
                 content=content,
-                # пустой список тегов ломал бы контракт: подставляем проверяемую ссылку на верх роя
+                # пустой список тегов ломал бы контракт: подставляем проверяемый человеческий ярлык
                 evidence_refs=refs or fallback_refs,
                 feedback=None,
                 interactions=[],
@@ -136,8 +151,9 @@ def generate(
     swarm_note: str = "",
     settings: LLMSettings | None = None,
 ) -> tuple[list[DossierBlock], LLMRunInfo, str]:
-    """Собирает досье из пяти блоков. Возвращает (блоки, метаданные вызова, заметку стратега)."""
-    model = _model_for()
+    """Собирает досье по плану блоков (3–5). Возвращает (блоки, метаданные вызова, заметку стратега)."""
+    plan = dossier_plan.block_plan(swarm, profile)
+    model = _model_for(plan)
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("dossier"),
         user_prompt=prompts.agent4_dossier_user_prompt(context, profile, swarm, history, diagnosis, swarm_note),
@@ -148,10 +164,7 @@ def generate(
         max_tokens=config.agent4_max_tokens(),
     )
     output = Agent4DossierOutput.model_validate(result.data)
-    fallback_refs = [f"гипотеза.{item.id}" for item in swarm if item.status == "alive"][:1]
-    if not fallback_refs and history:
-        fallback_refs = [f"зонд.{history[-1].step}"]
-    blocks = _to_blocks(output, fallback_refs or ["диагностика"])
+    blocks = _to_blocks(output, plan, context, profile, swarm, history)
     note = re.sub(r"\s+", " ", output.strategist_note.strip())[:300]
     return blocks, _run_info(result), note
 

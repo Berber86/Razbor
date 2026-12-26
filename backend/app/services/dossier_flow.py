@@ -115,6 +115,11 @@ def react_to_block(
         raise DossierMissing("Досье ещё не собрано: сначала вызови /dossier/generate.")
     if block_id not in DOSSIER_BLOCK_IDS:
         raise DossierBlockNotFound(f"Неизвестный блок досье: {block_id}")
+    if block_id not in {block.id for block in session.dossier.blocks}:
+        # блок существует в модели, но в этой сессии его нет: срез не подтвердился Радаром
+        raise DossierBlockNotFound(
+            f"Блока {block_id} нет в этом досье: он не генерировался, потому что срез не подтверждён."
+        )
     context = _context(session)
     block = session.dossier.block(block_id)
     note = (user_note or "").strip() or None

@@ -135,6 +135,7 @@ def _profile_facts(
                         parameter_id=f"profile_{known.source_id}",
                         answers=[known.fact],
                         source="profile",
+                        signal_source="PROFILE_RECORD",
                         answered=True,
                         note=f"взято из профиля ({known.source_id}), пользователь не переспрашивается",
                     )
@@ -188,6 +189,7 @@ def _calibration_constraints(
                     parameter_id=group.id,
                     answers=labels,
                     source="calibration",
+                    signal_source="APPROXIMATE_UI_CHIP",
                     answered=True,
                 )
             )
@@ -200,6 +202,7 @@ def _calibration_constraints(
                     parameter_id=group.id,
                     answers=[],
                     source="calibration",
+                    signal_source="APPROXIMATE_UI_CHIP",
                     answered=False,
                     status="not_provided",
                     note=(
@@ -233,6 +236,7 @@ def _open_answers(
                 answer=answer,
                 probes=question.why_this_stings,
                 read=read,
+                signal_source="VERBATIM_USER_FACT",
             )
         )
     return result

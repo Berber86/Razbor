@@ -65,8 +65,12 @@ DossierBlockId = Literal[
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "failure_modes",
     "leverage_action",
 ]
+# Источник сигнала: грубый UI-чипс или дословный факт пользователя.
+# Чипс — это тег из предложенных вариантов, а не прямая речь: свободный текст его уточняет.
+SignalSource = Literal["APPROXIMATE_UI_CHIP", "VERBATIM_USER_FACT", "PROFILE_RECORD"]
 DossierStatus = Literal["pending", "ready"]
 DossierFeedback = Literal["hit", "challenged"]
 DossierAction = Literal["hit", "deep_dive", "challenge"]
@@ -74,18 +78,22 @@ DossierInteractionType = Literal["challenge", "deep_dive"]
 # вердикт кросс-экзамена: сопротивление пользователя или промах модели
 CrossExamMode = Literal["resistance", "model_miss"]
 
+# Все возможные блоки досье (3–5 в сессии выбирает план по сигналу Радара)
 DOSSIER_BLOCK_IDS: tuple[str, ...] = (
     "verdict",
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "failure_modes",
     "leverage_action",
 )
+DOSSIER_MANDATORY_BLOCK_IDS: tuple[str, ...] = ("verdict", "reality_vs_strategy", "leverage_action")
 DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "verdict": "Вердикт: истинный источник боли",
     "reality_vs_strategy": "Конфликт реальности и стратегии",
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
+    "failure_modes": "Риски срыва рычага",
     "leverage_action": "Стратегический рычаг",
 }
 
@@ -441,6 +449,13 @@ class ConstraintEntry(BaseModel):
     parameter_id: str
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
     source: Literal["calibration", "profile"]
+    signal_source: SignalSource = Field(
+        default="APPROXIMATE_UI_CHIP",
+        description=(
+            "APPROXIMATE_UI_CHIP — огрублённый выбор из готовых вариантов; PROFILE_RECORD — запись профиля. "
+            "Дословный текст пользователя приходит отдельно с VERBATIM_USER_FACT и уточняет чипс."
+        ),
+    )
     answered: bool = True
     status: Literal["confirmed", "not_provided"] = "confirmed"
     note: str | None = None
@@ -462,6 +477,10 @@ class OpenAnswerRead(BaseModel):
     answer: str | None = None
     probes: str
     read: str
+    signal_source: SignalSource = Field(
+        default="VERBATIM_USER_FACT",
+        description="Ответ своими словами — дословный факт, он сильнее любого чипса",
+    )
 
 
 NOT_PROVIDED_STATUS = "NOT_PROVIDED_BY_USER"
@@ -952,12 +971,15 @@ class Agent4Block(BaseModel):
     evidence_refs: list[str] = Field(
         min_length=1,
         max_length=8,
-        description="Короткие ссылки на факты: калибровка.deadline, профиль.contradictions_and_defenses.C1, зонд.2, гипотеза.H03",
+        description=(
+            "Короткие человеческие ярлыки на русском: «Фактор: нет даты решения», «Обязательства: ипотека 41 000 ₽», "
+            "«Зонд 4: воронка 30/15/3», «Обстоятельство: мать требует помощи». Технические ключи запрещены."
+        ),
     )
 
 
 class Agent4DossierOutput(BaseModel):
-    """Контракт Агента 4 в режиме синтеза досье. Пять блоков проверяет фабрика схемы."""
+    """Контракт Агента 4 в режиме синтеза досье. Набор блоков (3–5) проверяет фабрика схемы."""
 
     model_config = ConfigDict(extra="ignore")
 

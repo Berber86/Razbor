@@ -26,6 +26,7 @@ from ..schemas import (
     UserProfile,
 )
 from ..store import profile_as_prompt_json
+from . import dossier_plan
 
 
 def agent1_system_prompt() -> str:
@@ -84,6 +85,55 @@ def _with_schema(base: str, schema: dict, title: str = "JSON SCHEMA (verbatim)")
     )
 
 
+SIGNAL_SOURCE_RULE = (
+    "APPROXIMATE_UI_CHIP — это огрублённый тег из готовых вариантов, а не прямая речь. "
+    "VERBATIM_USER_FACT — слова самого пользователя (запрос, открытый ответ, свободный текст в зонде). "
+    "Если VERBATIM_USER_FACT расходится с ранее выбранным APPROXIMATE_UI_CHIP, это refinement грубого тега: "
+    "не ложь, не занижение собственных достижений и не психологическое противоречие. "
+    "В выводе используй уточнённый факт; на чипсе нельзя строить обвинение в самообмане."
+)
+
+
+def signal_sources_payload(context: FinalContextPayload, history: list[ProbeStep] | None = None) -> str:
+    """Явная маркировка источника каждого факта: чипс калибровки vs дословные слова пользователя."""
+    chips = [
+        {"parameter": c.parameter, "answer": c.answers, "source": "APPROXIMATE_UI_CHIP"}
+        for c in context.confirmed_constraints
+        if c.source == "calibration" and c.answered
+    ]
+    profile_records = [
+        {"parameter": c.parameter, "answer": c.answers, "source": "PROFILE_RECORD"}
+        for c in context.confirmed_constraints
+        if c.source == "profile" and c.answered
+    ]
+    verbatim: list[dict] = [
+        {
+            "kind": "open_answer",
+            "question": item.question,
+            "text": item.answer,
+            "source": "VERBATIM_USER_FACT",
+        }
+        for item in context.open_answers
+        if item.answer
+    ]
+    for step in history or []:
+        if step.answer.free_text.strip():
+            verbatim.append(
+                {
+                    "kind": "probe_free_text",
+                    "step": step.step,
+                    "text": step.answer.free_text.strip(),
+                    "source": "VERBATIM_USER_FACT",
+                }
+            )
+    payload = {
+        "approximate_ui_chips": chips,
+        "verbatim_user_facts": verbatim,
+        "profile_records": profile_records,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def agent2_system_prompt() -> str:
     base = _read_prompt(config.AGENT2_PROMPT_FILE, "agent 2")
     return _with_schema(base, Agent2Output.model_json_schema())
@@ -115,6 +165,8 @@ def agent2_user_prompt(
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
+        f"{signal_sources_payload(context)}\n\n"
         "## ПАРАМЕТРЫ РОЯ\n"
         f"total_count: {total_count}\n"
         f"per_slice: {per_slice}\n\n"
@@ -127,6 +179,7 @@ def agent2_user_prompt(
         "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
         "Уверенности независимы: initial_priority задаёт только стартовую вероятность фактора (25–60%), "
         "сумма по рою к 100% не нормируется — не бойся, что несколько версий окажутся сильными одновременно. "
+        f"{SIGNAL_SOURCE_RULE} "
         "Верни только JSON по схеме."
     )
 
@@ -227,6 +280,8 @@ def agent3_probe_user_prompt(
         f"{_history_as_prompt_json(history)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
+        f"{signal_sources_payload(context, history)}\n\n"
         "## ГРАНИЦЫ ЦИКЛА\n"
         f"step: {step}\n"
         f"min_probes: {min_probes}\n"
@@ -239,6 +294,7 @@ def agent3_probe_user_prompt(
         "Карточки без трюизмов: каждая обязана проверять конкретную причину или механизм, а не банальность. "
         "Если активных много и они в зоне неопределённости — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
+        f"{SIGNAL_SOURCE_RULE} "
         "Не повторяй вопросы из истории. Открытые вопросы запрещены. Верни только JSON по схеме режима probe."
     )
 
@@ -270,6 +326,8 @@ def agent3_verdicts_user_prompt(
         f"{json.dumps(not_chosen, ensure_ascii=False)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
+        f"{signal_sources_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## ВЫЧЕРКНУТЫЕ ГИПОТЕЗЫ (JSON): support-вердикт реабилитирует, если новый факт доказывает именно её\n"
@@ -285,6 +343,7 @@ def agent3_verdicts_user_prompt(
         "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
         "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. "
         "Штрафы только внутри этого зонда: гипотезы, которые в зонде не участвовали, получают neutral. "
+        f"{SIGNAL_SOURCE_RULE} "
         "Если свободный ответ содержит существенно новый эмпирический факт (числа, реальные шаги, реакция рынка) — "
         "переоцени ВСЕ живые гипотезы строго относительно этого факта и верни `mutated_hypotheses`: 0–2 новые версии "
         "под новую картину (стартовую уверенность посчитает бэкенд). Без нового факта список мутаций пустой. "
@@ -312,11 +371,51 @@ def agent4_system_prompt(mode: str = "dossier") -> str:
     return _with_schema(base, model.model_json_schema(), title=f"JSON SCHEMA (режим {mode})")
 
 
-def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
-    """Верх роя для досье: победители и вес скрытого среза. Снятые версии идут отдельным тегом."""
+def _dossier_swarm_payload(
+    swarm: list[SwarmHypothesis],
+    note: str = "",
+    profile: UserProfile | None = None,
+) -> str:
+    """Иерархия правды Радара для Агента 4.
+
+    ``CONFIRMED_FACTORS`` — единственная основа диагноза (confirmed, а при их отсутствии —
+    живые с уверенностью >= 0.55). ``EXCLUDED_HYPOTHESES`` приходят отдельным строгим тегом.
+    """
+    facts = dossier_plan.confirmed_factors(swarm)
+    fact_ids = {h.id for h in facts}
     living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
-    hidden = [h for h in living if h.slice == "hidden_context_and_payoff"]
+    others = [h for h in living if h.id not in fact_ids]
+    winners = (facts + others)[:3]
+    slices = {}
+    for slice_name in (
+        "reality_and_resources",
+        "strategy_and_mechanics",
+        "attribution_and_illusions",
+        "hidden_context_and_payoff",
+    ):
+        slices[slice_name] = {
+            "max_confidence": round(dossier_plan.slice_peak(swarm, slice_name), 4),
+            "confirmed_factors": len([h for h in facts if h.slice == slice_name]),
+        }
     payload = {
+        "CONFIRMED_FACTORS": [
+            {
+                "id": h.id,
+                "slice": h.slice,
+                "title": h.title,
+                "description": h.description,
+                "confidence": round(h.weight, 4),
+                "status": h.status,
+                "is_mutated": h.is_mutated,
+                "profile_anchor": h.profile_anchor,
+            }
+            for h in facts
+        ],
+        "confirmed_factor_ids": sorted(fact_ids),
+        "OTHER_LIVING": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "confidence": round(h.weight, 4)} for h in others[:6]
+        ],
+        # верх для коротких блоков и цитат: подтверждённые факторы идут первыми
         "winners": [
             {
                 "id": h.id,
@@ -328,25 +427,15 @@ def _dossier_swarm_payload(swarm: list[SwarmHypothesis], note: str = "") -> str:
                 "profile_anchor": h.profile_anchor,
                 "is_mutated": h.is_mutated,
             }
-            for h in living[:3]
+            for h in winners
         ],
-        # подтверждённых факторов может быть несколько и в разных срезах: досье обязано их видеть все
-        "confirmed_factors": [
-            {
-                "id": h.id,
-                "slice": h.slice,
-                "title": h.title,
-                "confidence": round(h.weight, 4),
-            }
-            for h in sorted((h for h in living if h.status in ("confirmed", "winner")), key=lambda h: h.weight, reverse=True)
+        "SLICE_STRENGTH": slices,
+        "attribution_max_confidence": round(dossier_plan.slice_peak(swarm, "attribution_and_illusions"), 4),
+        "hidden_context_max_confidence": round(dossier_plan.slice_peak(swarm, "hidden_context_and_payoff"), 4),
+        "hidden_context_confirmed": slices["hidden_context_and_payoff"]["confirmed_factors"],
+        "hidden_context_eliminated": not [
+            h for h in swarm if h.slice == "hidden_context_and_payoff" and h.status != "eliminated"
         ],
-        "other_living": [
-            {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)} for h in living[3:8]
-        ],
-        "hidden_context_weight_share": round(sum(h.weight for h in hidden), 4),  # легаси-ключ
-        "hidden_context_max_confidence": round(max((h.weight for h in hidden), default=0.0), 4),
-        "hidden_context_confirmed": len([h for h in hidden if h.status in ("confirmed", "winner")]),
-        "hidden_context_eliminated": bool(hidden) and all(h.status == "eliminated" for h in hidden),
         "swarm_note": note,
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -406,18 +495,31 @@ def _dossier_inputs(
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
-        "## РОЙ: ВЕРХ (JSON)\n"
-        f"{_dossier_swarm_payload(swarm, swarm_note)}\n\n"
+        "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)\n"
+        f"{_dossier_swarm_payload(swarm, swarm_note, profile)}\n\n"
         f"{_excluded_hypotheses_block(swarm)}"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
         "Пропуск калибровки — это отсутствие данных, а не доказанный ноль: нельзя писать «денег нет», "
         "«срока нет», «подушки нет» и нельзя достраивать значение за пользователя.\n\n"
+        "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс калибровки — грубый тег, свободный текст — факт и уточнение\n"
+        f"{signal_sources_payload(context, history)}\n\n"
+        f"## ПРАВИЛО УТОЧНЕНИЯ\n{SIGNAL_SOURCE_RULE}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
         f"{_dossier_history_payload(history)}\n\n"
         "## ДИАГНОСТИКА (JSON)\n"
         f"{json.dumps(diagnosis_payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
     )
+
+
+BLOCK_GOALS: dict[str, str] = {
+    "verdict": "корневая сборка ТОЛЬКО из CONFIRMED_FACTORS и подтверждённых фактов реальности",
+    "reality_vs_strategy": "твёрдые числа, ограничения, экономика/воронка, проверка допущений",
+    "self_deception": "искажения и петля «действия против цели» — только при сигнале среза",
+    "hidden_context": "вторичная выгода и скрытый перенос — только при подтверждённом срезе",
+    "failure_modes": "2–3 реальных узких места, где сломается план из leverage_action, и подстраховка",
+    "leverage_action": "1–2 конкретных хода, 48-часовой тест и цена бездействия",
+}
 
 
 def agent4_dossier_user_prompt(
@@ -430,23 +532,46 @@ def agent4_dossier_user_prompt(
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
-    order = " → ".join(f"`{block_id}`" for block_id in DOSSIER_BLOCK_IDS)
+    plan = dossier_plan.block_plan(swarm, profile)
+    plan_lines = "\n".join(
+        f"{index:02d}. `{block_id}` — {BLOCK_GOALS.get(block_id, block_id)}"
+        for index, block_id in enumerate(plan, start=1)
+    )
     return (
         "## РЕЖИМ\n\ndossier\n\n"
         f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
-        "## ОБЯЗАТЕЛЬНЫЙ ПОРЯДОК БЛОКОВ\n"
-        f"{order}\n\n"
+        f"## БЛОКИ ЭТОЙ СЕССИИ (ровно {len(plan)}, строго в этом порядке)\n"
+        f"{plan_lines}\n\n"
+        "## ЧЕГО В ЭТОЙ СЕССИИ НЕТ\n"
+        f"{_absent_blocks_note(plan)}\n\n"
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
         "Пиши только во втором лице: «ты», «твой», «тебе». Слова «человек», «пользователь», «клиент», "
-        "«он/она» о собеседнике запрещены. Пять блоков — пять разных зон ответственности: ни один тезис "
+        "«он/она» о собеседнике запрещены. Верни ровно те блоки, что перечислены выше, — ни больше, ни меньше: "
+        "отсутствующие блоки не заменяются заглушками и водой. Блоки — разные зоны ответственности: ни один тезис "
         "и ни одна цитата не повторяются между блоками, одна и та же дословная цитата допустима один раз "
-        "на всё досье. Верх роя — единственный источник диагноза; содержимое EXCLUDED_HYPOTHESES не "
-        "упоминается ни в каком виде. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
-        "Если срез hidden_context отсеялся — скажи это прямо, не выдумывай вторичную выгоду. "
+        "на всё досье. Основа диагноза — CONFIRMED_FACTORS: главный вердикт и причинно-следственные связи "
+        "строятся только на них и на подтверждённых фактах реальности. EXCLUDED_HYPOTHESES не упоминаются ни "
+        "в каком виде и никогда не становятся центральной идеей досье, даже если похожая формулировка мелькала "
+        "в сырых ответах зондов. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
+        "Карточки и чипсы калибровки — огрублённые теги: свободный текст их уточняет, и это не самообман. "
         "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
+        "evidence_refs — короткие человеческие ярлыки на русском («Фактор: нет даты решения», "
+        "«Обязательства: ипотека 41 000 ₽», «Зонд 4: воронка 30/15/3»): технические ключи вида "
+        "калибровка.demand_signal, гипотеза.H03, отсечено.H06 запрещены. "
         "Верни только JSON по схеме режима dossier."
+    )
+
+
+def _absent_blocks_note(plan: list[str]) -> str:
+    absent = [block_id for block_id in DOSSIER_BLOCK_IDS if block_id not in plan]
+    if not absent:
+        return "ничего не пропущено"
+    labels = ", ".join(f"`{block_id}`" for block_id in absent)
+    return (
+        f"{labels} — срез не подтверждён Радаром, поэтому блок не нужен. Не выдумывай психологическую драму "
+        "и не пиши «здесь пусто»: если срез не сработал, его просто нет в досье."
     )
 
 
@@ -639,6 +764,9 @@ def agent5_user_prompt(
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
+        f"{signal_sources_payload(context, history)}\n\n"
+        f"## ПРАВИЛО УТОЧНЕНИЯ\n{SIGNAL_SOURCE_RULE}\n\n"
         "Пропуск калибровки нельзя консолидировать в факт: «подушки нет», «денег ноль», «срока нет» — "
         "это фантом, а не наблюдение. Факт из пропуска возможен только тогда, когда пользователь сам "
         "написал об этом словами в запросе или в свободных ответах.\n\n"
@@ -661,5 +789,6 @@ def agent5_user_prompt(
         "из расхождения «декларируемая цель vs отсутствие шагов», а не из формулировки карточки зонда. "
         "Реакция `resistance` подтверждает защиту, `model_miss` — обновляет факт. "
         "`hit` — подтверждение, а не повод для новой записи. Устаревшее не удаляй без прямого факта. "
+        "Расхождение чипса и свободного текста — не противоречие пользователя: это уточнение грубого тега. "
         "Верни только JSON по схеме MemoryPatch."
     )

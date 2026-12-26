@@ -10,7 +10,17 @@ from backend.app.schemas import DOSSIER_BLOCK_IDS, Agent4CrossExamOutput, Sessio
 from backend.app.services import prompts
 from backend.tests.conftest import CAREER_QUERY
 
-BLOCK_IDS = list(DOSSIER_BLOCK_IDS)
+MANDATORY_IDS = ["verdict", "reality_vs_strategy", "leverage_action"]
+
+
+def _assert_adaptive_blocks(ids: list[str]) -> None:
+    """Набор блоков адаптивный: 3–5 блоков, обязательные на месте, психология — только по сигналу."""
+    assert 3 <= len(ids) <= 5, ids
+    assert len(set(ids)) == len(ids), ids
+    assert ids[-1] == "leverage_action", ids
+    assert [block_id for block_id in ids if block_id in MANDATORY_IDS] == MANDATORY_IDS
+    assert all(block_id in DOSSIER_BLOCK_IDS for block_id in ids), ids
+    assert ("hidden_context" in ids) != ("failure_modes" in ids), ids
 
 
 def _prepare(client, query: str = CAREER_QUERY) -> dict:
@@ -95,7 +105,7 @@ def test_dossier_generates_five_blocks_and_persists(client):
     assert dossier["status"] == "ready"
     assert payload["stage"] == "dossier_ready"
     assert payload["cached"] is False
-    assert [block["id"] for block in dossier["blocks"]] == BLOCK_IDS
+    _assert_adaptive_blocks([block["id"] for block in dossier["blocks"]])
     assert dossier["strategist_note"]
 
     for block in dossier["blocks"]:
@@ -109,7 +119,7 @@ def test_dossier_generates_five_blocks_and_persists(client):
 
     stored = SessionFile.model_validate_json((client.sessions_dir / f"{session_id}.json").read_text(encoding="utf-8"))
     assert stored.dossier is not None and stored.dossier.status == "ready"
-    assert len(stored.dossier.blocks) == 5
+    assert 3 <= len(stored.dossier.blocks) <= 5
     assert stored.stage == "dossier_ready"
 
 
@@ -248,7 +258,7 @@ def test_dossier_generate_from_client_snapshot(client):
     (client.sessions_dir / f"{session_id}.json").unlink()
 
     payload = _generate(client, session_id, snapshot=stored)
-    assert [block["id"] for block in payload["dossier"]["blocks"]] == BLOCK_IDS
+    _assert_adaptive_blocks([block["id"] for block in payload["dossier"]["blocks"]])
     assert (client.sessions_dir / f"{session_id}.json").exists()
 
     restored = client.get(f"/api/session/{session_id}").json()
@@ -261,7 +271,7 @@ def test_agent4_prompts_cover_three_modes():
     deep_dive = prompts.agent4_system_prompt("deep_dive")
     challenge = prompts.agent4_system_prompt("challenge")
 
-    for block_id in BLOCK_IDS:
+    for block_id in DOSSIER_BLOCK_IDS:
         assert block_id in dossier
     assert "JSON SCHEMA" in dossier
     # анти-подхалимское правило и оба вердикта обязаны быть в промпте кросс-экзамена
