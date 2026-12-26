@@ -279,10 +279,14 @@ class LifeNuanceView(BaseModel):
         return cls(**nuance.model_dump(), is_expired=nuance.is_expired(now))
 
 
+ProfileMode = Literal["demo", "fresh"]
+
+
 class ProfileView(BaseModel):
     """Все четыре слоя для «Рентгена профиля» + актуальность фактов."""
 
     schema_version: str
+    mode: ProfileMode = "demo"
     user_id: str
     updated_at: datetime | None = None
     note: str | None = None
@@ -292,10 +296,16 @@ class ProfileView(BaseModel):
     blind_spots: list[BlindSpot] = Field(default_factory=list)
 
     @classmethod
-    def from_profile(cls, profile: UserProfile, now: datetime | None = None) -> "ProfileView":
+    def from_profile(
+        cls,
+        profile: UserProfile,
+        now: datetime | None = None,
+        mode: str = "demo",
+    ) -> "ProfileView":
         moment = now or utc_now()
         return cls(
             schema_version=profile.schema_version,
+            mode="fresh" if mode == "fresh" else "demo",
             user_id=profile.user_id,
             updated_at=profile.updated_at,
             note=profile.note,
@@ -686,6 +696,8 @@ class SessionFile(BaseModel):
     dossier: "Dossier | None" = None
     # ── Итерация 4 ──
     memory_consolidation: "MemoryConsolidation | None" = None
+    # Режим памяти фиксируется на старте сессии: демо-профиль или чистый лист нового пользователя.
+    profile_mode: ProfileMode = "demo"
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -723,6 +735,8 @@ class SessionSnapshot(BaseModel):
     initial_extraction: InitialExtraction
     calibration_schema: CalibrationSchema
     llm: LLMRunInfo | None = None
+    # режим памяти фиксируется вместе со снимком, иначе холодный инстанс уведёт сессию в демо-профиль
+    profile_mode: ProfileMode = "demo"
 
 
 class CalibrateRequest(BaseModel):
@@ -755,6 +769,7 @@ class StartSessionResponse(BaseModel):
     initial_extraction: InitialExtraction
     calibration_schema: CalibrationSchema
     profile_summary: ProfileSummary
+    profile_mode: ProfileMode = "demo"
     llm: LLMRunInfo
 
 
@@ -1187,3 +1202,11 @@ class ProfileItemResponse(BaseModel):
     item_id: str | None = None
     layer: MemoryLayer | None = None
     message: str | None = None
+
+
+class ProfileModeResponse(BaseModel):
+    """Ответ на сброс/переключение режима памяти."""
+
+    profile: ProfileView
+    mode: ProfileMode
+    message: str

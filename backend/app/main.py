@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, store
 from .api import router as api_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +38,19 @@ app = FastAPI(
     description="Приём запроса, первичный разбор Агентом 1 и блиц-калибровка контекста.",
     lifespan=lifespan,
 )
+
+@app.middleware("http")
+async def profile_mode_middleware(request, call_next):
+    """Режим памяти приходит заголовком X-Razbor-Profile-Mode и живёт в контексте запроса.
+
+    demo — демонстрационный профиль с тестовыми фактами, fresh — чистый лист нового пользователя.
+    """
+    token = store.use_profile_mode(request.headers.get("x-razbor-profile-mode"))
+    try:
+        return await call_next(request)
+    finally:
+        store.reset_profile_mode(token)
+
 
 app.add_middleware(
     CORSMiddleware,

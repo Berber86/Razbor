@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ProfileMode } from '../lib/profile-mode'
+import { profileModeMeta } from '../lib/profile-mode'
 import type { Health } from '../types'
 
 const EXAMPLES = [
@@ -13,10 +15,19 @@ interface Props {
   health: Health | null
   busy: boolean
   initialQuery: string
+  profileMode: ProfileMode
+  onSwitchProfileMode: (mode: ProfileMode) => void
   onSubmit: (query: string) => void
 }
 
-export function InputScreen({ health, busy, initialQuery, onSubmit }: Props) {
+export function InputScreen({
+  health,
+  busy,
+  initialQuery,
+  profileMode,
+  onSwitchProfileMode,
+  onSubmit,
+}: Props) {
   const [value, setValue] = useState(initialQuery)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -42,6 +53,30 @@ export function InputScreen({ health, busy, initialQuery, onSubmit }: Props) {
         <p className="screen__lede">
           1–3 предложения, без предысторий. Чем меньше воды, тем точнее вопросы.
         </p>
+      </div>
+
+      <div className={`mode-note mode-note--${profileMode}`}>
+        <span className="mode-note__tag">{profileModeMeta(profileMode).label}</span>
+        {profileMode === 'fresh' ? (
+          <>
+            Память пуста: агенты не знают о вас ни одного факта и будут спрашивать с нуля. Всё, что поймут в сессиях,
+            останется в этом профиле — его видно в «Рентгене профиля».
+          </>
+        ) : (
+          <>
+            Сейчас агенты видят тестовый профиль <code>u_test_001</code>: ипотека, сгоревший оффер, мать в Твери и другие
+            чужие факты. Для реальной работы переключите память на «чистый».
+          </>
+        )}
+        <button
+          type="button"
+          className="mode-note__switch"
+          disabled={busy}
+          onClick={() => onSwitchProfileMode(profileMode === 'fresh' ? 'demo' : 'fresh')}
+        >
+          {profileMode === 'fresh' ? 'показать демо-профиль' : 'перейти на чистый лист'}
+        </button>
+        <span className="mode-note__hint">ключ, провайдер и модель — кнопка ⚿ в шапке</span>
       </div>
 
       <div className="field">
@@ -101,7 +136,8 @@ export function InputScreen({ health, busy, initialQuery, onSubmit }: Props) {
         агент 1 — context_gap_analyzer ·{' '}
         {health ? (
           <>
-            режим {health.llm_mode === 'mock' ? 'MOCK LLM (без сети)' : 'LIVE LLM'} · профиль{' '}
+            режим {health.llm_mode === 'mock' ? 'MOCK LLM (без сети)' : 'LIVE LLM'} · память{' '}
+            {profileMode === 'fresh' ? 'чистый лист' : 'демо'}:{' '}
             {health.profile_loaded ? health.profile_user_id : 'не найден'}
           </>
         ) : (

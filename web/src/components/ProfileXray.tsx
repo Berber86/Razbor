@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from '../api'
+import type { ProfileMode } from '../types'
 import type {
   BlindSpot,
   BlindSpotStatus,
@@ -14,7 +15,10 @@ import type {
 
 interface Props {
   open: boolean
+  mode: ProfileMode
   onClose: () => void
+  /** после сброса памяти App сбрасывает текущую сессию: старые диффы больше не актуальны */
+  onProfileReset: () => void
 }
 
 const CATEGORY_LABEL: Record<LifeCategory, string> = {
@@ -64,7 +68,7 @@ function errorText(unknown: unknown): string {
  * «Рентген профиля»: прозрачный доступ ко всем четырём слоям памяти.
  * Любая правка сразу пишется в профиль (PATCH/DELETE/POST) и возвращается новым снимком.
  */
-export function ProfileXray({ open, onClose }: Props) {
+export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
   const [profile, setProfile] = useState<ProfileView | null>(null)
   const [tab, setTab] = useState<MemoryLayer>('life_nuances')
   const [loading, setLoading] = useState(false)
@@ -81,6 +85,28 @@ export function ProfileXray({ open, onClose }: Props) {
   const [newCategory, setNewCategory] = useState<LifeCategory>('finance')
   const [newImpact, setNewImpact] = useState<ImpactWeight>('high')
   const [newTtl, setNewTtl] = useState('')
+  const [confirmReset, setConfirmReset] = useState(false)
+
+  const resetMemory = async () => {
+    if (!confirmReset) {
+      setConfirmReset(true)
+      return
+    }
+    setConfirmReset(false)
+    setBusyId('reset')
+    setError(null)
+    setNotice(null)
+    try {
+      const result = await api.resetProfile()
+      setProfile(result.profile)
+      setNotice(result.message)
+      onProfileReset()
+    } catch (unknown) {
+      setError(errorText(unknown))
+    } finally {
+      setBusyId(null)
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -99,6 +125,7 @@ export function ProfileXray({ open, onClose }: Props) {
       setNotice(null)
       setEditingId(null)
       setAdding(false)
+      setConfirmReset(false)
       void load()
     }
   }, [open, load])
@@ -255,6 +282,9 @@ export function ProfileXray({ open, onClose }: Props) {
             </p>
           </div>
           <div className="xray__head-side">
+            <span className={`badge ${mode === 'fresh' ? 'badge--live' : 'badge--warn'}`}>
+              {mode === 'fresh' ? 'чистый лист' : 'демо-профиль'}
+            </span>
             <span className="badge badge--ghost">
               обновлено {dateLabel(profile?.updated_at ?? null)}
             </span>
@@ -291,6 +321,13 @@ export function ProfileXray({ open, onClose }: Props) {
               закрыть
             </button>
           </div>
+        )}
+
+        {mode === 'fresh' && (
+          <p className="xray__mode-note">
+            Это память нового пользователя: чужих фактов здесь нет. Всё, что появится ниже, — из ваших собственных сессий;
+            пустой профиль означает, что агенты пока ничего о вас не знают и будут спрашивать.
+          </p>
         )}
 
         <div className="xray__body">
@@ -561,9 +598,26 @@ export function ProfileXray({ open, onClose }: Props) {
             Профиль обновляется автоматически после каждой сессии (Агент 5). Здесь — ручная правка: она имеет приоритет над
             выводами системы.
           </span>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => void load()} disabled={loading}>
-            {loading ? 'обновляю…' : 'обновить'}
-          </button>
+          <div className="xray__foot-actions">
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => void load()} disabled={loading}>
+              {loading ? 'обновляю…' : 'обновить'}
+            </button>
+            <button
+              type="button"
+              className={`btn btn--small ${confirmReset ? 'btn--danger' : 'btn--ghost'}`}
+              disabled={busyId === 'reset'}
+              onClick={() => void resetMemory()}
+              title={mode === 'fresh' ? 'Создать пустой профиль заново' : 'Вернуть демо-профиль к seed-файлу'}
+            >
+              {busyId === 'reset'
+                ? 'сбрасываю…'
+                : confirmReset
+                  ? 'точно сбросить?'
+                  : mode === 'fresh'
+                    ? 'сбросить чистый профиль'
+                    : 'вернуть демо-профиль'}
+            </button>
+          </div>
         </footer>
       </section>
     </div>

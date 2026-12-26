@@ -146,6 +146,20 @@ export interface Health {
   providers?: string[]
   profile_loaded: boolean
   profile_user_id: string | null
+  profile_mode?: ProfileMode
+  profile_modes?: Record<
+    ProfileMode,
+    {
+      state_path: string
+      exists: boolean
+      writable?: boolean
+      loaded?: boolean
+      user_id?: string
+      traits_count?: number
+      current_facts_count?: number
+      blind_spots_count?: number
+    }
+  >
   sessions_dir: string
   stage: string
 }
@@ -251,6 +265,7 @@ export interface StartResponse {
   initial_extraction: InitialExtraction
   calibration_schema: CalibrationSchema
   profile_summary: ProfileSummary
+  profile_mode?: ProfileMode
   llm: LlmRunInfo
 }
 
@@ -384,6 +399,7 @@ export interface SessionFile {
   diagnosis_summary?: DiagnosisSummary | null
   dossier?: Dossier | null
   memory_consolidation?: MemoryConsolidation | null
+  profile_mode?: ProfileMode
   events: SessionEvent[]
 }
 
@@ -394,6 +410,7 @@ export interface SessionSnapshot {
   initial_extraction: InitialExtraction
   calibration_schema: CalibrationSchema
   llm: LlmRunInfo | null
+  profile_mode?: ProfileMode
 }
 
 export interface CalibratePayload {
@@ -405,6 +422,8 @@ export interface CalibratePayload {
 
 
 /** ── Итерация 4: память, TTL и «Рентген профиля» ── */
+export type ProfileMode = 'demo' | 'fresh'
+
 export type MemoryLayer =
   | 'traits_and_cognitive'
   | 'life_nuances'
@@ -471,6 +490,7 @@ export interface BlindSpot {
 
 export interface ProfileView {
   schema_version: string
+  mode: ProfileMode
   user_id: string
   updated_at: string | null
   note: string | null
@@ -538,4 +558,10 @@ export interface ProfileItemResponse {
   item_id: string | null
   layer: MemoryLayer | null
   message: string | null
+}
+
+export interface ProfileModeResponse {
+  profile: ProfileView
+  mode: ProfileMode
+  message: string
 }

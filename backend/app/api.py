@@ -23,6 +23,7 @@ from .schemas import (
     ProbeResponse,
     ProfileItemPatch,
     ProfileItemResponse,
+    ProfileModeResponse,
     ProfileView,
     SessionFile,
     StartSessionRequest,
@@ -108,7 +109,10 @@ def _llm_errors():
 def _session_or_snapshot(session_id: str, snapshot: SessionFile | None) -> SessionFile:
     """Файл сессии, а если его нет на этом инстансе — снимок, присланный клиентом."""
     try:
-        return store.load_session(session_id)
+        session = store.load_session(session_id)
+        # сессия помнит свой режим памяти: заголовок запроса не может увести её в чужой профиль
+        store.use_profile_mode(session.profile_mode)
+        return session
     except store.SessionNotFound:
         if snapshot is None or snapshot.session_id != session_id or not store.SESSION_ID_RE.match(session_id):
             raise HTTPException(
@@ -123,9 +127,30 @@ def _session_or_snapshot(session_id: str, snapshot: SessionFile | None) -> Sessi
         return snapshot
 
 
+def _profile_mode_brief(mode: str) -> dict:
+    """Короткая сводка по режиму памяти для health: путь, владелец и объём слоёв."""
+    path = store.profile_state_path(mode)
+    brief = {"state_path": str(path), "exists": path.exists(), "writable": os.access(path.parent, os.W_OK)}
+    try:
+        profile = store.load_profile(mode)
+    except Exception:  # noqa: BLE001 — битый файл не должен ронять health
+        brief["loaded"] = False
+        return brief
+    summary = store.profile_summary(profile)
+    return {
+        **brief,
+        "loaded": True,
+        "user_id": profile.user_id,
+        "traits_count": summary.traits_count,
+        "current_facts_count": summary.current_facts_count,
+        "blind_spots_count": summary.blind_spots_count,
+    }
+
+
 @router.get("/health")
 def health() -> dict:
-    profile_ok = config.PROFILE_PATH.exists()
+    mode = store.current_profile_mode()
+    profile_ok = store.profile_state_path().exists()
     try:
         profile = store.load_profile() if profile_ok else None
     except Exception:  # noqa: BLE001
@@ -142,6 +167,8 @@ def health() -> dict:
         "providers": [p["id"] for p in providers.catalog()],
         "profile_loaded": profile is not None,
         "profile_user_id": profile.user_id if profile else None,
+        "profile_mode": mode,
+        "profile_modes": {item: _profile_mode_brief(item) for item in config.PROFILE_MODES},
         "sessions_dir": str(config.SESSIONS_DIR),
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
         "dossier_block_ids": list(DOSSIER_BLOCK_IDS),
@@ -205,6 +232,7 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
+    profile_mode = store.current_profile_mode()
     session = SessionFile(
         session_id=store.new_session_id(),
         raw_query=query,
@@ -212,8 +240,10 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
         llm=run_info,
         initial_extraction=analyzed.initial_extraction,
         calibration_schema=analyzed.calibration_schema,
+        profile_mode=profile_mode,
     )
-    store.touch(session, "session_created", "Сессия создана, профиль прочитан (read-only).")
+    mode_note = "чистый профиль нового пользователя" if profile_mode == "fresh" else "демо-профиль"
+    store.touch(session, "session_created", f"Сессия создана, профиль прочитан ({mode_note}).")
     provider_note = f"{run_info.provider} / " if run_info.provider else ""
     format_note = f", формат {run_info.response_format}" if run_info.response_format else ""
     store.touch(
@@ -244,6 +274,7 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
         initial_extraction=session.initial_extraction,
         calibration_schema=session.calibration_schema,
         profile_summary=store.profile_summary(profile),
+        profile_mode=profile_mode,
         llm=run_info,
     )
 
@@ -260,7 +291,9 @@ def _restore_from_snapshot(session_id: str, payload: CalibrateRequest) -> Sessio
         llm=snapshot.llm,
         initial_extraction=snapshot.initial_extraction,
         calibration_schema=snapshot.calibration_schema,
+        profile_mode=snapshot.profile_mode,
     )
+    store.use_profile_mode(snapshot.profile_mode)
     logger.warning("session %s restored from client snapshot (no session file on this instance)", session_id)
     store.touch(
         session,
@@ -285,6 +318,7 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
             detail="Сессия не содержит первичного разбора — её нельзя калибровать.",
         )
 
+    store.use_profile_mode(session.profile_mode)
     profile = _load_profile_or_500()
 
     answers = CalibrationAnswers(
@@ -496,7 +530,23 @@ def list_sessions(limit: int = 20) -> dict:
 def get_profile() -> ProfileView:
     """Все четыре слоя памяти для «Рентгена профиля». TTL считается на момент ответа."""
     profile = _load_profile_or_500()
-    return ProfileView.from_profile(profile)
+    return ProfileView.from_profile(profile, mode=store.current_profile_mode())
+
+
+@router.post("/profile/reset", response_model=ProfileModeResponse, tags=["memory"])
+def reset_profile() -> ProfileModeResponse:
+    """Сброс памяти текущего режима: демо возвращает seed, чистый лист — пустой профиль."""
+    mode = store.current_profile_mode()
+    try:
+        profile = store.reset_profile(mode)
+    except store.ProfileNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    message = (
+        "Чистый профиль создан заново: памяти нет, все факты появятся из сессий."
+        if mode == "fresh"
+        else "Демо-профиль восстановлен из seed-файла репозитория."
+    )
+    return ProfileModeResponse(profile=ProfileView.from_profile(profile, mode=mode), mode=mode, message=message)
 
 
 @router.post("/profile/nuances", response_model=ProfileItemResponse, tags=["memory"])
@@ -558,6 +608,6 @@ def consolidate_memory(session_id: str, payload: MemoryConsolidateRequest) -> Me
         session_id=session.session_id,
         stage=session.stage,
         consolidation=consolidation,
-        profile=ProfileView.from_profile(profile),
+        profile=ProfileView.from_profile(profile, mode=store.current_profile_mode()),
         llm=runs,
     )

@@ -1,3 +1,4 @@
+import { loadProfileMode, saveProfileMode, type ProfileMode } from './lib/profile-mode'
 import type {
   CalibratePayload,
   Health,
@@ -10,6 +11,7 @@ import type {
   ProbeAnswerPayload,
   ProfileItemPatchPayload,
   ProfileItemResponse,
+  ProfileModeResponse,
   ProfileView,
   ProbeAnswerResponse,
   ProvidersCatalog,
@@ -19,6 +21,19 @@ import type {
 } from './types'
 
 const BASE = '/api'
+
+// Режим памяти переключается в шапке и уходит с каждым запросом:
+// demo — демонстрационный профиль с тестовыми фактами, fresh — пустая память нового пользователя.
+let activeProfileMode: ProfileMode = typeof window === 'undefined' ? 'demo' : loadProfileMode()
+
+export function setProfileMode(mode: ProfileMode): ProfileMode {
+  activeProfileMode = saveProfileMode(mode)
+  return activeProfileMode
+}
+
+export function getProfileMode(): ProfileMode {
+  return activeProfileMode
+}
 
 export class ApiError extends Error {
   status: number
@@ -37,8 +52,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${BASE}${path}`, {
-      headers: { 'Content-Type': 'application/json' },
       ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Razbor-Profile-Mode': activeProfileMode,
+        ...(init?.headers ?? {}),
+      },
     })
   } catch {
     throw new ApiError('Сервер недоступен. Проверь, что uvicorn запущен на порту 8000.', 0)
@@ -136,6 +155,8 @@ export const api = {
 
   // ── Итерация 4 ──
   getProfile: () => request<ProfileView>('/profile'),
+
+  resetProfile: () => request<ProfileModeResponse>('/profile/reset', { method: 'POST' }),
 
   createNuance: (payload: NuanceCreatePayload & { expires_at?: string | null }) =>
     request<ProfileItemResponse>('/profile/nuances', {
