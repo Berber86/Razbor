@@ -21,6 +21,7 @@ from ..schemas import (
     DossierBlock,
     FinalContextPayload,
     MemoryPatch,
+    ParadoxRound,
     Probe,
     ProbeStep,
     SwarmHypothesis,
@@ -117,6 +118,17 @@ def signal_sources_payload(context: FinalContextPayload, history: list[ProbeStep
         for item in context.open_answers
         if item.answer
     ]
+    # Твёрдые факты, вскрытые свободным текстом воронки парадоксов: тот же приоритет, что у зондов.
+    for entry in context.verified_constraints:
+        if entry.signal_source == "VERBATIM_USER_FACT" and entry.answers:
+            verbatim.append(
+                {
+                    "kind": "paradox_free_text",
+                    "parameter": entry.parameter,
+                    "text": " ".join(entry.answers).strip(),
+                    "source": "VERBATIM_USER_FACT",
+                }
+            )
     for step in history or []:
         if step.answer.free_text.strip():
             verbatim.append(
@@ -191,6 +203,89 @@ def anomalies_payload(context: FinalContextPayload) -> str:
     )
 
 
+def truths_payload(context: FinalContextPayload) -> str:
+    if not context.synthesized_truths:
+        return "[]  # воронка парадоксов не дала вскрытых истин: работай с аномалиями и рамкой"
+    return json.dumps(context.synthesized_truths, ensure_ascii=False, separators=(",", ":"))
+
+
+def _paradox_history_payload(history: list[ParadoxRound]) -> str:
+    if not history:
+        return "[]  # это первый раунд: истории ещё нет"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in history],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _paradox_common(context: FinalContextPayload, profile: UserProfile) -> str:
+    return (
+        "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
+        f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — НЕ ГИПОТЕЗЫ И НЕ ПАРАДОКСЫ)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ПОЛЬЗОВАТЕЛЕМ (self_reported_admissions) — АНТИ-ПОПУГАЙ\n"
+        "Эти тезисы человек произнёс сам. Парадоксом может быть только то, что за ними не объяснено.\n"
+        f"{admissions_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ГЛАВНОЕ ТОПЛИВО\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
+        f"{profile_as_prompt_json(profile)}\n\n"
+    )
+
+
+def paradox_round_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    round_number: int,
+    history: list[ParadoxRound],
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    return (
+        "## РЕЖИМ: paradox_round\n\n"
+        f"## НОМЕР РАУНДА: {round_number}\n\n"
+        f"{_paradox_common(context, profile)}"
+        "## ИСТОРИЯ ПАРАДОКСОВ (JSON): вопросы, варианты и ответы предыдущих раундов\n"
+        f"{_paradox_history_payload(history)}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Раунд 1 — ровно 3 парадокса, в каждом ровно 5 конкретных механизмов. "
+        "Раунд 2 — ровно 2 парадокса по 4 варианта; если в свободном тексте Раунда 1 появился новый след, "
+        "первый парадокс обязан схватить именно его. Раунд 3 — ровно 1 парадокс с 3 вариантами про корневой нерв. "
+        "Запрещено повторять вопросы и варианты прошлых раундов. Запрещено пересказывать уже названное "
+        "пользователем как парадокс. Варианты — жизненные механизмы (деньги, жильё, работа, помощь, долг, роль, срок), "
+        "а не абстрактная психология. Верни только JSON по схеме."
+    )
+
+
+def paradox_synthesis_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    history: list[ParadoxRound],
+    skipped: bool,
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    return (
+        "## РЕЖИМ: paradox_synthesis\n\n"
+        f"{_paradox_common(context, profile)}"
+        "## ИСТОРИЯ ПАРАДОКСОВ (JSON): все ответы пользователя\n"
+        f"{_paradox_history_payload(history)}\n\n"
+        f"## ДОСРОЧНЫЙ ВЫХОД: {'true' if skipped else 'false'}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Собери 3–5 вскрытых объяснений реальности: что происходит и почему это держит ситуацию. "
+        "Свободный текст пользователя сильнее чекбокса: чекбокс — огрублённый механизм, текст — дословный факт. "
+        "Не выдумывай цифры и не пересказывай то, что человек уже сказал о себе как открытие. "
+        "В new_verified_constraints попадают только новые твёрдые факты из свободного текста; если их нет — пустой массив. "
+        "Верни только JSON по схеме."
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
@@ -211,6 +306,10 @@ def agent2_user_prompt(
         "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ОБЯЗАТЕЛЬНАЯ ЦЕЛЬ ПЕРВОГО СРЕЗА\n"
         "Минимум половина гипотез среза root_anomaly_and_reframing обязана атаковать эти аномалии.\n"
         f"{anomalies_payload(context)}\n\n"
+        "## ВСКРЫТЫЕ ИСТИНЫ ВОРОНКИ ПАРАДОКСОВ (synthesized_truths)\n"
+        "Это установленные объяснения из ответов пользователя, а не гипотезы: они задают, какой узел "
+        "рой обязан раскапывать глубже, а не пересказывать обратно.\n"
+        f"{truths_payload(context)}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
@@ -600,6 +699,8 @@ def _dossier_inputs(
         f"{admissions_payload(context)}\n\n"
         "## STRUCTURAL_ANOMALIES (неразрешённые корневые пробелы)\n"
         f"{anomalies_payload(context)}\n\n"
+        "## SYNTHESIZED_TRUTHS (вскрытые воронкой парадоксов объяснения — не гипотезы)\n"
+        f"{truths_payload(context)}\n\n"
         "## CONFIRMED_ROOT_CAUSES (подтверждённые гипотезы среза root_anomaly_and_reframing)\n"
         f"{root_payload}\n\n"
         f"## ROOT_REFRAMING_REQUIRED: {'true' if dossier_plan.reframing_required(swarm, context) else 'false'}\n\n"
@@ -908,6 +1009,10 @@ def agent5_user_prompt(
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ВСКРЫТЫЕ ИСТИНЫ ВОРОНКИ ПАРАДОКСОВ (synthesized_truths)\n"
+        "Это объяснения из свободных ответов пользователя, а не новые гипотезы: фиксируй только то, "
+        "что подтверждено его словами, и не дублируй уже существующие факты профиля.\n"
+        f"{truths_payload(context)}\n\n"
         "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
         f"{signal_sources_payload(context, history)}\n\n"
         f"## ПРАВИЛО УТОЧНЕНИЯ\n{SIGNAL_SOURCE_RULE}\n\n"

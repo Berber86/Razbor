@@ -8,6 +8,8 @@ import type {
   DossierResponse,
   MemoryConsolidateResponse,
   NuanceCreatePayload,
+  ParadoxAnswerPayload,
+  ParadoxResponse,
   ProbeAnswerPayload,
   ProfileImportResponse,
   ProfileItemPatchPayload,
@@ -112,6 +114,33 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getSession: (sessionId: string) => request<SessionFile>(`/session/${sessionId}`),
+
+  // ── Этап парадоксов ──
+  initParadox: (sessionId: string, llm?: LLMRequestSettings, snapshot?: SessionFile) =>
+    request<ParadoxResponse>(`/session/${sessionId}/paradox/init`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
+
+  submitParadox: (
+    sessionId: string,
+    answers: ParadoxAnswerPayload[],
+    skipRemaining: boolean,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<ParadoxResponse>(`/session/${sessionId}/paradox/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        answers,
+        skip_remaining: skipRemaining,
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
 
   // ── Итерация 2 ──
   initSwarm: (

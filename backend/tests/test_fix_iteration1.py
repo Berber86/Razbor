@@ -78,14 +78,13 @@ def test_skipped_chip_is_serialized_explicitly(client):
     assert not (answered & set(fields))
 
 
-def test_empty_open_questions_are_not_provided_too(client):
-    payload = _prepare(client)["final_context_payload"]
+def test_calibration_has_no_open_questions_anymore(client):
+    session = _prepare(client)
+    assert session["calibration_schema"]["optional_questions"] == []
+    payload = session["final_context_payload"]
     kinds = {item["field"]: item for item in payload["not_provided"]}
-    question_fields = [f for f in kinds if f.startswith("q_")]
-    assert question_fields, "пустые открытые вопросы обязаны попасть в not_provided"
-    for field in question_fields:
-        assert kinds[field]["kind"] == "open_question"
-        assert kinds[field]["status"] == "NOT_PROVIDED_BY_USER"
+    assert not [f for f in kinds if f.startswith("q_")], "q_* больше не существуют: вопросы ушли в парадоксы"
+    assert payload["open_answers"] == []
 
 
 def test_fully_skipped_calibration_lists_everything(client):
@@ -158,7 +157,7 @@ def test_agent_prompts_carry_not_provided_block(client):
 
 
 def test_mock_swarm_does_not_assert_missing_runway(client):
-    session = _prepare(client, skip_group="plan_b")
+    session = _prepare(client, skip_group="track_record")
     payload = _swarm(client, session["session_id"], 8)
     descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"]).lower()
     # пропуск не превращается в утверждение «подушки нет» ни в одном срезе
@@ -166,7 +165,7 @@ def test_mock_swarm_does_not_assert_missing_runway(client):
         assert claim not in descriptions, claim
     # а сам пропуск остаётся явной неизвестностью в контексте
     not_provided = {item["field"] for item in session["final_context_payload"]["not_provided"]}
-    assert "plan_b" in not_provided
+    assert "track_record" in not_provided
 
 
 # ───────────────────────── 2. карточки ↔ гипотезы и вердикты ─────────────────────────

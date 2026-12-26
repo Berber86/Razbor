@@ -239,6 +239,8 @@ export interface ChipGroup {
   why_it_matters: string
   mode: ChipMode
   options: ChipOption[]
+  profile_hint?: string | null
+  profile_fact_id?: string | null
 }
 
 export interface OptionalQuestion {
@@ -362,6 +364,7 @@ export interface FinalContextPayload {
   verified_constraints?: ConstraintEntry[]
   self_reported_admissions?: SelfReportedAdmission[]
   structural_anomalies?: StructuralAnomaly[]
+  synthesized_truths?: string[]
   profile_facts_in_play: ProfileFactInPlay[]
   linguistic_flags: LinguisticMarker[]
   contradictions_in_play: ProfileContradiction[]
@@ -370,6 +373,49 @@ export interface FinalContextPayload {
   remaining_unknowns: string[]
   completeness: Completeness
   handoff_notes: string[]
+}
+
+/** ── Этап парадоксов: 3×5 → 2×4 → 1×3 ── */
+export type ParadoxFunnelStatus = 'pending' | 'round_1' | 'round_2' | 'round_3' | 'completed' | 'skipped'
+
+export interface ParadoxItem {
+  id: string
+  title: string
+  question: string
+  options: string[]
+  selected_options: string[]
+  free_text: string | null
+  selected_signal_source: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
+  free_text_signal_source: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
+}
+
+export interface ParadoxRound {
+  round_number: 1 | 2 | 3
+  title: string
+  paradoxes: ParadoxItem[]
+}
+
+export interface ParadoxFunnel {
+  status: ParadoxFunnelStatus
+  current_round: 1 | 2 | 3
+  rounds: ParadoxRound[]
+  synthesized_truths: string[]
+}
+
+export interface ParadoxResponse {
+  session_id: string
+  stage: string
+  funnel: ParadoxFunnel
+  round: ParadoxRound | null
+  completed: boolean
+  skipped: boolean
+  llm: LlmRunInfo[]
+}
+
+export interface ParadoxAnswerPayload {
+  paradox_id: string
+  selected_options: string[]
+  free_text: string
 }
 
 export interface SessionEvent {
@@ -440,6 +486,7 @@ export interface SessionFile {
   calibration_schema: CalibrationSchema | null
   calibration_answers: CalibrationAnswers | null
   final_context_payload: FinalContextPayload | null
+  paradox_funnel?: ParadoxFunnel | null
   hypotheses_count?: HypothesesCount | null
   hypotheses_swarm?: SwarmHypothesis[]
   current_probe?: Probe | null

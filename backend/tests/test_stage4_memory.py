@@ -488,11 +488,11 @@ def test_agent5_prompt_contains_all_signal_sources(client):
 # ───────────────────────── сквозной цикл: память влияет на следующую сессию ─────────────────────────
 
 
-def test_learned_fact_stops_calibration_question(client):
-    first = client.post(
-        "/api/session/start", json={"query": "Хочу уйти из найма в свой продукт, но третий год не решаюсь"}
-    ).json()
-    assert any("план" in group["parameter"].lower() for group in first["calibration_schema"]["chip_groups"])
+def test_learned_fact_is_offered_for_confirmation_not_hidden(client):
+    query = "Хочу уйти из найма в свой продукт, но третий год не решаюсь"
+    first = client.post("/api/session/start", json={"query": query}).json()
+    first_groups = [group["id"] for group in first["calibration_schema"]["chip_groups"]]
+    assert first_groups, "калибровка не может быть пустой"
 
     created = client.post(
         "/api/profile/nuances",
@@ -505,11 +505,10 @@ def test_learned_fact_stops_calibration_question(client):
     assert created.status_code == 200
     nuance_id = created.json()["item_id"]
 
-    second = client.post(
-        "/api/session/start", json={"query": "Хочу уйти из найма в свой продукт, но третий год не решаюсь"}
-    ).json()
+    second = client.post("/api/session/start", json={"query": query}).json()
     parameters = " ".join(group["parameter"].lower() for group in second["calibration_schema"]["chip_groups"])
-    assert "план" not in parameters, "новый актуальный факт должен снимать вопрос калибровки"
+    assert "план б" not in parameters, "абстрактный «план Б» — материал парадоксов, а не чипс калибровки"
+    assert [group["id"] for group in second["calibration_schema"]["chip_groups"]] == first_groups
     assert nuance_id in {item["id"] for item in created.json()["profile"]["life_nuances"]}
     assert (
         second["profile_summary"]["current_facts_count"]

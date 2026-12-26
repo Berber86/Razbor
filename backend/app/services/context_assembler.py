@@ -216,6 +216,44 @@ def _query_constraints(raw_query: str, extraction: InitialExtraction) -> list[Co
     return result
 
 
+def _selected_profile_fact_ids(schema: CalibrationSchema, answers: CalibrationAnswers) -> set[str]:
+    """Профильные факты, которые пользователь заменил своим чипсом: чипс сильнее записи профиля."""
+    if answers.skipped:
+        return set()
+    return {
+        group.profile_fact_id
+        for group in schema.chip_groups
+        if group.profile_fact_id and answers.selected_chips.get(group.id)
+    }
+
+
+def _hint_constraints(
+    schema: CalibrationSchema, profile: UserProfile, answers: CalibrationAnswers
+) -> list[ConstraintEntry]:
+    """Факты профиля, которые калибровка предлагает подтвердить: не теряем их, если чипс не нажали."""
+    nuances = {item.id: item for item in profile.life_nuances}
+    replaced = _selected_profile_fact_ids(schema, answers)
+    result: list[ConstraintEntry] = []
+    for group in schema.chip_groups:
+        if group.profile_fact_id in replaced:
+            continue
+        nuance = nuances.get(group.profile_fact_id or "")
+        if nuance is None or not nuance.is_current():
+            continue
+        result.append(
+            ConstraintEntry(
+                parameter=group.parameter,
+                parameter_id=f"profile_{nuance.id}",
+                answers=[nuance.fact],
+                source="profile",
+                signal_source="PROFILE_RECORD",
+                answered=True,
+                note=f"предложено к подтверждению чипсом ({group.id}); взято из профиля ({nuance.id})",
+            )
+        )
+    return result
+
+
 def _calibration_constraints(
     schema: CalibrationSchema, answers: CalibrationAnswers
 ) -> tuple[list[ConstraintEntry], list[str], list[str]]:
@@ -240,6 +278,9 @@ def _calibration_constraints(
                     answered=True,
                 )
             )
+        elif group.profile_fact_id and not answers.skipped:
+            # чипс предложен на подтверждение профиля: молчание не делает известный факт «неизвестностью»
+            continue
         else:
             unanswered.append(group.id)
             unanswered_labels.append(group.parameter)
@@ -299,6 +340,9 @@ def _not_provided(schema: CalibrationSchema, answers: CalibrationAnswers) -> lis
     for group in schema.chip_groups:
         chosen = [] if answers.skipped else answers.selected_chips.get(group.id, [])
         if chosen:
+            continue
+        if group.profile_fact_id and not answers.skipped:
+            # факт уже в профиле, чипс был предложен на подтверждение — это не белое пятно
             continue
         items.append(
             NotProvidedField(
@@ -493,7 +537,20 @@ def assemble(
 
     calibration_constraints, unanswered_ids, _ = _calibration_constraints(schema, answers)
     profile_facts, profile_constraints = _profile_facts(profile, extraction, raw_query)
-    constraints = _query_constraints(raw_query, extraction) + calibration_constraints + profile_constraints
+    replaced_profile_ids = _selected_profile_fact_ids(schema, answers)
+    if replaced_profile_ids:
+        profile_constraints = [
+            item for item in profile_constraints if item.parameter_id not in {f"profile_{pid}" for pid in replaced_profile_ids}
+        ]
+    hint_constraints = _hint_constraints(schema, profile, answers)
+    known_profile_ids = {item.parameter_id for item in profile_constraints}
+    hint_constraints = [item for item in hint_constraints if item.parameter_id not in known_profile_ids]
+    constraints = (
+        _query_constraints(raw_query, extraction)
+        + calibration_constraints
+        + profile_constraints
+        + hint_constraints
+    )
     verified_constraints = [item for item in constraints if item.answered]
     open_answers = _open_answers(schema, answers)
     not_provided = _not_provided(schema, answers)

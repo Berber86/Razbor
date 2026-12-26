@@ -21,15 +21,13 @@
             "$ref": "#/$defs/OptionalQuestion"
           },
           "maxItems": 2,
-          "minItems": 1,
           "title": "Optional Questions",
           "type": "array"
         }
       },
       "required": [
         "intro",
-        "chip_groups",
-        "optional_questions"
+        "chip_groups"
       ],
       "title": "CalibrationSchema",
       "type": "object"
@@ -67,6 +65,34 @@
           "minItems": 2,
           "title": "Options",
           "type": "array"
+        },
+        "profile_hint": {
+          "anyOf": [
+            {
+              "maxLength": 240,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Что профиль уже знает об этом факте: чипс предлагается к подтверждению, а не спрашивается вслепую",
+          "title": "Profile Hint"
+        },
+        "profile_fact_id": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ID факта профиля, из которого собран profile_hint — чтобы контекст не потерял подтверждённую вводную",
+          "title": "Profile Fact Id"
         }
       },
       "required": [
@@ -235,6 +261,24 @@
             "$ref": "#/$defs/KnownFact"
           },
           "title": "Known From Profile",
+          "type": "array"
+        },
+        "self_reported_admissions": {
+          "description": "Тезисы, которые пользователь уже сам назвал вслух: их запрещено подавать как открытие",
+          "items": {
+            "$ref": "#/$defs/SelfReportedAdmission"
+          },
+          "maxItems": 6,
+          "title": "Self Reported Admissions",
+          "type": "array"
+        },
+        "structural_anomalies": {
+          "description": "Кричащие нестыковки и пропущенные корневые причины: обязательный материал первого среза",
+          "items": {
+            "$ref": "#/$defs/StructuralAnomaly"
+          },
+          "maxItems": 6,
+          "title": "Structural Anomalies",
           "type": "array"
         }
       },
@@ -416,6 +460,95 @@
         "note"
       ],
       "title": "ProfileContradiction",
+      "type": "object"
+    },
+    "SelfReportedAdmission": {
+      "description": "Тезис, который человек уже сам осознал и произнёс.\n\nТакое нельзя продавать обратно как «инсайт»: правило «Анти-Попугай» запрещает\nделать из этого гипотезу срезов атрибуции и скрытой выгоды.",
+      "properties": {
+        "thesis": {
+          "description": "Что человек уже сам признал, одной фразой",
+          "maxLength": 300,
+          "minLength": 5,
+          "title": "Thesis",
+          "type": "string"
+        },
+        "evidence": {
+          "default": "",
+          "description": "Дословная цитата из запроса, открытого ответа или профиля — не пересказ",
+          "maxLength": 400,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "source": {
+          "default": "query",
+          "enum": [
+            "query",
+            "calibration",
+            "profile"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "thesis"
+      ],
+      "title": "SelfReportedAdmission",
+      "type": "object"
+    },
+    "StructuralAnomaly": {
+      "description": "Нестыковка в данных пользователя или пропущенная корневая причина.\n\nИменно эти аномалии обязан атаковать первый срез роя: запрос может быть\nфасадом, а не задачей.",
+      "properties": {
+        "id": {
+          "description": "snake_case, латиница",
+          "maxLength": 40,
+          "minLength": 2,
+          "title": "Id",
+          "type": "string"
+        },
+        "anomaly": {
+          "description": "Что не сходится или чего нет в данных",
+          "maxLength": 400,
+          "minLength": 8,
+          "title": "Anomaly",
+          "type": "string"
+        },
+        "why_it_matters": {
+          "description": "Почему это фундамент, а не деталь: что рушится, если аномалия верна",
+          "maxLength": 400,
+          "minLength": 5,
+          "title": "Why It Matters",
+          "type": "string"
+        },
+        "severity": {
+          "default": "high",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "kind": {
+          "default": "other",
+          "enum": [
+            "unexplained_survival",
+            "abstract_plan",
+            "broken_foundation",
+            "missing_root",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "anomaly",
+        "why_it_matters"
+      ],
+      "title": "StructuralAnomaly",
       "type": "object"
     }
   },

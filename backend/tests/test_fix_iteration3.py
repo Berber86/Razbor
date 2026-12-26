@@ -210,7 +210,7 @@ def test_sanitize_drops_trait_that_duplicates_life_nuance(client):
 def test_sanitize_drops_phantom_absence_fact(client):
     session = _session_for_filters(client)
     base = store.load_profile()
-    assert any(item.field == "plan_b" for item in session.final_context_payload.not_provided)
+    assert any(item.field == "track_record" for item in session.final_context_payload.not_provided)
     patch = MemoryPatch.model_validate(
         {
             "nuance_ops": [

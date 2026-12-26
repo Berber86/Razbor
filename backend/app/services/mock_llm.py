@@ -36,7 +36,6 @@ class DomainSpec:
     label: str
     tags: tuple[str, ...]
     keywords: tuple[str, ...]
-    gap_priority: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -59,7 +58,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("найм", "карьера", "ставки"),
         keywords=("работ", "увол", "оффер", "начальник", "руково", "карьер", "должност",
                   "собесед", "коллег", "компан", "найм", "повышен", "штат", "сокращ"),
-        gap_priority=("decision_owner", "downside", "deadline", "leverage", "resistance", "plan_b", "track_record"),
     ),
     DomainSpec(
         key="business",
@@ -68,7 +66,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         keywords=("бизнес", "продукт", "клиент", "стартап", "партнёр", "партнер", "заказчик",
                   "продаж", "франшиз", "мвп", "mvp", "рынок", "ниш", "услуг", "инвестор", "прибыл",
                   "проект", "команд", "кафе", "магазин", "общепит", "подрядчик"),
-        gap_priority=("money_runway", "decision_owner", "downside", "plan_b", "deadline", "resistance"),
     ),
     DomainSpec(
         key="money",
@@ -76,7 +73,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("деньги", "обязательства", "риск"),
         keywords=("деньг", "долг", "кредит", "ипотек", "доход", "зарплат", "бюджет",
                   "накоплен", "финанс", "платеж", "инвест", "заработ", "влож", "сбережен"),
-        gap_priority=("money_runway", "downside", "deadline", "leverage", "track_record"),
     ),
     DomainSpec(
         key="family",
@@ -84,7 +80,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("семья", "отношения", "обязательства"),
         keywords=("семь", "мать", "отец", "мама", "папа", "жен", "муж", "девушк", "парн",
                   "ребён", "ребен", "дет", "развод", "отношени", "родител", "брат", "сестр", "разъех"),
-        gap_priority=("decision_owner", "dependents", "resistance", "deadline", "leverage"),
     ),
     DomainSpec(
         key="health",
@@ -92,7 +87,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("ресурс", "здоровье", "энергия"),
         keywords=("здоров", "сон", "выгор", "энерг", "устал", "врач", "диагноз", "спорт",
                   "тело", "вес", "трениров", "сплю", "болит", "силы"),
-        gap_priority=("energy", "deadline", "downside", "money_runway", "decision_owner"),
     ),
     DomainSpec(
         key="education",
@@ -100,7 +94,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("обучение", "карьера", "переход"),
         keywords=("учит", "учёб", "учеб", "курс", "диплом", "универ", "экзамен", "скилл",
                   "обучени", "переквалифик", "школ"),
-        gap_priority=("deadline", "money_runway", "plan_b", "resistance", "downside"),
     ),
     DomainSpec(
         key="relocation",
@@ -108,7 +101,6 @@ DOMAINS: tuple[DomainSpec, ...] = (
         tags=("переезд", "релокация", "семья"),
         keywords=("переезд", "виза", "страна", "город", "квартир", "аренд", "жиль", "релокац",
                   "иммиграц", "перебраться"),
-        gap_priority=("money_runway", "decision_owner", "dependents", "deadline", "plan_b"),
     ),
 )
 
@@ -117,7 +109,6 @@ GENERAL_DOMAIN = DomainSpec(
     label="жизненное решение",
     tags=("решение", "тупик", "ставки"),
     keywords=(),
-    gap_priority=("decision_owner", "downside", "deadline", "resistance", "money_runway"),
 )
 
 
@@ -133,6 +124,54 @@ GAPS: tuple[GapSpec, ...] = (
         mode="single",
         options=(("less_month", "меньше месяца"), ("2_6_months", "2–6 месяцев"),
                  ("half_year_plus", "больше полугода"), ("no_cushion", "подушки нет")),
+    ),
+    GapSpec(
+        id="income",
+        parameter="Доход сейчас",
+        category="employment",
+        impact="critical",
+        why="Источник и размер дохода определяют, сколько месяцев решение вообще может существовать.",
+        gap_text="Откуда и в каком размере приходит доход прямо сейчас",
+        detect=("доход", "зарплат", "зарабат", "получа", "подработ", "фрилан", "не работаю"),
+        mode="single",
+        options=(
+            ("stable", "стабильный доход"),
+            ("partial", "частичный / нерегулярный"),
+            ("zero", "дохода нет"),
+            ("no_official", "без официального дохода"),
+        ),
+    ),
+    GapSpec(
+        id="employment",
+        parameter="Текущая занятость",
+        category="employment",
+        impact="important",
+        why="Статус занятости определяет, чем ты платишь за решение: временем, доходом или свободой манёвра.",
+        gap_text="В каком режиме ты работаешь сейчас",
+        detect=("найм", "работаю", "официально", "самозанят", "ип", "проект", "без работы"),
+        mode="single",
+        options=(
+            ("full_time", "наём полный день"),
+            ("part_time", "частичная занятость"),
+            ("self_employed", "своё дело / самозанятость"),
+            ("not_working", "не работаю"),
+        ),
+    ),
+    GapSpec(
+        id="housing",
+        parameter="Жильё и платежи",
+        category="housing",
+        impact="critical",
+        why="Аренда и ипотека — жёсткий ежемесячный платёж: он не ждёт, пока решение созреет.",
+        gap_text="Сколько стоит жильё и на ком оно держится",
+        detect=("аренд", "ипотек", "квартир", "жиль", "платеж", "платёж"),
+        mode="single",
+        options=(
+            ("rent", "аренда"),
+            ("mortgage", "ипотека"),
+            ("owned", "своё жильё без платежа"),
+            ("with_family", "живу у родных"),
+        ),
     ),
     GapSpec(
         id="decision_owner",
@@ -243,6 +282,19 @@ GAPS: tuple[GapSpec, ...] = (
 )
 
 GAPS_BY_ID = {g.id: g for g in GAPS}
+
+# Калибровка — только твёрдые факты реальности. Абстрактные параметры решения
+# (кто решает, цена ошибки, «что удерживает») ушли в воронку парадоксов.
+FACT_GAP_IDS: tuple[str, ...] = (
+    "income",
+    "money_runway",
+    "dependents",
+    "housing",
+    "employment",
+    "deadline",
+    "energy",
+    "track_record",
+)
 
 
 @dataclass(frozen=True)
@@ -720,34 +772,21 @@ def _gap_status(
     return covered_by_query, covered_by_profile, profile_ref
 
 
-def _select_gaps(
-    domain: DomainSpec, query: str, profile: dict[str, Any], now: datetime
-) -> list[GapSpec]:
-    def rank(gap: GapSpec) -> tuple[int, int, int]:
-        priority = domain.gap_priority.index(gap.id) if gap.id in domain.gap_priority else 99
-        return (priority, IMPACT_RANK.get(gap.impact, 9), 0)
-
+def _select_fact_gaps(query: str, profile: dict[str, Any], now: datetime) -> list[GapSpec]:
+    """Только фактические параметры реальности; абстрактные вопросы ушли в парадоксы."""
+    facts = [GAPS_BY_ID[gap_id] for gap_id in FACT_GAP_IDS]
     uncovered: list[GapSpec] = []
-    covered_by_query: list[GapSpec] = []
-    covered_by_profile: list[GapSpec] = []
-
-    for gap in GAPS:
+    known_in_query: list[GapSpec] = []
+    known_in_profile: list[GapSpec] = []
+    for gap in facts:
         in_query, in_profile, _ = _gap_status(gap, query, profile, now)
-        if in_query:
-            covered_by_query.append(gap)
-        elif in_profile:
-            covered_by_profile.append(gap)
+        if in_profile:
+            known_in_profile.append(gap)
+        elif in_query:
+            known_in_query.append(gap)
         else:
             uncovered.append(gap)
-
-    selected = sorted(uncovered, key=rank)[:5]
-    # контракт 3–5: если запрос сам закрыл почти всё, добираем теми пробелами,
-    # которые запрос не покрывает, но профиль формально закрывает (в UI они не станут вопросами)
-    if len(selected) < 3:
-        selected += sorted(covered_by_query, key=rank)[: 3 - len(selected)]
-    if len(selected) < 3:
-        selected += sorted(covered_by_profile, key=rank)[: 3 - len(selected)]
-    return selected[:5]
+    return (uncovered + known_in_query + known_in_profile)[:5]
 
 
 def _stakes(domain: DomainSpec, query: str) -> str:
@@ -809,10 +848,268 @@ def _intro(groups: list[GapSpec]) -> str:
     )
 
 
+# ─────────────────────────── воронка парадоксов ──────────────────────────────
+
+
+PARADOX_ROUND_RE = re.compile(r"##\s*НОМЕР РАУНДА:\s*([123])")
+PARADOX_HISTORY_RE = re.compile(
+    r"##\s*ИСТОРИЯ ПАРАДОКСОВ \(JSON\)[^\n]*\n(\[.*?\])\s*\n\s*\n##", re.DOTALL
+)
+
+
+def _paradox_history(user_prompt: str) -> list[dict[str, Any]]:
+    match = PARADOX_HISTORY_RE.search(user_prompt)
+    if not match:
+        return []
+    try:
+        parsed = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+def _paradox_free_texts(history: list[dict[str, Any]]) -> list[str]:
+    texts: list[str] = []
+    for round_item in history:
+        for paradox in round_item.get("paradoxes") or []:
+            if not isinstance(paradox, dict):
+                continue
+            text = str(paradox.get("free_text") or "").strip()
+            if text:
+                texts.append(text)
+    return texts
+
+
+def _paradox_selected(history: list[dict[str, Any]]) -> list[str]:
+    selected: list[str] = []
+    for round_item in history:
+        for paradox in round_item.get("paradoxes") or []:
+            if isinstance(paradox, dict):
+                selected.extend(str(item) for item in (paradox.get("selected_options") or []))
+    return selected
+
+
+def _paradox_round_payload(user_prompt: str) -> dict[str, Any]:
+    match = PARADOX_ROUND_RE.search(user_prompt)
+    number = int(match.group(1)) if match else 1
+    history = _paradox_history(user_prompt)
+    query = _extract_query(user_prompt)
+    domain = _detect_domain(_norm(query))
+    free_texts = _paradox_free_texts(history)
+    selected = _paradox_selected(history)
+
+    def paradox(index: int, title: str, question: str, options: list[str]) -> dict[str, Any]:
+        return {
+            "id": f"p{number}_{index}",
+            "title": title,
+            "question": question,
+            "options": options,
+        }
+
+    if number == 2:
+        if free_texts:
+            lead = free_texts[0]
+            snippet = re.sub(r"\s+", " ", lead)[:80].rstrip(" ,;:—")
+            paradoxes = [
+                paradox(
+                    1,
+                    "Новый след из свободного ответа",
+                    f"Ты написал: «{snippet}». Какой механизм за этим стоит?",
+                    [
+                        "Разовая помощь на конкретный срок",
+                        "Регулярный поток от другого человека",
+                        "Долг с условиями возврата",
+                        "Договорённость без денег",
+                    ],
+                ),
+                paradox(
+                    2,
+                    "Цена текущей конструкции",
+                    "Что конкретно ты теряешь, если всё останется как есть ещё год?",
+                    [
+                        "Запас уходит на обязательства",
+                        "Другой человек теряет терпение",
+                        "Здоровье и сон садятся",
+                        "Год уходит без запуска",
+                    ],
+                ),
+            ]
+        else:
+            paradoxes = [
+                paradox(
+                    1,
+                    "Что осталось необъяснённым",
+                    "Какой ответ Раунда 1 был ближе всего к правде, но не назвал механизм?",
+                    [
+                        "Деньги приходят без названного источника",
+                        "Пауза держится на чужом решении",
+                        "Обязательства больше дохода",
+                        "Выход упирается в страх потерять базу",
+                    ],
+                ),
+                paradox(
+                    2,
+                    "Цена текущей конструкции",
+                    "Что конкретно ты теряешь, если всё останется как есть ещё год?",
+                    [
+                        "Запас уходит на обязательства",
+                        "Другой человек теряет терпение",
+                        "Здоровье и сон садятся",
+                        "Год уходит без запуска",
+                    ],
+                ),
+            ]
+        return {"round_number": 2, "paradoxes": paradoxes}
+
+    if number == 3:
+        root_option = selected[0][:110] if selected else "Пауза снимает тревогу"
+        options = [root_option]
+        for candidate in ("Чужой доход закрывает базовую жизнь", "На выход физически нет денег", "Выгода от паузы"):
+            if candidate not in options and len(options) < 3:
+                options.append(candidate)
+        return {
+            "round_number": 3,
+            "paradoxes": [
+                paradox(
+                    1,
+                    "Корневой нерв",
+                    "Что удерживает систему в текущем виде, даже когда ты видишь её цену?",
+                    options,
+                )
+            ],
+        }
+
+    label = domain.label
+    paradoxes = [
+        paradox(
+            1,
+            "Экономика выживания",
+            f"За чей счёт жизнь и обязательства закрываются прямо сейчас, пока тема «{label}» не решена?",
+            [
+                "Доход есть, но в разговоре не назван",
+                "Помогают родные или партнёр",
+                "Живу на накопления и продажи",
+                "Долги и кредиты закрывают разрыв",
+                "Держит доход от другой деятельности",
+            ],
+        ),
+        paradox(
+            2,
+            "Механика паузы вместо рывка",
+            "Что конкретно должно произойти, чтобы движение началось в этом месяце?",
+            [
+                "Появится гарантированный доход",
+                "Наступит подходящий момент",
+                "Найдётся конкретный первый шаг",
+                "Уйдёт страх потерять текущее",
+                "Кто-то другой даст разрешение",
+            ],
+        ),
+        paradox(
+            3,
+            "Роли и обязательства",
+            "Кто в этой конструкции принимает решение и кто платит цену?",
+            [
+                "Решение за меня принимает другой",
+                "Я содержу других и не могу рисковать",
+                "Меня содержит другой человек",
+                "Обязательства скрыты от близких",
+                "Каждый в семье сам за себя",
+            ],
+        ),
+    ]
+    return {"round_number": 1, "paradoxes": paradoxes}
+
+
+def _mock_truth_parameter(text: str) -> str:
+    lowered = text.lower()
+    if re.search(r"доход|зарплат|получа|работ|заработ", lowered):
+        return "Доход"
+    if re.search(r"аренд|ипотек|кредит|долг|плат|обязательств", lowered):
+        return "Обязательства"
+    if re.search(r"брат|сестр|родн|помога|перевод", lowered):
+        return "Поддержка родных"
+    if re.search(r"ребен|ребён|дет|мать|отец|жена|муж|семь|иждивен", lowered):
+        return "Иждивенцы"
+    return "Уточнение из парадоксов"
+
+
+def _paradox_synthesis_payload(user_prompt: str) -> dict[str, Any]:
+    history = _paradox_history(user_prompt)
+    free_texts = _paradox_free_texts(history)
+    selected = _paradox_selected(history)
+
+    truths: list[str] = []
+    for text in free_texts[:2]:
+        clean = re.sub(r"\s+", " ", text).strip()[:220]
+        truths.append(
+            f"Свободный ответ вскрыл новый факт: «{clean}» — он меняет расчёт базового ресурса, "
+            "а не только формулировку запроса."
+        )
+    frames = (
+        "«{option}» — не случайность, а способ удерживать равновесие: пока он работает, "
+        "цена решения остаётся неоплаченной.",
+        "Второй контур — «{option}»: он объясняет, почему сдвиг откладывается, даже когда ресурс формально есть.",
+        "Корневой нерв — «{option}»: пока он приносит выгоду, любая новая формулировка не меняет цену.",
+        "Цена, которую ты уже платишь, — «{option}»: она маскируется под заботу о безопасности.",
+        "Опора, на которой держится равновесие, — «{option}»: убери её, и решение придётся оплатить.",
+    )
+    seen_options: set[str] = set()
+    for option in selected:
+        key = option.strip().lower()
+        if not key or key in seen_options:
+            continue
+        seen_options.add(key)
+        frame = frames[min(len(seen_options) - 1, len(frames) - 1)]
+        truths.append(frame.format(option=option.strip()[:160]))
+        if len(truths) >= 5:
+            break
+    if len(truths) < 3:
+        fallback = [
+            "Запрос описывает следствие, но не объясняет, за счёт чего существует базовая жизнь.",
+            "Пока источник базового ресурса не назван, любой план упирается в неизвестную опору.",
+            "Отказ выбирать — тоже выбор: он сохраняет текущую цену и снимает необходимость платить новую.",
+        ]
+        for item in fallback:
+            if item not in truths:
+                truths.append(item)
+            if len(truths) >= 3:
+                break
+    deduped: list[str] = []
+    for truth in truths:
+        if truth not in deduped:
+            deduped.append(truth)
+
+    facts: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for text in free_texts:
+        clean = re.sub(r"\s+", " ", text).strip()
+        if not clean or clean.lower() in seen:
+            continue
+        has_number = bool(re.search(r"\d", clean))
+        has_fact_marker = bool(
+            re.search(r"доход|зарплат|получа|работ|аренд|ипотек|кредит|долг|плат|ребен|ребён|дет|иждивен", clean.lower())
+        )
+        if not (has_number or has_fact_marker):
+            continue
+        seen.add(clean.lower())
+        facts.append({"parameter": _mock_truth_parameter(clean), "answer": clean[:400]})
+        if len(facts) >= 4:
+            break
+
+    return {"synthesized_truths": deduped[:8], "new_verified_constraints": facts}
+
+
 # ─────────────────────────────── генерация ───────────────────────────────────
 
 
 def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — сигнатура как у реального клиента
+    # Воронка парадоксов: раунды и финальный синтез различаются маркером «## РЕЖИМ».
+    if "## РЕЖИМ: paradox_synthesis" in user_prompt:
+        return json.dumps(_paradox_synthesis_payload(user_prompt), ensure_ascii=False)
+    if "## РЕЖИМ: paradox_round" in user_prompt:
+        return json.dumps(_paradox_round_payload(user_prompt), ensure_ascii=False)
+
     # Итерация 4: Агент 5 опознаётся по тому же маркеру «## РЕЖИМ» и разбирается первым.
     if MEMORY_MODE_RE.search(user_prompt):
         return json.dumps(_memory_payload(user_prompt), ensure_ascii=False)
@@ -843,8 +1140,9 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
     domain = _detect_domain(lowered)
     stuck = _detect_stuck(lowered)
     urgency, urgency_note = _detect_urgency(lowered)
-    selected_gaps = _select_gaps(domain, query, profile, now)
-    questions = _select_questions(domain, stuck, query)
+    selected_gaps = _select_fact_gaps(query, profile, now)
+    # Этап 1 больше не задаёт открытые вопросы: они переехали в воронку парадоксов.
+    questions: list[QuestionSpec] = []
 
     markers = _markers(query)
     contradictions = _contradictions(query, profile)
@@ -874,12 +1172,11 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
             "options": [{"id": oid, "label": label} for oid, label in gap.options],
         }
         for gap in selected_gaps
-        if not _gap_status(gap, query, profile, now)[1]
     ]
     # страховка контракта: 3–5 групп всегда
     used = {g["id"] for g in groups_payload}
     fallback = sorted(
-        GAPS,
+        [GAPS_BY_ID[gap_id] for gap_id in FACT_GAP_IDS],
         key=lambda g: (bool(_gap_status(g, query, profile, now)[1]), IMPACT_RANK.get(g.impact, 9)),
     )
     for gap in fallback:

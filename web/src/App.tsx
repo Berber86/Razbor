@@ -42,6 +42,8 @@ import type {
   HypothesesCount,
   LLMSettings,
   MemoryConsolidation,
+  ParadoxAnswerPayload,
+  ParadoxResponse,
   ProbeAnswerPayload,
   ProbeAnswerResponse,
   ProvidersCatalog,
@@ -55,6 +57,7 @@ import { DossierLoadingScreen } from './screens/DossierLoadingScreen'
 import { DossierScreen } from './screens/DossierScreen'
 import { InputScreen } from './screens/InputScreen'
 import { LoadingScreen } from './screens/LoadingScreen'
+import { ParadoxScreen } from './screens/ParadoxScreen'
 import { ProbeScreen } from './screens/ProbeScreen'
 import { SynthesisScreen } from './screens/SynthesisScreen'
 
@@ -62,6 +65,7 @@ type Step =
   | 'input'
   | 'loading'
   | 'calibrate'
+  | 'paradox'
   | 'synthesizing'
   | 'probes'
   | 'diagnosis'
@@ -71,6 +75,7 @@ type Step =
 const STEPS = [
   { id: 'input', label: 'вход' },
   { id: 'calibrate', label: 'калибровка' },
+  { id: 'paradox', label: 'парадоксы' },
   { id: 'swarm', label: 'рой' },
   { id: 'dossier', label: 'досье' },
 ] as const
@@ -79,6 +84,7 @@ const STEP_TITLES: Record<Step, string> = {
   input: 'вход',
   loading: 'сборка контекста',
   calibrate: 'калибровка',
+  paradox: 'парадоксы',
   synthesizing: 'синтез гипотез',
   probes: 'зонды',
   diagnosis: 'итог шага 2',
@@ -230,7 +236,34 @@ export default function App() {
     }
   }
 
-  /** Запуск Агента 2 сразу после калибровки: «Синтез N гипотез…» без ручного шага. */
+  /** Этап парадоксов: Агент Paradox_Investigator строит Раунд 1 сразу после калибровки. */
+  const startParadox = useCallback(
+    async (snapshot: SessionFile) => {
+      setBusy(true)
+      setError(null)
+      setErrorDetails([])
+      setErrorDiagnostics([])
+      setStep('paradox')
+      try {
+        const [response] = await Promise.all([
+          api.initParadox(snapshot.session_id, toRequestSettings(settings), snapshot),
+          sleep(450),
+        ])
+        setSession({
+          ...snapshot,
+          stage: response.stage,
+          paradox_funnel: response.funnel,
+        })
+      } catch (unknown) {
+        fail(unknown)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [fail, settings],
+  )
+
+  /** Запуск Агента 2 сразу после воронки: «Синтез N гипотез…» без ручного шага. */
   const runSwarm = useCallback(
     async (snapshot: SessionFile, count: HypothesesCount) => {
       setBusy(true)
@@ -253,7 +286,7 @@ export default function App() {
         setStep('probes')
       } catch (unknown) {
         fail(unknown)
-        setStep('calibrate')
+        setStep(snapshot.paradox_funnel ? 'paradox' : 'calibrate')
       } finally {
         setBusy(false)
       }
@@ -344,7 +377,7 @@ export default function App() {
       })
       setSession(response)
       setBusy(false)
-      await runSwarm(response, hypothesesCount)
+      await startParadox(response)
     } catch (unknown) {
       fail(unknown)
       setBusy(false)
@@ -352,6 +385,40 @@ export default function App() {
   }
 
   const handleSkip = () => handleCalibrate({ selected_chips: {}, optional_answers: {}, skipped: true })
+
+  /** Ответы на раунд парадоксов: следующий раунд или синтез истин и автоматический рой. */
+  const handleParadoxSubmit = async (answers: ParadoxAnswerPayload[], skipRemaining: boolean) => {
+    if (!session) return
+    setBusy(true)
+    setError(null)
+    setErrorDetails([])
+    setErrorDiagnostics([])
+    try {
+      const response: ParadoxResponse = await api.submitParadox(
+        session.session_id,
+        answers,
+        skipRemaining,
+        toRequestSettings(settings),
+        session,
+      )
+      const merged: SessionFile = {
+        ...session,
+        stage: response.stage,
+        paradox_funnel: response.funnel,
+      }
+      setSession(merged)
+      setBusy(false)
+      if (response.completed) {
+        setStep('synthesizing')
+        await runSwarm(merged, hypothesesCount)
+      } else {
+        setStep('paradox')
+      }
+    } catch (unknown) {
+      fail(unknown)
+      setBusy(false)
+    }
+  }
 
   /** Ответ на зонд: бэкенд пересчитывает веса; на последнем зонде сразу собираем досье. */
   const handleProbeAnswer = async (payload: ProbeAnswerPayload) => {
@@ -504,13 +571,15 @@ export default function App() {
   const activeStage =
     step === 'loading'
       ? 'calibrate'
-      : step === 'synthesizing' || step === 'probes'
-        ? 'swarm'
-        : step === 'diagnosis'
+      : step === 'paradox'
+        ? 'paradox'
+        : step === 'synthesizing' || step === 'probes'
           ? 'swarm'
-          : step === 'dossier_loading'
-            ? 'dossier'
-            : step
+          : step === 'diagnosis'
+            ? 'swarm'
+            : step === 'dossier_loading'
+              ? 'dossier'
+              : step
   const activeIndex = STEPS.findIndex((item) => item.id === activeStage)
   const swarmLocked =
     step === 'synthesizing' ||
@@ -558,11 +627,15 @@ export default function App() {
             <span className="brand__sub">
               {step === 'dossier' || step === 'dossier_loading'
                 ? memory
-                  ? 'stage 04 · memory'
-                  : 'stage 03 · strategic dossier'
+                  ? 'stage 05 · memory'
+                  : 'stage 05 · strategic dossier'
                 : step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
-                  ? `stage 02 · swarm ${hypothesesCount}`
-                  : 'stage 01 · context collection'}
+                  ? `stage 04 · swarm ${hypothesesCount}`
+                  : step === 'paradox'
+                    ? 'stage 03 · paradox funnel'
+                    : step === 'calibrate' || step === 'loading'
+                      ? 'stage 02 · calibration'
+                      : 'stage 01 · context collection'}
             </span>
           </div>
         </div>
@@ -718,6 +791,40 @@ export default function App() {
         {step === 'calibrate' && start && (
           <CalibrationScreen start={start} busy={busy} onSubmit={handleCalibrate} onSkip={handleSkip} />
         )}
+        {step === 'paradox' && session && (
+          session.paradox_funnel ? (
+            <ParadoxScreen
+              funnel={session.paradox_funnel}
+              busy={busy}
+              error={error}
+              onSubmit={handleParadoxSubmit}
+              onContinue={() => runSwarm(session, hypothesesCount)}
+            />
+          ) : (
+            <section className="screen screen--paradox">
+              <div className="screen__head">
+                <span className="kicker">03 — парадоксы</span>
+                <h1 className="screen__title">Воронка не запустилась</h1>
+                <p className="screen__lede">
+                  Контекст калибровки сохранён. Запусти этап ещё раз — он обязателен перед роем гипотез.
+                </p>
+              </div>
+              <div className="actionbar">
+                <div className="actionbar__status">рой ещё не собран</div>
+                <div className="actionbar__buttons">
+                  <button
+                    className="btn btn--primary"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => startParadox(session)}
+                  >
+                    {busy ? 'Запуск…' : 'Запустить парадоксы'} <span aria-hidden>→</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )
+        )}
         {step === 'synthesizing' && (
           <SynthesisScreen count={hypothesesCount} perSlice={perSlice(hypothesesCount)} />
         )}
@@ -825,9 +932,13 @@ export default function App() {
             ? `досье · подтверждено ${dossier?.blocks.filter((block) => block.feedback === 'hit').length ?? 0} из ${
                 dossier?.blocks.length ?? 0
               }`
-            : step === 'probes' || step === 'diagnosis' || step === 'dossier_loading'
-              ? `рой ${hypothesesTotal} · живых ${activeCount} · зондов ${probesUsed}`
-              : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
+            : step === 'paradox'
+              ? session?.paradox_funnel
+                ? `парадоксы · раунд ${session.paradox_funnel.current_round} из 3 · истин ${session.paradox_funnel.synthesized_truths.length}`
+                : 'парадоксы · ожидание запуска'
+              : step === 'probes' || step === 'diagnosis' || step === 'dossier_loading'
+                ? `рой ${hypothesesTotal} · живых ${activeCount} · зондов ${probesUsed}`
+                : `рой ${hypothesesCount} (${perSlice(hypothesesCount)} на срез)`}
         </span>
         <span className="statusbar__item statusbar__grow">
           {session ? `сохранено · ${session.stage}` : start ? start.stage : 'ожидание запроса'}

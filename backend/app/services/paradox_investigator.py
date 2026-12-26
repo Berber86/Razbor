@@ -1,0 +1,177 @@
+"""Агент «Paradox_Investigator»: раунды воронки парадоксов и короткий финальный синтез.
+
+Контракт LLM прежний: только ``llm_client.call_structured`` с JSON Schema, поэтому
+``USE_MOCK_LLM=true`` подхватывается автоматически. Модуль отвечает за жёсткие размеры
+раундов (3×5 → 2×4 → 1×3), очистку формулировок и запрет пустых вариантов.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import config
+from ..schemas import (
+    PARADOX_ROUND_SIZES,
+    PARADOX_ROUND_TITLES,
+    FinalContextPayload,
+    LLMRunInfo,
+    LLMSettings,
+    ParadoxFactDraft,
+    ParadoxItem,
+    ParadoxRound,
+    ParadoxRoundDraft,
+    ParadoxSynthesisDraft,
+    UserProfile,
+    utc_now,
+)
+from . import llm_client, prompts
+
+TITLE_LIMIT = 110
+QUESTION_LIMIT = 380
+OPTION_LIMIT = 120
+TRUTH_LIMIT = 400
+
+
+class ParadoxContractError(RuntimeError):
+    """Модель вернула раунд, который нельзя привести к контракту воронки."""
+
+
+def _clean(text: str, limit: int) -> str:
+    """Схлопывает пробелы и снимает кавычки только парой, чтобы не рвать цитату внутри фразы."""
+    clean = re.sub(r"\s+", " ", str(text)).strip()
+    pairs = {"«": "»", "\"": "\"", "'": "'"}
+    if len(clean) >= 2 and clean[0] in pairs and clean[-1] == pairs[clean[0]]:
+        clean = clean[1:-1].strip()
+    return clean[:limit].strip()
+
+
+def _slug(text: str, fallback: str) -> str:
+    raw = re.sub(r"[^a-z0-9_]+", "_", str(text).lower()).strip("_")
+    return (raw or fallback)[:48]
+
+
+def _run_info(result) -> LLMRunInfo:
+    return LLMRunInfo(
+        mode=result.mode,
+        provider=result.provider,
+        model=result.model,
+        latency_ms=max(result.latency_ms, 1),
+        attempts=result.attempts,
+        response_format=result.response_format,
+        request_id=result.request_id,
+    )
+
+
+def _sanitize_round(output: ParadoxRoundDraft, round_number: int) -> ParadoxRound:
+    expected_paradoxes, expected_options = PARADOX_ROUND_SIZES[round_number]
+    if len(output.paradoxes) != expected_paradoxes:
+        raise ParadoxContractError(
+            f"раунд {round_number}: нужно ровно {expected_paradoxes} парадоксов, пришло {len(output.paradoxes)}"
+        )
+
+    items: list[ParadoxItem] = []
+    seen_ids: set[str] = set()
+    for index, draft in enumerate(output.paradoxes, start=1):
+        options: list[str] = []
+        for raw in draft.options:
+            option = _clean(raw, OPTION_LIMIT)
+            if not option or option.lower() in {item.lower() for item in options}:
+                continue
+            if option.lower().strip(" .") in {"другое", "затрудняюсь ответить", "иное"}:
+                continue
+            options.append(option)
+        if len(options) != expected_options:
+            raise ParadoxContractError(
+                f"раунд {round_number}, парадокс {index}: нужно ровно {expected_options} уникальных "
+                f"конкретных механизмов, пришло {len(options)}"
+            )
+        paradox_id = _slug(draft.id, f"p{round_number}_{index}")
+        while paradox_id in seen_ids:
+            paradox_id = f"{paradox_id}_x"
+        seen_ids.add(paradox_id)
+        title = _clean(draft.title, TITLE_LIMIT)
+        question = _clean(draft.question, QUESTION_LIMIT)
+        if len(title) < 3 or len(question) < 8:
+            raise ParadoxContractError(f"раунд {round_number}, парадокс {index}: пустой заголовок или вопрос")
+        items.append(
+            ParadoxItem(id=paradox_id, title=title, question=question, options=options)
+        )
+
+    return ParadoxRound(
+        round_number=round_number,  # type: ignore[arg-type]
+        title=PARADOX_ROUND_TITLES[round_number],
+        paradoxes=items,
+    )
+
+
+def generate_round(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    round_number: int,
+    history: list[ParadoxRound],
+    settings: LLMSettings | None = None,
+) -> tuple[ParadoxRound, LLMRunInfo]:
+    """Один раунд воронки: 3×5, 2×4 или 1×3."""
+    if round_number not in PARADOX_ROUND_SIZES:
+        raise ValueError(f"unknown paradox round: {round_number}")
+    result = llm_client.call_structured(
+        system_prompt=prompts._with_schema(
+            config.PARADOX_ROUNDS_FILE.read_text(encoding="utf-8").strip(),  # type: ignore[arg-type]
+            ParadoxRoundDraft.model_json_schema(),
+        ),
+        user_prompt=prompts.paradox_round_user_prompt(context, profile, round_number, history, utc_now()),
+        json_schema=ParadoxRoundDraft.model_json_schema(),
+        schema_model=ParadoxRoundDraft,
+        settings=settings,
+        timeout_seconds=config.agent4_timeout_seconds(),
+        max_tokens=config.agent4_max_tokens(),
+    )
+    output = ParadoxRoundDraft.model_validate(result.data)
+    if int(output.round_number) != round_number:
+        raise ParadoxContractError(
+            f"модель вернула раунд {output.round_number}, ожидался {round_number}"
+        )
+    return _sanitize_round(output, round_number), _run_info(result)
+
+
+def synthesize(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    history: list[ParadoxRound],
+    skipped: bool,
+    settings: LLMSettings | None = None,
+) -> tuple[ParadoxSynthesisDraft, LLMRunInfo]:
+    """Короткий финальный синтез: вскрытые истины + новые твёрдые факты."""
+    result = llm_client.call_structured(
+        system_prompt=prompts._with_schema(
+            config.PARADOX_SYNTHESIS_FILE.read_text(encoding="utf-8").strip(),  # type: ignore[arg-type]
+            ParadoxSynthesisDraft.model_json_schema(),
+        ),
+        user_prompt=prompts.paradox_synthesis_user_prompt(context, profile, history, skipped, utc_now()),
+        json_schema=ParadoxSynthesisDraft.model_json_schema(),
+        schema_model=ParadoxSynthesisDraft,
+        settings=settings,
+        timeout_seconds=config.agent4_timeout_seconds(),
+        max_tokens=config.agent4_max_tokens(),
+    )
+    output = ParadoxSynthesisDraft.model_validate(result.data)
+
+    truths: list[str] = []
+    for raw in output.synthesized_truths:
+        truth = _clean(raw, TRUTH_LIMIT)
+        if truth and truth not in truths:
+            truths.append(truth)
+    if not truths:
+        raise ParadoxContractError("синтез не дал ни одного вскрытого объяснения")
+
+    facts: list[ParadoxFactDraft] = []
+    for raw in output.new_verified_constraints:
+        parameter = _clean(raw.parameter, 80)
+        answer = _clean(raw.answer, 400)
+        if len(parameter) < 2 or len(answer) < 3:
+            continue
+        facts.append(ParadoxFactDraft(parameter=parameter, answer=answer))
+    return (
+        ParadoxSynthesisDraft(synthesized_truths=truths[:5], new_verified_constraints=facts[:4]),
+        _run_info(result),
+    )
