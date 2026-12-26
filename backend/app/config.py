@@ -73,8 +73,12 @@ def agent3_timeout_seconds() -> float:
 
 
 def agent4_timeout_seconds() -> float:
-    """Агент 4 делает один вызов на запрос: досье целиком, углубление блока или кросс-экзамен."""
-    return float(os.getenv("LLM_AGENT4_TIMEOUT_SECONDS", "120"))
+    """Агент 4 делает один вызов на запрос: досье целиком, углубление блока или кросс-экзамен.
+
+    Бюджет 85 с с запасом на ремонт-ретрай: два вызова по 85 с укладываются в maxDuration 180 с,
+    иначе платформа убивала бы функцию раньше, чем мы успеем вернуть понятную ошибку.
+    """
+    return float(os.getenv("LLM_AGENT4_TIMEOUT_SECONDS", "85"))
 
 
 def agent4_max_tokens() -> int:
