@@ -134,6 +134,10 @@ export function InspectorScreen({ session, onReset }: Props) {
 
   const calibration = payload.confirmed_constraints.filter((c) => c.source === 'calibration')
   const profileConstraints = payload.confirmed_constraints.filter((c) => c.source === 'profile')
+  // новые сессии: рамка реальности отделена от калибровки; старые — считаем из answered
+  const frame = payload.verified_constraints ?? payload.confirmed_constraints.filter((c) => c.answered)
+  const admissions = payload.self_reported_admissions ?? extraction.self_reported_admissions ?? []
+  const anomalies = payload.structural_anomalies ?? extraction.structural_anomalies ?? []
 
   return (
     <section className="screen screen--result">
@@ -185,6 +189,48 @@ export function InspectorScreen({ session, onReset }: Props) {
           </div>
         </div>
         <p className="framing">{payload.situation_framing}</p>
+      </div>
+
+      <div className="card card--framing">
+        <div className="card__head">
+          <span className="card__title">рамка реальности</span>
+          <span className="card__hint">{frame.length} фактов · 100%, не гипотезы</span>
+        </div>
+        <ul className="constraints">
+          {frame.map((entry) => (
+            <Constraint key={`frame-${entry.parameter_id}`} entry={entry} />
+          ))}
+        </ul>
+
+        {anomalies.length > 0 && (
+          <>
+            <div className="subhead">структурные аномалии · цель первого среза</div>
+            <ul className="anomalies">
+              {anomalies.map((item) => (
+                <li key={item.id} className="anomaly">
+                  <span className={`severity severity--${item.severity}`}>{item.severity}</span>
+                  <div>
+                    <p className="anomaly__text">{item.anomaly}</p>
+                    <p className="anomaly__why">{item.why_it_matters}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        {admissions.length > 0 && (
+          <>
+            <div className="subhead">уже названо вслух · не продавать как открытие</div>
+            <ul className="facts">
+              {admissions.map((item) => (
+                <li key={item.thesis}>
+                  «{item.thesis}»<span className="facts__hint"> — {item.evidence}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </div>
 
       <div className="grid">

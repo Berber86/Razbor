@@ -18,7 +18,6 @@ const URGENCY_LABEL: Record<string, string> = {
 export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
   const { calibration_schema: schema, initial_extraction: extraction } = start
   const [selected, setSelected] = useState<Record<string, string[]>>({})
-  const [answers, setAnswers] = useState<Record<string, string>>({})
 
   const answeredGroups = useMemo(
     () => Object.values(selected).filter((ids) => ids.length > 0).length,
@@ -44,12 +43,7 @@ export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
 
   const submit = () => {
     if (busy) return
-    const cleanedAnswers = Object.fromEntries(
-      Object.entries(answers)
-        .map(([key, value]) => [key, value.trim()])
-        .filter(([, value]) => value.length > 0),
-    )
-    onSubmit({ selected_chips: selected, optional_answers: cleanedAnswers, skipped: false })
+    onSubmit({ selected_chips: selected, optional_answers: {}, skipped: false })
   }
 
   return (
@@ -83,7 +77,7 @@ export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
         <div className="known">
           <div className="known__head">
             <span>уже в профиле</span>
-            <span className="known__note">не переспрашиваю</span>
+            <span className="known__note">сверь, если устарело</span>
           </div>
           <ul className="known__list">
             {knownFacts.map((fact) => (
@@ -108,6 +102,12 @@ export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
                 <span className="group__mode">{group.mode === 'multi' ? 'несколько' : 'один'}</span>
               </legend>
               <p className="group__why">{group.why_it_matters}</p>
+              {group.profile_hint && (
+                <p className="group__profile-hint">
+                  <span aria-hidden>↺ </span>
+                  {group.profile_hint}
+                </p>
+              )}
               <div className="chips">
                 {group.options.map((option) => {
                   const active = chosen.includes(option.id)
@@ -132,30 +132,9 @@ export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
         })}
       </div>
 
-      <div className="open-questions">
-        {schema.optional_questions.map((question, index) => (
-          <div key={question.id} className="question">
-            <div className="question__head">
-              <span className="question__index">зонд {String(index + 1).padStart(2, '0')}</span>
-              <span className="question__optional">необязательно</span>
-            </div>
-            <label className="question__text" htmlFor={`q-${question.id}`}>
-              {question.question}
-            </label>
-            <p className="question__probe">{question.why_this_stings}</p>
-            <textarea
-              id={`q-${question.id}`}
-              className="question__input"
-              rows={2}
-              maxLength={600}
-              placeholder={question.placeholder}
-              value={answers[question.id] ?? ''}
-              onChange={(event) =>
-                setAnswers((prev) => ({ ...prev, [question.id]: event.target.value }))
-              }
-            />
-          </div>
-        ))}
+      <div className="calibration__next-hint">
+        <span className="dot dot--live" aria-hidden /> дальше — «Воронка парадоксов»: 3 вопроса без анкеты
+        и без длинных ответов.
       </div>
 
       <div className="actionbar">
@@ -168,7 +147,7 @@ export function CalibrationScreen({ start, busy, onSubmit, onSkip }: Props) {
             Пропустить калибровку
           </button>
           <button className="btn btn--primary" type="button" onClick={submit} disabled={busy}>
-            {busy ? 'Сборка…' : 'Передать контекст'} <span aria-hidden>→</span>
+            {busy ? 'Сборка…' : 'Далее'} <span aria-hidden>→</span>
           </button>
         </div>
       </div>

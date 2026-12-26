@@ -21,10 +21,10 @@ from ..schemas import (
     UserProfile,
     utc_now,
 )
-from . import llm_client, prompts
+from . import llm_client, prompts, structural_detector
 
-# Какие параметры калибровки считаются уже закрытыми категорией профиля.
-# Если факт актуален — вопрос пользователю не задаётся (см. ТЗ, п.3.3).
+# Какие параметры калибровки считаются покрытыми категорией профиля.
+# Покрытый факт не выкидывается: профиль — APPROXIMATE_UI_CHIP, его нужно подтвердить или поправить.
 CATEGORY_GUARDS: dict[str, tuple[str, ...]] = {
     "finance": ("подушк", "финансов", "резерв", "накоплен", "доход", "деньг"),
     "dependents": ("иждивен", "кто зависит", "зависит от дохода", "кто на тебе"),
@@ -73,19 +73,49 @@ def _active_categories(profile: UserProfile) -> set[str]:
     return active
 
 
+# Слова группы → слова, которыми тот же факт может быть записан в профиле.
+PROFILE_HINT_TERMS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("подушк", "резерв", "финанс", "накоплен"), ("резерв", "накоплен", "ликвид", "подушк")),
+    (("доход", "заработ", "зарплат"), ("доход", "зарплат", "заработ", "получа")),
+    (("жиль", "аренд", "ипотек"), ("аренд", "ипотек", "жиль", "квартир")),
+    (("занятост", "найм", "работ"), ("работ", "найм", "самозанят", "ип ", "проект")),
+    (("иждивен", "зависит"), ("мать", "отец", "ребен", "ребён", "дет", "жен", "муж", "семь")),
+    (("энерг", "силы", "ресурс"), ("устал", "энерг", "сил", "выгор", "сон", "сплю")),
+)
+
+
+def _profile_hint(profile: UserProfile, category: str, haystack: str) -> tuple[str, str] | None:
+    """Актуальный факт профиля, который действительно говорит о том же параметре, что и группа."""
+    now = _now()
+    wanted: list[str] = []
+    for group_terms, fact_terms in PROFILE_HINT_TERMS:
+        if any(term in haystack for term in group_terms):
+            # последнее совпадение — самое узкое: «зависит от дохода» важнее общего слова «доход»
+            wanted = list(fact_terms)
+    if not wanted:
+        wanted = list(CATEGORY_GUARDS.get(category, ()))
+    for nuance in profile.life_nuances:
+        if not nuance.is_current(now):
+            continue
+        fact = nuance.fact.lower()
+        if any(term in fact for term in wanted):
+            return nuance.id, nuance.fact.strip()
+    return None
+
+
 def _guard_against_profile(
     schema: CalibrationSchema, profile: UserProfile
 ) -> tuple[CalibrationSchema, list[str]]:
-    """Убирает группы, которые дублируют актуальные факты профиля. Пол 3 группы соблюдается."""
+    """Не выбрасывает покрытые профилем факты: подставляет их как подсказку к подтверждению."""
     active = _active_categories(profile)
     if not active:
         return schema, []
 
-    kept: list[ChipGroup] = []
-    dropped: list[str] = []
+    groups: list[ChipGroup] = []
+    hinted: list[str] = []
     for group in schema.chip_groups:
         haystack = f"{group.parameter} {group.id}".lower()
-        duplicate_of = next(
+        covered_by = next(
             (
                 category
                 for category in active
@@ -93,14 +123,21 @@ def _guard_against_profile(
             ),
             None,
         )
-        if duplicate_of and len(schema.chip_groups) - len(dropped) > 3:
-            dropped.append(f"{group.id} ({group.parameter}) — уже в профиле: {duplicate_of}")
-            continue
-        kept.append(group)
+        hint = _profile_hint(profile, covered_by, haystack) if covered_by else None
+        if hint:
+            fact_id, fact = hint
+            group = group.model_copy(
+                update={
+                    "profile_hint": f"В профиле: {fact[:170]} — подтверди или поправь.",
+                    "profile_fact_id": fact_id,
+                }
+            )
+            hinted.append(f"{group.id} ({group.parameter}) ← профиль: {covered_by}")
+        groups.append(group)
 
-    if not dropped:
+    if not hinted:
         return schema, []
-    return schema.model_copy(update={"chip_groups": kept}), dropped
+    return schema.model_copy(update={"chip_groups": groups}), hinted
 
 
 def _sanitize(output: Agent1Output) -> Agent1Output:
@@ -141,8 +178,8 @@ def _sanitize(output: Agent1Output) -> Agent1Output:
             f"after sanitizing there are only {len(groups)} usable chip groups, contract requires 3–5"
         )
 
-    questions = schema.optional_questions[:2]
-    clean_schema = schema.model_copy(update={"chip_groups": groups[:5], "optional_questions": questions})
+    # Открытые вопросы переехали в «Воронку парадоксов»: калибровка — только быстрые чипсы.
+    clean_schema = schema.model_copy(update={"chip_groups": groups[:5], "optional_questions": []})
     return output.model_copy(update={"calibration_schema": clean_schema})
 
 
@@ -165,6 +202,28 @@ def analyze(
     output = _sanitize(Agent1Output.model_validate(result.data))
     guarded_schema, dropped = _guard_against_profile(output.calibration_schema, profile)
     output = output.model_copy(update={"calibration_schema": guarded_schema})
+
+    # Модель могла пропустить самое неудобное: аномалии и уже названное собираем ещё и правилами.
+    extraction = output.initial_extraction
+    facts_text = " ".join(extraction.explicit_facts)
+    detected_anomalies = structural_detector.detect_anomalies(
+        query,
+        extra_text=f"{facts_text} {extraction.stakes_guess}",
+        domain=extraction.domain,
+        stuck_note=extraction.stuck_type_note,
+    )
+    detected_admissions = structural_detector.detect_admissions(query, facts_text)
+    extraction = extraction.model_copy(
+        update={
+            "structural_anomalies": structural_detector.merge_anomalies(
+                extraction.structural_anomalies, detected_anomalies
+            ),
+            "self_reported_admissions": structural_detector.merge_admissions(
+                extraction.self_reported_admissions, detected_admissions
+            ),
+        }
+    )
+    output = output.model_copy(update={"initial_extraction": extraction})
 
     run_info = LLMRunInfo(
         mode=result.mode,

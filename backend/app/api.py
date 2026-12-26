@@ -20,6 +20,9 @@ from .schemas import (
     MemoryConsolidateRequest,
     MemoryConsolidateResponse,
     NuanceCreateRequest,
+    ParadoxInitRequest,
+    ParadoxResponse,
+    ParadoxSubmitRequest,
     ProbeRequest,
     ProbeResponse,
     ProfileImportRequest,
@@ -46,6 +49,8 @@ from .services import (
     llm_client,
     memory_consolidator,
     memory_flow,
+    paradox_flow,
+    paradox_investigator,
     profile_engine,
     providers,
     swarm_flow,
@@ -100,6 +105,7 @@ def _llm_errors():
     except (
         swarm_generator.Agent2ContractError,
         info_gain_selector.Agent3ContractError,
+        paradox_investigator.ParadoxContractError,
         dossier_generator.Agent4ContractError,
         memory_consolidator.Agent5ContractError,
     ) as exc:
@@ -192,6 +198,8 @@ def health() -> dict:
             "elimination_threshold": weight_engine.ELIMINATION_THRESHOLD,
             "confirmed_threshold": weight_engine.CONFIRMED_THRESHOLD,
             "uncertain_range": [weight_engine.UNCERTAIN_LOW, weight_engine.UNCERTAIN_HIGH],
+            "eliminated_share_to_stop": weight_engine.ELIMINATED_SHARE_TO_STOP,
+            "verdict_multipliers": weight_engine.VERDICT_MULTIPLIERS,
             "max_mutations_per_session": weight_engine.MUTATIONS_PER_SESSION,
         },
         "stage": "04_memory",
@@ -272,13 +280,13 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
         store.touch(
             session,
             "profile_guard",
-            "Убраны группы, дублирующие актуальный профиль: " + "; ".join(dropped_groups),
+            "Профиль подставлен к подтверждению в группах: " + "; ".join(dropped_groups),
         )
     store.touch(
         session,
         "awaiting_calibration",
-        f"Пользователю предложено {len(analyzed.calibration_schema.chip_groups)} групп параметров и "
-        f"{len(analyzed.calibration_schema.optional_questions)} опциональных вопроса.",
+        f"Пользователю предложено {len(analyzed.calibration_schema.chip_groups)} групп твёрдых фактов; "
+        "открытых вопросов нет — они переехали в воронку парадоксов.",
     )
     store.save_session(session)
 
@@ -359,6 +367,8 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
 
     session.calibration_answers = answers
     session.final_context_payload = final_payload
+    # новая калибровка обнуляет старую воронку: парадоксы строятся по свежей рамке
+    session.paradox_funnel = None
     session.stage = "context_collected"
     session.updated_at = utc_now()
 
@@ -381,11 +391,87 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
     return session
 
 
+@router.post("/session/{session_id}/paradox/init", response_model=ParadoxResponse, tags=["paradox"])
+def paradox_init(session_id: str, payload: ParadoxInitRequest) -> ParadoxResponse:
+    """Агент Paradox_Investigator строит Раунд 1: 3 парадокса × 5 механизмов."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, runs = paradox_flow.init_funnel(session, profile, payload.llm)
+    except paradox_flow.ParadoxNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    store.save_session(session)
+    funnel = session.paradox_funnel
+    if funnel is None:  # страховка контракта
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Воронка не создалась.")
+    current = funnel.rounds[-1] if funnel.rounds else None
+    return ParadoxResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        funnel=funnel,
+        round=current if funnel.status in {"round_1", "round_2", "round_3"} else None,
+        completed=funnel.status in {"completed", "skipped"},
+        skipped=funnel.status == "skipped",
+        llm=runs,
+    )
+
+
+@router.post("/session/{session_id}/paradox/submit", response_model=ParadoxResponse, tags=["paradox"])
+def paradox_submit(session_id: str, payload: ParadoxSubmitRequest) -> ParadoxResponse:
+    """Ответы на текущий раунд → следующий раунд (2×4, 1×3) или финальный синтез истин."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, runs = paradox_flow.submit_round(
+                session,
+                profile,
+                payload.answers,
+                payload.skip_remaining,
+                payload.llm,
+            )
+    except paradox_flow.ParadoxRoundRejected as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "errors": exc.details},
+        ) from exc
+    except (paradox_flow.ParadoxNotReady, paradox_flow.ParadoxAlreadyFinished) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    store.save_session(session)
+    funnel = session.paradox_funnel
+    if funnel is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Воронка потерялась.")
+    current = funnel.rounds[-1] if funnel.rounds else None
+    return ParadoxResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        funnel=funnel,
+        round=current if funnel.status in {"round_1", "round_2", "round_3"} else None,
+        completed=funnel.status in {"completed", "skipped"},
+        skipped=funnel.status == "skipped",
+        llm=runs,
+    )
+
+
 @router.post("/session/{session_id}/swarm/init", response_model=SwarmInitResponse, tags=["swarm"])
 def swarm_init(session_id: str, payload: SwarmInitRequest) -> SwarmInitResponse:
     """Агент 2 собирает рой N гипотез, Агент 3 сразу отдаёт зонд №1."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
     profile = _load_profile_or_500()
+    funnel = session.paradox_funnel
+    if funnel is not None and funnel.status in {"round_1", "round_2", "round_3"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Воронка парадоксов не завершена (раунд {funnel.current_round}). "
+                "Ответь на текущий раунд или нажми «Хватит, сразу к разбору»."
+            ),
+        )
     count = int(payload.hypotheses_count or session.hypotheses_count or config.DEFAULT_HYPOTHESES_COUNT)
 
     try:

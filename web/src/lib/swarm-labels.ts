@@ -2,23 +2,23 @@ import type { SwarmHypothesis, SwarmSlice, Verdict } from '../types'
 
 /** Человеческие подписи четырёх срезов — одни для радара, зондов и итога. */
 export const SLICE_ORDER: SwarmSlice[] = [
-  'reality_and_resources',
+  'root_anomaly_and_reframing',
   'strategy_and_mechanics',
   'attribution_and_illusions',
   'hidden_context_and_payoff',
 ]
 
 export const SLICE_LABELS: Record<SwarmSlice, string> = {
-  reality_and_resources: 'Реальность и ресурсы',
-  strategy_and_mechanics: 'Стратегия и механика',
-  attribution_and_illusions: 'Атрибуция и иллюзии',
-  hidden_context_and_payoff: 'Скрытый контекст и выгода',
+  root_anomaly_and_reframing: 'Корень / Смена рамки',
+  strategy_and_mechanics: 'Механика и стратегия',
+  attribution_and_illusions: 'Искажения оценки',
+  hidden_context_and_payoff: 'Скрытая выгода и перенос',
 }
 
 export const SLICE_SHORT: Record<SwarmSlice, string> = {
-  reality_and_resources: 'реальность',
-  strategy_and_mechanics: 'стратегия',
-  attribution_and_illusions: 'атрибуция',
+  root_anomaly_and_reframing: 'корень',
+  strategy_and_mechanics: 'механика',
+  attribution_and_illusions: 'оценка',
   hidden_context_and_payoff: 'скрытое',
 }
 
@@ -49,9 +49,9 @@ export function deltaTone(weight: number, previous: number): 'up' | 'down' | 'fl
 }
 
 /** Порог «фактор подтверждён» — тот же, что в бэкенде (weight_engine.CONFIRMED_THRESHOLD). */
-export const CONFIDENCE_CONFIRMED = 0.68
+export const CONFIDENCE_CONFIRMED = 0.72
 /** Порог отсечения — тот же, что в бэкенде (weight_engine.ELIMINATION_THRESHOLD). */
-export const CONFIDENCE_ELIMINATED = 0.15
+export const CONFIDENCE_ELIMINATED = 0.18
 
 export type ConfidenceTone = 'confirmed' | 'active' | 'eliminated'
 

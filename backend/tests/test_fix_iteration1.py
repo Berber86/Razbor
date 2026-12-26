@@ -17,7 +17,7 @@ from backend.app.schemas import (
 from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
-SLICES = ("reality_and_resources", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
+SLICES = ("root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
 
 
 def _prepare(client, *, skip_group: str | None = None, skip_all: bool = False) -> dict:
@@ -78,14 +78,13 @@ def test_skipped_chip_is_serialized_explicitly(client):
     assert not (answered & set(fields))
 
 
-def test_empty_open_questions_are_not_provided_too(client):
-    payload = _prepare(client)["final_context_payload"]
+def test_calibration_has_no_open_questions_anymore(client):
+    session = _prepare(client)
+    assert session["calibration_schema"]["optional_questions"] == []
+    payload = session["final_context_payload"]
     kinds = {item["field"]: item for item in payload["not_provided"]}
-    question_fields = [f for f in kinds if f.startswith("q_")]
-    assert question_fields, "пустые открытые вопросы обязаны попасть в not_provided"
-    for field in question_fields:
-        assert kinds[field]["kind"] == "open_question"
-        assert kinds[field]["status"] == "NOT_PROVIDED_BY_USER"
+    assert not [f for f in kinds if f.startswith("q_")], "q_* больше не существуют: вопросы ушли в парадоксы"
+    assert payload["open_answers"] == []
 
 
 def test_fully_skipped_calibration_lists_everything(client):
@@ -158,13 +157,15 @@ def test_agent_prompts_carry_not_provided_block(client):
 
 
 def test_mock_swarm_does_not_assert_missing_runway(client):
-    session = _prepare(client, skip_group="plan_b")
+    session = _prepare(client, skip_group="track_record")
     payload = _swarm(client, session["session_id"], 8)
-    titles = [h["title"] for h in payload["hypotheses_swarm"]]
-    descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"])
-    assert "Денег ровно на один заход" not in titles
-    assert "не указал финансовую подушку" in descriptions
-    assert "NOT_PROVIDED_BY_USER" in descriptions
+    descriptions = " ".join(h["description"] for h in payload["hypotheses_swarm"]).lower()
+    # пропуск не превращается в утверждение «подушки нет» ни в одном срезе
+    for claim in ("подушки нет", "денег нет", "денег ноль", "нет подушки"):
+        assert claim not in descriptions, claim
+    # а сам пропуск остаётся явной неизвестностью в контексте
+    not_provided = {item["field"] for item in session["final_context_payload"]["not_provided"]}
+    assert "track_record" in not_provided
 
 
 # ───────────────────────── 2. карточки ↔ гипотезы и вердикты ─────────────────────────
@@ -294,7 +295,9 @@ def test_guard_fixes_sloppy_model_verdicts():
     fixed, notes = info_gain_selector.apply_answer_guards(probe, ProbeAnswer(option_ids=["card_1"]), swarm, {})
     assert fixed["H01"] == "support_soft"
     assert fixed["H02"] == "refute_soft" and fixed["H03"] == "refute_soft"
-    assert len(notes) == 3
+    # широкий круг: четвёртая живая версия тоже задевается, иначе нет отсечения
+    assert fixed["H04"] == "refute_soft"
+    assert len(notes) == 4
 
     # текст пользователя сильнее выбранной карточки: не перебиваем refute модели
     fixed_text, _ = info_gain_selector.apply_answer_guards(
@@ -332,16 +335,16 @@ def test_guard_fixes_sloppy_model_verdicts():
 
 def test_multipliers_match_fix_spec():
     assert weight_engine.VERDICT_MULTIPLIERS == {
-        "refute_hard": 0.08,
-        "refute_soft": 0.35,
+        "refute_hard": 0.04,
+        "refute_soft": 0.22,
         "neutral": 1.0,
-        "support_soft": 2.4,
-        "support_hard": 5.0,
+        "support_soft": 2.8,
+        "support_hard": 6.0,
     }
     assert info_gain_selector.VERDICT_WEIGHT == weight_engine.VERDICT_MULTIPLIERS
     # отсечение больше не зависит от размера роя: порог абсолютный
-    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.15)
-    assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.68)
+    assert weight_engine.ELIMINATION_THRESHOLD == pytest.approx(0.18)
+    assert weight_engine.CONFIRMED_THRESHOLD == pytest.approx(0.72)
 
 
 def test_eliminated_keep_confidence_and_can_be_resurrected():
@@ -351,7 +354,7 @@ def test_eliminated_keep_confidence_and_can_be_resurrected():
             slice=SLICES[i % 4],
             title=f"Версия {i}",
             description="Проверяемая гипотеза для теста независимых уверенностей.",
-            initial_priority=5,
+            initial_priority=7,
         )
         for i in range(8)
     ]

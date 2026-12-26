@@ -29,7 +29,7 @@ def _swarm_with_eliminated(count: int = 8) -> list[SwarmHypothesis]:
     swarm = weight_engine.build_swarm(
         [
             SwarmHypothesisDraft(
-                slice=["reality_and_resources", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff"][
+                slice=["root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff"][
                     i % 4
                 ],
                 title=f"Проверяемая версия {i}",
@@ -63,11 +63,11 @@ def _diagnose(client) -> tuple[str, dict]:
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {}, "optional_answers": {}, "skipped": True},
     ).json()
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
     probe = initial["probe"]
     snapshot = {
         **calibrated,
-        "hypotheses_count": 8,
+        "hypotheses_count": 16,
         "hypotheses_swarm": initial["hypotheses_swarm"],
         "stage": initial["stage"],
         "current_probe": probe,
@@ -167,7 +167,7 @@ def test_mock_dossier_is_second_person(client):
     blocks = _blocks(_dossier(client, session_id, snapshot))
     assert {"verdict", "reality_vs_strategy", "leverage_action"} <= set(blocks)
     assert len(blocks) <= 5
-    assert ("hidden_context" in blocks) != ("failure_modes" in blocks)
+    assert sum(block_id in blocks for block_id in ("hidden_context", "root_reframing", "failure_modes")) == 1
     for block_id, content in blocks.items():
         assert not THIRD_PERSON_RE.search(content), block_id
         assert SECOND_PERSON_RE.search(content), block_id
@@ -190,7 +190,8 @@ def test_mock_dossier_uses_each_quote_once(client):
     session_id, snapshot = _diagnose(client)
     blocks = _blocks(_dossier(client, session_id, snapshot))
     text = "\n".join(blocks.values())
-    assert text.count("Просто не хочу больше ждать") == 1
+    # цитата либо входит в досье один раз, либо не входит вовсе (срез самообмана не подтверждён)
+    assert text.count("Просто не хочу больше ждать") <= 1
 
 
 def test_mock_dossier_does_not_mention_eliminated(client):
@@ -234,13 +235,15 @@ def test_deep_dive_reply_is_second_person_and_has_no_eliminated(client):
 def test_challenge_resistance_is_second_person(client):
     session_id, snapshot = _diagnose(client)
     _dossier(client, session_id, snapshot)
+    blocks = client.get(f"/api/session/{session_id}").json()["dossier"]["blocks"]
+    block_id = next((b["id"] for b in blocks if b["id"] == "self_deception"), blocks[0]["id"])
     responded = client.post(
-        f"/api/session/{session_id}/dossier/block/self_deception/react",
+        f"/api/session/{session_id}/dossier/block/{block_id}/react",
         json={"action": "challenge", "user_note": "Мне кажется, дело не в этом"},
     )
     assert responded.status_code == 200, responded.text
     interaction = next(
-        block for block in responded.json()["dossier"]["blocks"] if block["id"] == "self_deception"
+        block for block in responded.json()["dossier"]["blocks"] if block["id"] == block_id
     )["interactions"][-1]
     assert interaction["mode"] == "resistance"
     assert not THIRD_PERSON_RE.search(interaction["strategist_reply"])

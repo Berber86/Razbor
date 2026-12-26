@@ -26,6 +26,7 @@ from ..schemas import (
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
+    ParadoxFunnel,
     ProbeStep,
     SwarmHypothesis,
     UserProfile,
@@ -36,6 +37,19 @@ from . import dossier_plan, llm_client, prompts
 CONTENT_LIMIT = 4000
 REPLY_LIMIT = 4000
 TITLE_LIMIT = 120
+
+# Маркеры, по которым видно, что модель уже сдвинула рамку или учла физику ограничений.
+REFRAMING_MARKERS = (
+    "ложный фасад",
+    "ложн",
+    "смен рамк",
+    "на уровень выше",
+    "выше по течению",
+    "не ту поломку",
+    "настоящий узел",
+)
+FEASIBILITY_MARKERS = ("блокер 0", "снят с повестки", "неисполним", "физическ")
+PHYSICS_MARKERS = ("не создаёт денег", "не создает денег", "физическ", "блокер")
 
 
 class Agent4ContractError(RuntimeError):
@@ -130,6 +144,83 @@ def _to_blocks(
     return blocks
 
 
+def _topic(context: FinalContextPayload) -> str:
+    """Короткая тема исходного запроса — то, что может оказаться фасадом."""
+    first = re.split(r"(?<=[.!?])\s+", (context.situation_framing or "").strip())[0]
+    clean = re.sub(r"\s+", " ", first).strip(" .;:—-")
+    return (clean[:120].rstrip(" ,;:—-")) or "исходная задача"
+
+
+def _enforce_reframing(
+    blocks: list[DossierBlock],
+    context: FinalContextPayload,
+    swarm: list[SwarmHypothesis],
+) -> list[DossierBlock]:
+    """Гарантия правила «смена рамки»: вердикт не может крутиться вокруг фасада.
+
+    Модель может проигнорировать корень, поэтому ключевой абзац подставляется
+    детерминированно — из структурной аномалии или подтверждённого корневого фактора.
+    """
+    if not dossier_plan.reframing_required(swarm, context):
+        return blocks
+    verdict = next((block for block in blocks if block.id == "verdict"), None)
+    if verdict is None:
+        return blocks
+    lowered = verdict.content.lower()
+    if any(marker in lowered for marker in REFRAMING_MARKERS):
+        return blocks
+
+    anomaly = dossier_plan.root_anomaly(context)
+    root = (dossier_plan.root_causes(swarm) or [None])[0]
+    if anomaly is not None:
+        target = anomaly.anomaly.rstrip(". ")
+        why = anomaly.why_it_matters.rstrip(". ")
+    elif root is not None:
+        target = f"«{root.title}»"
+        why = re.split(r"(?<=[.!?])\s+", root.description)[0].rstrip(". ") or root.description
+    else:
+        return blocks
+
+    paragraph = (
+        f"**Ты пришёл решать задачу «{_topic(context)}», но это ложный фасад.** "
+        f"Реальная авария находится на уровень выше: {target}. {why}. "
+        f"Пока этот узел не решён, разговор про исходный вопрос бессмыслен."
+    )
+    verdict.content = (paragraph + "\n\n" + verdict.content)[:6000]
+    return blocks
+
+
+def _enforce_feasibility(blocks: list[DossierBlock], context: FinalContextPayload) -> list[DossierBlock]:
+    """Физический Feasibility Gate: расчёт не создаёт денег, основной шаг снимается с повестки."""
+    blocker = dossier_plan.feasibility_blocker(context)
+    if blocker is None:
+        return blocks
+    topic = _topic(context)
+
+    reality = next((block for block in blocks if block.id == "reality_vs_strategy"), None)
+    if reality is not None and not any(marker in reality.content.lower() for marker in PHYSICS_MARKERS):
+        physics = (
+            f"**Расчёт не создаёт денег.** {blocker['blocker']} — при таком ресурсе любой подсчёт дефицита "
+            "даст нехватку; бумажная математика не снимает физический блокер."
+        )
+        reality.content = (physics + "\n\n" + reality.content)[:6000]
+
+    leverage = next((block for block in blocks if block.id == "leverage_action"), None)
+    if leverage is not None and not any(marker in leverage.content.lower() for marker in FEASIBILITY_MARKERS):
+        gate = (
+            f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
+            f"{blocker['weeks']} недель как физически неисполнимый, пока не снят блокер: "
+            f"{blocker['blocker']}. Ближайшие 48 часов уходят только на него: один разговор о доходе "
+            "с конкретной суммой и датой, одна заявка или оффер, один отказ от расходной опции — "
+            "с числом к дедлайну. Ходы по основному вопросу в этот горизонт запрещены."
+        )
+        threshold = (
+            f"**Порог возврата:** основной вопрос возвращается, {blocker['return_threshold']}."
+        )
+        leverage.content = (gate + "\n\n" + threshold + "\n\n" + leverage.content)[:6000]
+    return blocks
+
+
 def _run_info(result) -> LLMRunInfo:
     return LLMRunInfo(
         mode=result.mode,
@@ -150,13 +241,16 @@ def generate(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[list[DossierBlock], LLMRunInfo, str]:
     """Собирает досье по плану блоков (3–5). Возвращает (блоки, метаданные вызова, заметку стратега)."""
-    plan = dossier_plan.block_plan(swarm, profile)
+    plan = dossier_plan.block_plan(swarm, profile, context)
     model = _model_for(plan)
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("dossier"),
-        user_prompt=prompts.agent4_dossier_user_prompt(context, profile, swarm, history, diagnosis, swarm_note),
+        user_prompt=prompts.agent4_dossier_user_prompt(
+            context, profile, swarm, history, diagnosis, swarm_note, funnel
+        ),
         json_schema=model.model_json_schema(),
         schema_model=model,
         settings=settings,
@@ -165,6 +259,8 @@ def generate(
     )
     output = Agent4DossierOutput.model_validate(result.data)
     blocks = _to_blocks(output, plan, context, profile, swarm, history)
+    blocks = _enforce_reframing(blocks, context, swarm)
+    blocks = _enforce_feasibility(blocks, context)
     note = re.sub(r"\s+", " ", output.strategist_note.strip())[:300]
     return blocks, _run_info(result), note
 
@@ -178,12 +274,13 @@ def deep_dive(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Режим углубления: разворачивает один блок, текст блока не переписывает."""
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("deep_dive"),
         user_prompt=prompts.agent4_deep_dive_user_prompt(
-            block, context, profile, swarm, history, diagnosis, swarm_note
+            block, context, profile, swarm, history, diagnosis, swarm_note, funnel
         ),
         json_schema=Agent4DeepDiveOutput.model_json_schema(),
         schema_model=Agent4DeepDiveOutput,
@@ -219,13 +316,14 @@ def challenge(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Cross-Examination: сопротивление или промах модели, без автоматического согласия."""
     note = user_note.strip()
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("challenge"),
         user_prompt=prompts.agent4_challenge_user_prompt(
-            block, note, context, profile, swarm, history, diagnosis, swarm_note
+            block, note, context, profile, swarm, history, diagnosis, swarm_note, funnel
         ),
         json_schema=Agent4CrossExamOutput.model_json_schema(),
         schema_model=Agent4CrossExamOutput,

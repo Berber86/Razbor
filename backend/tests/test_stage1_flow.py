@@ -16,17 +16,13 @@ def _start(client, query: str = CAREER_QUERY) -> dict:
     return response.json()
 
 
-def _answer_all(client, started: dict, include_open: bool = True) -> dict:
+def _answer_all(client, started: dict) -> dict:
     chips = {}
     for group in started["calibration_schema"]["chip_groups"]:
         chips[group["id"]] = [group["options"][0]["id"]]
-    answers = {}
-    if include_open:
-        questions = started["calibration_schema"]["optional_questions"]
-        answers[questions[0]["id"]] = "  Да, решил уйти в марте, просто жду повода.  "
     response = client.post(
         f"/api/session/{started['session_id']}/calibrate",
-        json={"selected_chips": chips, "optional_answers": answers, "skipped": False},
+        json={"selected_chips": chips, "optional_answers": {}, "skipped": False},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -53,7 +49,8 @@ def test_start_returns_analysis_and_calibration_contract(client):
         "negotiation_conflict", "resource_exhaustion", "avoidance",
     }
     assert 3 <= len(schema["chip_groups"]) <= 5
-    assert 1 <= len(schema["optional_questions"]) <= 2
+    # открытые вопросы переехали в воронку парадоксов: калибровка — только чипсы
+    assert schema["optional_questions"] == []
     for group in schema["chip_groups"]:
         assert group["mode"] in {"single", "multi"}
         assert 2 <= len(group["options"]) <= 4
@@ -98,7 +95,7 @@ def test_full_calibration_produces_final_payload(client):
     assert payload["profile_facts_in_play"], "факты профиля обязаны попасть в payload"
     assert payload["linguistic_flags"], "лингвистические маркеры обязаны попасть в payload"
     assert payload["completeness"]["score"] > 0
-    assert payload["open_answers"][0]["answer"].startswith("Да, решил уйти")
+    assert payload["open_answers"] == []
     assert payload["handoff_notes"]
 
     # файл на диске совпадает с ответом API и содержит ответы и payload
@@ -124,11 +121,11 @@ def test_skip_calibration_is_a_valid_path(client):
 
     assert session["calibration_answers"]["skipped"] is True
     assert payload["completeness"]["skipped"] is True
-    assert payload["completeness"]["level"] == "low"
+    # калибровка стала короче: при пропуске часть фактов уже закрыта профилем, поэтому это low/medium
+    assert payload["completeness"]["level"] in {"low", "medium"}
     assert payload["remaining_unknowns"], "при пропуске белые пятна обязаны остаться в payload"
     assert any("Калибровка пропущена" in note for note in payload["handoff_notes"])
-    assert all(not a["answer"] for a in payload["open_answers"])
-    assert any("зонд не сработал" in a["read"] for a in payload["open_answers"])
+    assert payload["open_answers"] == [], "открытых вопросов на калибровке больше нет"
 
     # чипсы, переданные вместе со skipped, игнорируются, а не подмешиваются
     groups = started["calibration_schema"]["chip_groups"]
@@ -145,17 +142,51 @@ def test_skip_calibration_is_a_valid_path(client):
     assert not [c for c in payload["confirmed_constraints"] if c["source"] == "calibration" and c["answered"]]
 
 
-def test_profile_guard_does_not_ask_about_known_facts(client):
+def test_profile_guard_offers_known_facts_for_confirmation(client):
     started = _start(client)
-    parameters = " ".join(g["parameter"].lower() for g in started["calibration_schema"]["chip_groups"])
+    groups = {g["id"]: g for g in started["calibration_schema"]["chip_groups"]}
+    parameters = " ".join(g["parameter"].lower() for g in groups.values())
 
-    # финансы, ипотека, режим занятости и энергия есть в актуальном профиле
-    assert "подушк" not in parameters
-    assert "ипотек" not in parameters
-    # а истёкший оффер (L6) спрашивать можно и нужно
-    assert "план" in parameters or "отход" in parameters
+    # факт из профиля не выкидывается из калибровки: он приходит с подсказкой «подтверди или поправь»
+    assert "подушк" in parameters or "доход" in parameters
+    hinted = [g for g in groups.values() if g.get("profile_hint")]
+    assert hinted, "покрытые профилем факты обязаны предлагаться к подтверждению"
+    assert all(h["profile_hint"].startswith("В профиле:") for h in hinted)
+    # абстрактные измерения ушли в парадоксы и не вернулись в чипсы
+    assert not {"план", "цена ошибки", "кто решает"} & set(parameters.split())
     known = {k["source_id"] for k in started["initial_extraction"]["known_from_profile"]}
     assert {"L1", "L2", "L6"} <= known
+
+
+def test_profile_hint_keeps_known_fact_out_of_unknowns(client):
+    started = _start(client)
+    hinted = next(g for g in started["calibration_schema"]["chip_groups"] if g.get("profile_hint"))
+    response = client.post(
+        f"/api/session/{started['session_id']}/calibrate",
+        json={"selected_chips": {}, "optional_answers": {}, "skipped": False},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["final_context_payload"]
+
+    assert hinted["id"] not in {item["field"] for item in payload["not_provided"]}
+    profile_facts = [
+        item for item in payload["verified_constraints"] if item["parameter_id"] == f"profile_{hinted['profile_fact_id']}"
+    ]
+    assert profile_facts and profile_facts[0]["signal_source"] == "PROFILE_RECORD"
+
+
+def test_chip_overrides_profile_hint(client):
+    started = _start(client)
+    hinted = next(g for g in started["calibration_schema"]["chip_groups"] if g.get("profile_hint"))
+    chip = hinted["options"][-1]["id"]
+    response = client.post(
+        f"/api/session/{started['session_id']}/calibrate",
+        json={"selected_chips": {hinted["id"]: [chip]}, "optional_answers": {}, "skipped": False},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["final_context_payload"]
+    same_parameter = [item for item in payload["verified_constraints"] if item["parameter"] == hinted["parameter"]]
+    assert [item["signal_source"] for item in same_parameter] == ["APPROXIMATE_UI_CHIP"]
 
 
 def test_mock_is_deterministic_per_query(client):

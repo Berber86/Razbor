@@ -48,11 +48,13 @@ Urgency = Literal["low", "medium", "high", "critical"]
 
 # ── Итерация 2: рой гипотез, зонды, веса ─────────────────────────────────────
 SwarmSlice = Literal[
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
 ]
+# Старое имя первого среза: сессии, записанные до фикс-итерации, читаются без миграции файлов.
+LEGACY_SWARM_SLICES: dict[str, str] = {"reality_and_resources": "root_anomaly_and_reframing"}
 HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
 HypothesesCount = Literal[8, 16, 32]
 ProbeType = Literal["provocation_cards", "direct_fork"]
@@ -65,6 +67,7 @@ DossierBlockId = Literal[
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 ]
@@ -84,6 +87,7 @@ DOSSIER_BLOCK_IDS: tuple[str, ...] = (
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 )
@@ -93,6 +97,7 @@ DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "reality_vs_strategy": "Конфликт реальности и стратегии",
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
+    "root_reframing": "Смена рамки / Истинный узел",
     "failure_modes": "Риски срыва рычага",
     "leverage_action": "Стратегический рычаг",
 }
@@ -382,6 +387,60 @@ class InitialExtraction(BaseModel):
     contradictions: list[ProfileContradiction] = Field(default_factory=list)
     context_gaps: list[ContextGap] = Field(default_factory=list)
     known_from_profile: list[KnownFact] = Field(default_factory=list)
+    self_reported_admissions: list["SelfReportedAdmission"] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Тезисы, которые пользователь уже сам назвал вслух: их запрещено подавать как открытие",
+    )
+    structural_anomalies: list["StructuralAnomaly"] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Кричащие нестыковки и пропущенные корневые причины: обязательный материал первого среза",
+    )
+
+
+class SelfReportedAdmission(BaseModel):
+    """Тезис, который человек уже сам осознал и произнёс.
+
+    Такое нельзя продавать обратно как «инсайт»: правило «Анти-Попугай» запрещает
+    делать из этого гипотезу срезов атрибуции и скрытой выгоды.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    thesis: str = Field(min_length=5, max_length=300, description="Что человек уже сам признал, одной фразой")
+    evidence: str = Field(
+        default="",
+        max_length=400,
+        description="Дословная цитата из запроса, открытого ответа или профиля — не пересказ",
+    )
+    source: Literal["query", "calibration", "profile"] = "query"
+
+
+class StructuralAnomaly(BaseModel):
+    """Нестыковка в данных пользователя или пропущенная корневая причина.
+
+    Именно эти аномалии обязан атаковать первый срез роя: запрос может быть
+    фасадом, а не задачей.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=2, max_length=40, description="snake_case, латиница")
+    anomaly: str = Field(min_length=8, max_length=400, description="Что не сходится или чего нет в данных")
+    why_it_matters: str = Field(
+        min_length=5,
+        max_length=400,
+        description="Почему это фундамент, а не деталь: что рушится, если аномалия верна",
+    )
+    severity: Severity = "high"
+    kind: Literal[
+        "unexplained_survival",
+        "abstract_plan",
+        "broken_foundation",
+        "missing_root",
+        "other",
+    ] = "other"
 
 
 class ChipOption(BaseModel):
@@ -395,6 +454,16 @@ class ChipGroup(BaseModel):
     why_it_matters: str = Field(description="Одна жёсткая фраза: как этот параметр меняет решение")
     mode: ChipMode
     options: list[ChipOption] = Field(min_length=2, max_length=4)
+    profile_hint: str | None = Field(
+        default=None,
+        max_length=240,
+        description="Что профиль уже знает об этом факте: чипс предлагается к подтверждению, а не спрашивается вслепую",
+    )
+    profile_fact_id: str | None = Field(
+        default=None,
+        max_length=60,
+        description="ID факта профиля, из которого собран profile_hint — чтобы контекст не потерял подтверждённую вводную",
+    )
 
     @field_validator("options")
     @classmethod
@@ -415,7 +484,9 @@ class OptionalQuestion(BaseModel):
 class CalibrationSchema(BaseModel):
     intro: str = Field(description="Одна строка: зачем эти параметры и почему их мало")
     chip_groups: list[ChipGroup] = Field(min_length=3, max_length=5)
-    optional_questions: list[OptionalQuestion] = Field(min_length=1, max_length=2)
+    # Этап 1 больше не задаёт открытые вопросы: они переехали в «Воронку парадоксов».
+    # Поле оставлено для обратной совместимости старых сессий и всегда может быть пустым.
+    optional_questions: list[OptionalQuestion] = Field(default_factory=list, max_length=2)
 
     @field_validator("chip_groups")
     @classmethod
@@ -451,7 +522,7 @@ class ConstraintEntry(BaseModel):
     parameter: str
     parameter_id: str
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
-    source: Literal["calibration", "profile"]
+    source: Literal["calibration", "profile", "query"]
     signal_source: SignalSource = Field(
         default="APPROXIMATE_UI_CHIP",
         description=(
@@ -522,6 +593,29 @@ class FinalContextPayload(BaseModel):
     stuck_type: StuckType
     urgency: Urgency
     confirmed_constraints: list[ConstraintEntry] = Field(default_factory=list)
+    verified_constraints: list[ConstraintEntry] = Field(
+        default_factory=list,
+        description=(
+            "Жёсткая рамка реальности: 100%-факты из запроса, калибровки и профиля. "
+            "В рой гипотез они не попадают и пересказу не подлежат."
+        ),
+    )
+    self_reported_admissions: list[SelfReportedAdmission] = Field(
+        default_factory=list,
+        description="Что пользователь уже сам назвал: гипотезой-открытием это быть не может",
+    )
+    structural_anomalies: list[StructuralAnomaly] = Field(
+        default_factory=list,
+        description="Структурные аномалии и ложный фасад запроса: обязательная цель первого среза роя",
+    )
+    synthesized_truths: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description=(
+            "Вскрытые «Воронкой парадоксов» объяснения реальности. Это не гипотезы: "
+            "они передаются в рой, досье и память как установленные объяснения."
+        ),
+    )
     profile_facts_in_play: list[ProfileFactInPlay] = Field(default_factory=list)
     linguistic_flags: list[LinguisticMarker] = Field(default_factory=list)
     contradictions_in_play: list[ProfileContradiction] = Field(default_factory=list)
@@ -546,7 +640,20 @@ class SwarmHypothesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     slice: SwarmSlice
-    title: str = Field(min_length=3, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+
+    @field_validator("slice", mode="before")
+    @classmethod
+    def _legacy_slice(cls, value: object) -> object:
+        return LEGACY_SWARM_SLICES.get(str(value), value)
+
+    title: str = Field(
+        min_length=3,
+        max_length=360,
+        description=(
+            "Причинно-следственная гипотеза 10–30 слов: [скрытый механизм] → [почему он блокирует выход]. "
+            "Короткие заголовки генератор разворачивает по description."
+        ),
+    )
     description: str = Field(min_length=10, max_length=600, description="Суть гипотезы, 1–2 предложения")
     initial_priority: int = Field(ge=1, le=10, description="Стартовый приоритет: 10 — самая правдоподобная версия")
     profile_anchor: str | None = Field(
@@ -565,7 +672,13 @@ class SwarmHypothesis(BaseModel):
 
     id: str = Field(pattern=r"^H\d{2}$")
     slice: SwarmSlice
-    title: str
+
+    @field_validator("slice", mode="before")
+    @classmethod
+    def _legacy_slice(cls, value: object) -> object:
+        return LEGACY_SWARM_SLICES.get(str(value), value)
+
+    title: str = Field(min_length=3, max_length=360)
     description: str
     weight: float = Field(ge=0.0, le=1.0)
     previous_weight: float = Field(ge=0.0, le=1.0)
@@ -660,7 +773,11 @@ class MutatedHypothesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     slice: SwarmSlice
-    title: str = Field(min_length=6, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    title: str = Field(
+        min_length=6,
+        max_length=360,
+        description="10–30 слов: скрытый механизм → почему он удерживает тупик",
+    )
     description: str = Field(min_length=10, max_length=600, description="Что объясняет новый факт, 1–2 предложения")
     replaces_hypothesis_id: str | None = Field(
         default=None,
@@ -750,6 +867,123 @@ class SessionEvent(BaseModel):
     note: str
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Слой 2.5. Воронка парадоксов (3×5 → 2×4 → 1×3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+ParadoxFunnelStatus = Literal["pending", "round_1", "round_2", "round_3", "completed", "skipped"]
+PARADOX_ROUND_TITLES: dict[int, str] = {
+    1: "Карта аномалий",
+    2: "Расщепление узлов",
+    3: "Корневой нерв",
+}
+PARADOX_ROUND_SIZES: dict[int, tuple[int, int]] = {1: (3, 5), 2: (2, 4), 3: (1, 3)}
+
+
+class ParadoxItem(BaseModel):
+    """Один парадокс раунда: вопрос, конкретные жизненные механизмы и ответ пользователя."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=2, max_length=60)
+    title: str = Field(min_length=3, max_length=120)
+    question: str = Field(min_length=8, max_length=400)
+    options: list[str] = Field(min_length=3, max_length=5)
+    selected_options: list[str] = Field(default_factory=list, max_length=5)
+    free_text: str | None = Field(default=None, max_length=800)
+    # Чекбокс — огрублённый выбор из готовых механизмов, свободный текст — дословный факт.
+    selected_signal_source: SignalSource = "APPROXIMATE_UI_CHIP"
+    free_text_signal_source: SignalSource = "VERBATIM_USER_FACT"
+
+
+class ParadoxRound(BaseModel):
+    round_number: Literal[1, 2, 3]
+    title: str = Field(min_length=3, max_length=80)
+    paradoxes: list[ParadoxItem] = Field(default_factory=list, max_length=3)
+
+
+class ParadoxFunnel(BaseModel):
+    """Состояние обязательного этапа между калибровкой и роем гипотез."""
+
+    status: ParadoxFunnelStatus = "pending"
+    current_round: Literal[1, 2, 3] = 1
+    rounds: list[ParadoxRound] = Field(default_factory=list, max_length=3)
+    synthesized_truths: list[str] = Field(default_factory=list, max_length=5)
+
+
+class ParadoxDraft(BaseModel):
+    """Парадокс от модели: без ответов пользователя, только вопрос и механизмы."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=2, max_length=60)
+    title: str = Field(min_length=3, max_length=120)
+    question: str = Field(min_length=8, max_length=400)
+    options: list[str] = Field(min_length=3, max_length=5)
+
+
+class ParadoxRoundDraft(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    round_number: Literal[1, 2, 3]
+    paradoxes: list[ParadoxDraft] = Field(min_length=1, max_length=3)
+
+
+class ParadoxFactDraft(BaseModel):
+    """Новый твёрдый факт, который пользователь сообщил свободным текстом в парадоксах."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    parameter: str = Field(min_length=2, max_length=80)
+    answer: str = Field(min_length=3, max_length=400)
+
+
+class ParadoxSynthesisDraft(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    synthesized_truths: list[str] = Field(min_length=3, max_length=5)
+    new_verified_constraints: list[ParadoxFactDraft] = Field(default_factory=list, max_length=4)
+
+
+class ParadoxAnswerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paradox_id: str = Field(min_length=2, max_length=60)
+    selected_options: list[str] = Field(default_factory=list, max_length=5)
+    free_text: str = Field(default="", max_length=800)
+
+    @field_validator("free_text")
+    @classmethod
+    def _strip_paradox_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ParadoxInitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+
+class ParadoxSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answers: list[ParadoxAnswerInput] = Field(default_factory=list, max_length=3)
+    skip_remaining: bool = False
+    llm: LLMSettings | None = None
+    session_snapshot: "SessionFile | None" = None
+
+
+class ParadoxResponse(BaseModel):
+    session_id: str
+    stage: str
+    funnel: ParadoxFunnel
+    round: ParadoxRound | None = None
+    completed: bool = False
+    skipped: bool = False
+    llm: list[LLMRunInfo] = Field(default_factory=list)
+
+
 class SessionFile(BaseModel):
     schema_version: str = SCHEMA_VERSION
     session_id: str
@@ -759,6 +993,8 @@ class SessionFile(BaseModel):
         "initial_analysis",
         "awaiting_calibration",
         "context_collected",
+        "paradox_in_progress",
+        "paradox_ready",
         "swarm_ready",
         "probing",
         "diagnosed",
@@ -771,6 +1007,8 @@ class SessionFile(BaseModel):
     calibration_schema: CalibrationSchema | None = None
     calibration_answers: CalibrationAnswers | None = None
     final_context_payload: FinalContextPayload | None = None
+    # ── Этап парадоксов ──
+    paradox_funnel: ParadoxFunnel | None = None
     # ── Итерация 2 ──
     hypotheses_count: HypothesesCount | None = None
     hypotheses_swarm: list[SwarmHypothesis] = Field(default_factory=list)

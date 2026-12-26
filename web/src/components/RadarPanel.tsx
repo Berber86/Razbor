@@ -10,23 +10,38 @@ import {
   weightDelta,
   weightPercent,
 } from '../lib/swarm-labels'
-import type { SwarmHypothesis } from '../types'
+import type { ConstraintEntry, StructuralAnomaly, SwarmHypothesis } from '../types'
 
 interface Props {
   swarm: SwarmHypothesis[]
   hypothesesCount: number
   probesUsed: number
+  /** Жёсткие факты: в рой не входят, это рамка, которую гипотезы не пересказывают. */
+  verifiedConstraints?: ConstraintEntry[]
+  /** Нестыковки в данных: цель первого среза «корень / смена рамки». */
+  structuralAnomalies?: StructuralAnomaly[]
   /** Радар можно свернуть целиком, чтобы отдать всю ширину зонду. */
   defaultOpen?: boolean
 }
 
 type Mode = 'slices' | 'top'
 
-export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = true }: Props) {
+export function RadarPanel({
+  swarm,
+  hypothesesCount,
+  probesUsed,
+  verifiedConstraints = [],
+  structuralAnomalies = [],
+  defaultOpen = true,
+}: Props) {
   const [mode, setMode] = useState<Mode>('slices')
   const [open, setOpen] = useState(defaultOpen)
   const [expanded, setExpanded] = useState<string | null>(null)
 
+  const frame = useMemo(
+    () => verifiedConstraints.filter((entry) => entry.answers.length > 0).slice(0, 4),
+    [verifiedConstraints],
+  )
   const active = useMemo(() => swarm.filter((h) => h.status !== 'eliminated'), [swarm])
   const confirmed = useMemo(() => swarm.filter((h) => h.status === 'confirmed' || h.status === 'winner'), [swarm])
   const leaders = useMemo(
@@ -153,6 +168,36 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
           </div>
 
           <div className="radar__scroll">
+            {frame.length > 0 && (
+              <section className="radar__frame" aria-label="рамка реальности">
+                <div className="radar__frame-head">
+                  <span>рамка реальности</span>
+                  <b>100% факты</b>
+                </div>
+                <ul className="radar__frame-list">
+                  {frame.map((entry) => (
+                    <li key={entry.parameter_id}>
+                      <span className="radar__frame-param">{entry.parameter}</span>
+                      <span className="radar__frame-value">{entry.answers.join(' · ')}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="radar__frame-note">в рой не входят: проверяются причины, а не факты</div>
+                {structuralAnomalies.length > 0 && (
+                  <div className="radar__anomalies">
+                    <div className="radar__anomalies-head">структурные аномалии · цель среза «корень»</div>
+                    <ul>
+                      {structuralAnomalies.slice(0, 3).map((item) => (
+                        <li key={item.id} title={item.why_it_matters}>
+                          {item.anomaly}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+            )}
+
             {mode === 'slices' ? (
               groups.map((group) => {
                 const power = strength[group.slice]

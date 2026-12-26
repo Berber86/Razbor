@@ -103,6 +103,37 @@ def _stems(text: str) -> set[str]:
     return {word[:5] for word in words if len(word) >= 4}
 
 
+# Длинные заголовки гипотез (10–30 слов) содержат служебную causal-лексику: она не должна
+# превращать любую черту в «пересказ снятой версии». Сравниваем только смысловые стемы.
+_TITLE_STOP_STEMS = {
+    "почем",
+    "котор",
+    "удерж",
+    "текущ",
+    "тупик",
+    "механ",
+    "скрыт",
+    "выгод",
+    "блоки",
+    "выход",
+    "воспр",
+    "реальн",
+    "причи",
+    "именно",
+    "потому",
+    "поэто",
+    "ситуа",
+    "челов",
+    "польз",
+    "темы",
+    "вокру",
+}
+
+
+def _title_stems(text: str) -> set[str]:
+    return _stems(text) - _TITLE_STOP_STEMS
+
+
 def _has_case_vocabulary(text: str) -> str | None:
     """Возвращает предметное слово кейса, если оно попало в формулировку черты."""
     for token in re.findall(r"[a-zа-яё0-9]+", str(text).lower()):
@@ -177,7 +208,11 @@ def _leaks_excluded(text: str, excluded_titles: list[str]) -> str | None:
     """Возвращает заголовок снятой версии, если формулировка памяти повторяет её тезис."""
     stems = _stems(text)
     for title in excluded_titles:
-        if len(stems & _stems(title)) >= EXCLUDED_LEAK_OVERLAP:
+        title_stems = _title_stems(title)
+        common = stems & title_stems
+        # Длинный заголовок гипотезы не должен ловиться на трёх общих служебных словах:
+        # пересказ — это когда общий тезис покрывает заметную долю более короткой формулировки.
+        if len(common) >= EXCLUDED_LEAK_OVERLAP and len(common) / min(len(stems), len(title_stems)) >= 0.5:
             return title
     return None
 
@@ -450,6 +485,7 @@ def consolidate(
         reconsolidation=reconsolidation,
         settings=settings,
         raw_query=session.raw_query,
+        funnel=session.paradox_funnel,
     )
     evidence = resistance_evidence(session)
     patch, filter_warnings = sanitize_patch(patch, session, base)

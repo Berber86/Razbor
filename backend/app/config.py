@@ -69,6 +69,10 @@ AGENT4_CHALLENGE_FILE = PROMPTS_DIR / "tough_strategist_challenge.md"
 # Итерация 4: Агент 5 (Memory_Consolidator) — один вызов с коротким патчем на выходе.
 AGENT5_PROMPT_FILE = PROMPTS_DIR / "memory_consolidator.md"
 
+# Этап парадоксов: генерация раундов и короткий финальный синтез.
+PARADOX_ROUNDS_FILE = PROMPTS_DIR / "paradox_investigator.md"
+PARADOX_SYNTHESIS_FILE = PROMPTS_DIR / "paradox_investigator_synthesis.md"
+
 # Итерация 2: размеры роя и границы цикла зондов.
 HYPOTHESES_COUNTS: tuple[int, ...] = (8, 16, 32)
 DEFAULT_HYPOTHESES_COUNT = 16

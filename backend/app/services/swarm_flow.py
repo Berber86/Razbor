@@ -59,8 +59,9 @@ def init_swarm(
     context = _context(session)
     min_probes, max_probes = weight_engine.probe_limits(count)
 
-    swarm, run_generator, note = swarm_generator.generate(context, profile, count, settings)
-    probe, run_probe = info_gain_selector.next_probe(context, swarm, [], 1, count, settings)
+    funnel = session.paradox_funnel
+    swarm, run_generator, note = swarm_generator.generate(context, profile, count, settings, funnel)
+    probe, run_probe = info_gain_selector.next_probe(context, swarm, [], 1, count, settings, funnel)
 
     session.hypotheses_count = count  # type: ignore[assignment]
     session.hypotheses_swarm = swarm
@@ -113,7 +114,7 @@ def apply_probe_answer(
 
     count = session.hypotheses_count or len(session.hypotheses_swarm) or config.DEFAULT_HYPOTHESES_COUNT
     verdicts_output, run_eval, verdicts, guard_notes = info_gain_selector.evaluate_answer(
-        context, probe, answer, session.hypotheses_swarm, settings
+        context, probe, answer, session.hypotheses_swarm, settings, session.paradox_funnel
     )
 
     known_before = {h.id for h in session.hypotheses_swarm}
@@ -173,7 +174,7 @@ def apply_probe_answer(
 
     next_step = probes_done + 1
     next_probe, run_next = info_gain_selector.next_probe(
-        context, swarm, session.probes_history, next_step, count, settings
+        context, swarm, session.probes_history, next_step, count, settings, session.paradox_funnel
     )
     session.current_probe = next_probe
     session.stage = "probing"

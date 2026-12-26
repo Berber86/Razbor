@@ -7,7 +7,7 @@ export type LLMProviderId = 'hydra' | 'openrouter' | 'routerai'
 
 /** ── Итерация 2: рой гипотез, зонды, веса ── */
 export type SwarmSlice =
-  | 'reality_and_resources'
+  | 'root_anomaly_and_reframing'
   | 'strategy_and_mechanics'
   | 'attribution_and_illusions'
   | 'hidden_context_and_payoff'
@@ -224,6 +224,8 @@ export interface InitialExtraction {
   contradictions: ProfileContradiction[]
   context_gaps: ContextGap[]
   known_from_profile: KnownFact[]
+  self_reported_admissions?: SelfReportedAdmission[]
+  structural_anomalies?: StructuralAnomaly[]
 }
 
 export interface ChipOption {
@@ -237,6 +239,8 @@ export interface ChipGroup {
   why_it_matters: string
   mode: ChipMode
   options: ChipOption[]
+  profile_hint?: string | null
+  profile_fact_id?: string | null
 }
 
 export interface OptionalQuestion {
@@ -294,10 +298,27 @@ export interface ConstraintEntry {
   parameter: string
   parameter_id: string
   answers: string[]
-  source: 'calibration' | 'profile'
+  source: 'calibration' | 'profile' | 'query'
+  signal_source?: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
   answered: boolean
   status?: 'confirmed' | 'not_provided'
   note: string | null
+}
+
+/** Тезис, который пользователь уже назвал вслух: его нельзя продавать как открытие. */
+export interface SelfReportedAdmission {
+  thesis: string
+  evidence: string
+  source: 'query' | 'calibration' | 'profile'
+}
+
+/** Кричащая нестыковка в данных: первый срез роя обязан её атаковать. */
+export interface StructuralAnomaly {
+  id: string
+  anomaly: string
+  why_it_matters: string
+  severity: Severity
+  kind: 'unexplained_survival' | 'abstract_plan' | 'broken_foundation' | 'missing_root' | 'other'
 }
 
 export interface NotProvidedField {
@@ -340,6 +361,10 @@ export interface FinalContextPayload {
   stuck_type: string
   urgency: Urgency
   confirmed_constraints: ConstraintEntry[]
+  verified_constraints?: ConstraintEntry[]
+  self_reported_admissions?: SelfReportedAdmission[]
+  structural_anomalies?: StructuralAnomaly[]
+  synthesized_truths?: string[]
   profile_facts_in_play: ProfileFactInPlay[]
   linguistic_flags: LinguisticMarker[]
   contradictions_in_play: ProfileContradiction[]
@@ -348,6 +373,49 @@ export interface FinalContextPayload {
   remaining_unknowns: string[]
   completeness: Completeness
   handoff_notes: string[]
+}
+
+/** ── Этап парадоксов: 3×5 → 2×4 → 1×3 ── */
+export type ParadoxFunnelStatus = 'pending' | 'round_1' | 'round_2' | 'round_3' | 'completed' | 'skipped'
+
+export interface ParadoxItem {
+  id: string
+  title: string
+  question: string
+  options: string[]
+  selected_options: string[]
+  free_text: string | null
+  selected_signal_source: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
+  free_text_signal_source: 'APPROXIMATE_UI_CHIP' | 'VERBATIM_USER_FACT' | 'PROFILE_RECORD'
+}
+
+export interface ParadoxRound {
+  round_number: 1 | 2 | 3
+  title: string
+  paradoxes: ParadoxItem[]
+}
+
+export interface ParadoxFunnel {
+  status: ParadoxFunnelStatus
+  current_round: 1 | 2 | 3
+  rounds: ParadoxRound[]
+  synthesized_truths: string[]
+}
+
+export interface ParadoxResponse {
+  session_id: string
+  stage: string
+  funnel: ParadoxFunnel
+  round: ParadoxRound | null
+  completed: boolean
+  skipped: boolean
+  llm: LlmRunInfo[]
+}
+
+export interface ParadoxAnswerPayload {
+  paradox_id: string
+  selected_options: string[]
+  free_text: string
 }
 
 export interface SessionEvent {
@@ -362,6 +430,7 @@ export type DossierBlockId =
   | 'reality_vs_strategy'
   | 'self_deception'
   | 'hidden_context'
+  | 'root_reframing'
   | 'failure_modes'
   | 'leverage_action'
 export type DossierStatus = 'pending' | 'ready'
@@ -417,6 +486,7 @@ export interface SessionFile {
   calibration_schema: CalibrationSchema | null
   calibration_answers: CalibrationAnswers | null
   final_context_payload: FinalContextPayload | null
+  paradox_funnel?: ParadoxFunnel | null
   hypotheses_count?: HypothesesCount | null
   hypotheses_swarm?: SwarmHypothesis[]
   current_probe?: Probe | null

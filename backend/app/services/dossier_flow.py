@@ -82,6 +82,7 @@ def generate_dossier(
         session.diagnosis_summary,
         _swarm_note(session),
         settings,
+        funnel=session.paradox_funnel,
     )
     session.dossier = Dossier(
         status="ready",
@@ -140,6 +141,7 @@ def react_to_block(
             session.diagnosis_summary,
             _swarm_note(session),
             settings,
+            funnel=session.paradox_funnel,
         )
         # углубление не переписывает блок: разбор живёт в треде под ним
         block.interactions.append(interaction)
@@ -168,6 +170,7 @@ def react_to_block(
             session.diagnosis_summary,
             _swarm_note(session),
             settings,
+            funnel=session.paradox_funnel,
         )
         block.interactions.append(interaction)
         if interaction.updated_content:

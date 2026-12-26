@@ -14,8 +14,20 @@ const BLOCK_KICKER: Record<string, string> = {
   reality_vs_strategy: 'реальность vs стратегия',
   self_deception: 'самообман',
   hidden_context: 'скрытый контекст',
+  root_reframing: 'смена рамки',
   failure_modes: 'риски срыва',
   leverage_action: 'рычаг',
+}
+
+// Метка типа блока: смена рамки и риски срыва не должны читаться как обычный текст.
+const BLOCK_MARK: Record<string, string> = {
+  verdict: '◆',
+  reality_vs_strategy: '▣',
+  self_deception: '↺',
+  hidden_context: '◐',
+  root_reframing: '⌖',
+  failure_modes: '△',
+  leverage_action: '→',
 }
 
 const MODE_LABEL: Record<string, string> = {
@@ -63,7 +75,12 @@ export function DossierBlockCard({ block, index, busy, onReact }: Props) {
       <header className="dossier-block__head">
         <div className="dossier-block__meta">
           <span className="dossier-block__num">{String(index + 1).padStart(2, '0')}</span>
-          <span className="dossier-block__kicker">{BLOCK_KICKER[block.id] ?? block.id}</span>
+          <span className={`dossier-block__kicker dossier-block__kicker--${block.id}`}>
+            <span className="dossier-block__mark" aria-hidden="true">
+              {BLOCK_MARK[block.id] ?? '·'}
+            </span>
+            {BLOCK_KICKER[block.id] ?? block.id}
+          </span>
           {block.feedback === 'hit' && <span className="tag tag--good">в точку</span>}
           {block.feedback === 'challenged' && <span className="tag tag--warn">оспорено</span>}
           {rewritten && <span className="tag tag--dim">блок обновлён</span>}

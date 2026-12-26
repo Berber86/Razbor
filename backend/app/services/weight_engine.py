@@ -19,11 +19,11 @@ from ..schemas import MutatedHypothesisDraft, SwarmHypothesis, SwarmHypothesisDr
 # Вердикт → множитель шансов (odds). Контраст усилен: нейтральный ответ ничего не двигает,
 # жёсткое подтверждение реально выводит фактор в confirmed.
 VERDICT_MULTIPLIERS: dict[Verdict, float] = {
-    "refute_hard": 0.08,
-    "refute_soft": 0.35,
+    "refute_hard": 0.04,
+    "refute_soft": 0.22,
     "neutral": 1.0,
-    "support_soft": 2.4,
-    "support_hard": 5.0,
+    "support_soft": 2.8,
+    "support_hard": 6.0,
 }
 
 SUPPORT_VERDICTS: tuple[Verdict, ...] = ("support_soft", "support_hard")
@@ -35,18 +35,24 @@ CONFIDENCE_FLOOR = 0.01
 CONFIDENCE_CEILING = 0.99
 
 # Статусы: ниже порога фактор опровергнут, выше — подтверждён.
-ELIMINATION_THRESHOLD = 0.15
-CONFIRMED_THRESHOLD = 0.68
+# Порог отсечения намеренно высокий: 1–2 мягких опровержения или 1 жёсткое обязаны
+# гарантированно выносить гипотезу из роя, иначе воронка не схлопывается.
+ELIMINATION_THRESHOLD = 0.18
+CONFIRMED_THRESHOLD = 0.72
 # Зона неопределённости: именно её ширина решает, пора ли останавливать воронку.
 UNCERTAIN_LOW = 0.25
-UNCERTAIN_HIGH = 0.67
+UNCERTAIN_HIGH = 0.71
 MAX_UNCERTAIN_TO_STOP = 2
+# Досрочная остановка требует, чтобы воронка реально сработала: минимум 30% роя отсечено.
+ELIMINATED_SHARE_TO_STOP = 0.30
 
-# Стартовая уверенность: initial_priority 1..10 → 0.25..0.60.
-PRIORITY_BASE = 0.20
-PRIORITY_STEP = 0.04
-INITIAL_CONFIDENCE_LOW = 0.25
-INITIAL_CONFIDENCE_HIGH = 0.60
+# Стартовая уверенность: initial_priority 1..10 → 0.255..0.57.
+# Короткая воронка зондов (1–2 шага) требует более высокого старта, чтобы один сильный
+# ответ мог вывести фактор в confirmed, а один жёсткий отказ — в eliminated.
+PRIORITY_BASE = 0.22
+PRIORITY_STEP = 0.035
+INITIAL_CONFIDENCE_LOW = 0.255
+INITIAL_CONFIDENCE_HIGH = 0.57
 
 # Мутации роя: 0–2 гипотезы за шаг, стартовая уверенность 0.65..0.75, не больше 6 за сессию.
 MUTATION_START_CONFIDENCE = 0.65
@@ -62,8 +68,12 @@ def per_slice(count: int) -> int:
 
 
 def probe_limits(count: int) -> tuple[int, int]:
-    """(минимум зондов, максимум зондов) для выбранного размера роя."""
-    return (1, 3) if count == 8 else (2, 4)
+    """(минимум зондов, максимум зондов) для выбранного размера роя.
+
+    Парадоксы уже сняли основную неясность реальности, поэтому зонды — короткое
+    контрольное добивание: один зонд для роя из 8, один-два для 16 и 32.
+    """
+    return (1, 1) if count == 8 else (1, 2)
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -71,7 +81,7 @@ def clamp(value: float, low: float, high: float) -> float:
 
 
 def initial_confidence(priority: int) -> float:
-    """Приоритет Агента 2 (1..10) → стартовая уверенность 0.25..0.60. Без нормировки."""
+    """Приоритет Агента 2 (1..10) → стартовая уверенность 0.255..0.57. Без нормировки."""
     clean = max(1, min(10, priority))
     return round(clamp(PRIORITY_BASE + clean * PRIORITY_STEP, INITIAL_CONFIDENCE_LOW, INITIAL_CONFIDENCE_HIGH), 6)
 
@@ -150,7 +160,7 @@ def apply_verdicts(
     """Независимо обновляет уверенность каждого фактора по log-odds.
 
     ``count`` оставлен для совместимости с прежним API: порог отсечения больше не зависит
-    от размера роя — он абсолютный (``confidence < 0.15``).
+    от размера роя — он абсолютный (``confidence < 0.18``).
     """
     for hypothesis in swarm:
         hypothesis.previous_weight = hypothesis.weight
@@ -165,6 +175,10 @@ def apply_verdicts(
         if was_eliminated and verdict not in SUPPORT_VERDICTS:
             # вычеркнутая гипотеза не двигается и не обнуляется: её уверенность нужна для реабилитации
             continue
+        if was_eliminated:
+            # Новый факт в пользу вычеркнутой версии — это свежее свидетельство, а не продолжение
+            # старого приговора: возвращаем её хотя бы на стартовый prior, иначе ×0.04 не отыграть.
+            hypothesis.weight = max(hypothesis.weight, INITIAL_CONFIDENCE_LOW)
         hypothesis.weight = update_confidence(hypothesis.weight, VERDICT_MULTIPLIERS[verdict])
         new_status = status_for_confidence(hypothesis.weight)
         if hypothesis.is_mutated and verdict == "neutral" and before_status[hypothesis.id] == "active":
@@ -209,6 +223,16 @@ def _title_stems(title: str) -> set[str]:
     return {word[:5] for word in _TITLE_NOISE_RE.sub(" ", title.lower()).split() if len(word) > 2}
 
 
+def _expanded_title(title: str, description: str) -> str:
+    """Мутация тоже читается без клика: 10–30 слов, механизм → следствие."""
+    words = f"{title}. {description}".split()
+    if len(words) > 30:
+        words = words[:30]
+    if len(words) < 10:
+        words.extend("и это удерживает текущий тупик, пока механизм приносит скрытую выгоду".split())
+    return " ".join(words[:30]).strip(" ,;:—-")[:360] or title[:360]
+
+
 def add_mutations(
     swarm: list[SwarmHypothesis],
     drafts: list[MutatedHypothesisDraft],
@@ -237,11 +261,12 @@ def add_mutations(
         if any(len(stems & other) >= 3 for other in taken):
             notes.append(f"мутация «{draft.title[:40]}» отброшена: дублирует уже существующую версию")
             continue
+        title = _expanded_title(draft.title, draft.description)
         confidence = round(MUTATION_START_CONFIDENCE + MUTATION_CONFIDENCE_STEP * added, 6)
         hypothesis = SwarmHypothesis(
             id=next_hypothesis_id(swarm),
             slice=draft.slice,
-            title=draft.title.strip()[:120],
+            title=title,
             description=draft.description.strip()[:600],
             weight=confidence,
             previous_weight=confidence,
@@ -267,8 +292,8 @@ def stop_decision(
 ) -> tuple[bool, str | None, str]:
     """Пора ли заканчивать воронку. Возвращает (стоп, статус, причина).
 
-    Правило: минимум зондов пройден и в зоне неопределённости (0.25..0.67) осталось не больше
-    двух критических гипотез, при этом хотя бы один фактор уже подтверждён. Или достигнут максимум.
+    Правило: минимум зондов пройден, в серой зоне (0.25..0.71) осталось не больше двух живых
+    гипотез, и при этом отсечено минимум 30% роя — иначе воронка ещё не работала.
     """
     min_probes, max_probes = probe_limits(count)
     confirmed_now = confirmed(swarm)
@@ -287,12 +312,14 @@ def stop_decision(
     if not alive:
         return True, "completed_early", "Все гипотезы отсечены: проверять больше нечего."
 
-    if confirmed_now and len(uncertain) <= MAX_UNCERTAIN_TO_STOP:
+    eliminated_share = 1 - len(alive) / len(swarm) if swarm else 0.0
+    if len(uncertain) <= MAX_UNCERTAIN_TO_STOP and eliminated_share >= ELIMINATED_SHARE_TO_STOP:
         return (
             True,
             "completed_early",
-            f"Радар сошёлся: подтверждено {len(confirmed_now)} факторов, "
-            f"в зоне неопределённости осталось {len(uncertain)} — новые зонды не изменят картину.",
+            f"Радар сошёлся: отсечено {eliminated_share * 100:.0f}% роя "
+            f"({len(swarm) - len(alive)} шт.), подтверждено {len(confirmed_now)} факторов, "
+            f"в серой зоне (0.25–0.71) осталось {len(uncertain)} — новые зонды не изменят картину.",
         )
 
     return False, None, ""

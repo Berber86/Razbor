@@ -91,12 +91,14 @@ def _consolidate(client, session_id: str, force: bool = False) -> dict:
 def _ready_session(client) -> str:
     """Сессия с досье и двумя реакциями: подтверждение вердикта + оспаривание самообмана."""
     session_id, _ = _diagnose(client)
-    _dossier(client, session_id)
+    payload = _dossier(client, session_id)
     _react(client, session_id, "verdict", "hit")
+    blocks = [block["id"] for block in payload["dossier"]["blocks"]]
+    block_id = next((bid for bid in blocks if bid == "self_deception"), blocks[-1])
     _react(
         client,
         session_id,
-        "self_deception",
+        block_id,
         "challenge",
         "Мне кажется, дело не в этом: просто сейчас не мой этап",
     )
@@ -283,7 +285,8 @@ def test_deleted_item_is_not_resurrected(client):
     )
     assert client.delete(f"/api/profile/traits_and_cognitive/{added_id}").status_code == 200
 
-    _react(client, session_id, "self_deception", "hit")
+    blocks = [block["id"] for block in _dossier(client, session_id)["dossier"]["blocks"]]
+    _react(client, session_id, next(bid for bid in blocks if bid != "verdict"), "hit")
     second = _consolidate(client, session_id, force=True)
     assert added_id not in {item["id"] for item in second["profile"]["traits_and_cognitive"]}
 
@@ -488,11 +491,11 @@ def test_agent5_prompt_contains_all_signal_sources(client):
 # ───────────────────────── сквозной цикл: память влияет на следующую сессию ─────────────────────────
 
 
-def test_learned_fact_stops_calibration_question(client):
-    first = client.post(
-        "/api/session/start", json={"query": "Хочу уйти из найма в свой продукт, но третий год не решаюсь"}
-    ).json()
-    assert any("план" in group["parameter"].lower() for group in first["calibration_schema"]["chip_groups"])
+def test_learned_fact_is_offered_for_confirmation_not_hidden(client):
+    query = "Хочу уйти из найма в свой продукт, но третий год не решаюсь"
+    first = client.post("/api/session/start", json={"query": query}).json()
+    first_groups = [group["id"] for group in first["calibration_schema"]["chip_groups"]]
+    assert first_groups, "калибровка не может быть пустой"
 
     created = client.post(
         "/api/profile/nuances",
@@ -505,11 +508,10 @@ def test_learned_fact_stops_calibration_question(client):
     assert created.status_code == 200
     nuance_id = created.json()["item_id"]
 
-    second = client.post(
-        "/api/session/start", json={"query": "Хочу уйти из найма в свой продукт, но третий год не решаюсь"}
-    ).json()
+    second = client.post("/api/session/start", json={"query": query}).json()
     parameters = " ".join(group["parameter"].lower() for group in second["calibration_schema"]["chip_groups"])
-    assert "план" not in parameters, "новый актуальный факт должен снимать вопрос калибровки"
+    assert "план б" not in parameters, "абстрактный «план Б» — материал парадоксов, а не чипс калибровки"
+    assert [group["id"] for group in second["calibration_schema"]["chip_groups"]] == first_groups
     assert nuance_id in {item["id"] for item in created.json()["profile"]["life_nuances"]}
     assert (
         second["profile_summary"]["current_facts_count"]

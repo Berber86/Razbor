@@ -5,7 +5,7 @@ import type { SessionFile, StartResponse } from '../types'
  * на Шаг 1. Хранится только в браузере — на сервере сессия может не пережить
  * холодный старт (Vercel /tmp), поэтому снимок и есть источник восстановления.
  */
-export type RestorableStep = 'input' | 'calibrate' | 'probes' | 'diagnosis' | 'dossier'
+export type RestorableStep = 'input' | 'calibrate' | 'paradox' | 'probes' | 'diagnosis' | 'dossier'
 
 export interface StoredSession {
   version: 1
@@ -17,7 +17,7 @@ export interface StoredSession {
 }
 
 const STORAGE_KEY = 'razbor.session.v1'
-const SESSION_STEPS: RestorableStep[] = ['input', 'calibrate', 'probes', 'diagnosis', 'dossier']
+const SESSION_STEPS: RestorableStep[] = ['input', 'calibrate', 'paradox', 'probes', 'diagnosis', 'dossier']
 
 function storage(): Storage | null {
   try {
@@ -43,6 +43,8 @@ export function stepFromSession(session: SessionFile | null, fallback: Restorabl
   if (session.dossier && session.dossier.blocks.length > 0 && session.diagnosis_summary) return 'dossier'
   if (session.diagnosis_summary) return 'diagnosis'
   if (session.current_probe && (session.hypotheses_swarm?.length ?? 0) > 0) return 'probes'
+  const funnel = session.paradox_funnel
+  if (funnel && funnel.status !== 'pending') return 'paradox'
   if (session.calibration_schema) return 'calibrate'
   return fallback
 }
@@ -102,6 +104,7 @@ export function reconcileStoredSession(stored: StoredSession | null): StoredSess
   const { start, session } = stored
   let step: RestorableStep = stored.step
 
+  if (step === 'paradox' && !session?.paradox_funnel) step = stepFromSession(session)
   if (step === 'probes' && !(session?.current_probe && (session.hypotheses_swarm?.length ?? 0) > 0)) {
     step = stepFromSession(session)
   }

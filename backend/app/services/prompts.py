@@ -21,6 +21,8 @@ from ..schemas import (
     DossierBlock,
     FinalContextPayload,
     MemoryPatch,
+    ParadoxFunnel,
+    ParadoxRound,
     Probe,
     ProbeStep,
     SwarmHypothesis,
@@ -117,6 +119,17 @@ def signal_sources_payload(context: FinalContextPayload, history: list[ProbeStep
         for item in context.open_answers
         if item.answer
     ]
+    # Твёрдые факты, вскрытые свободным текстом воронки парадоксов: тот же приоритет, что у зондов.
+    for entry in context.verified_constraints:
+        if entry.signal_source == "VERBATIM_USER_FACT" and entry.answers:
+            verbatim.append(
+                {
+                    "kind": "paradox_free_text",
+                    "parameter": entry.parameter,
+                    "text": " ".join(entry.answers).strip(),
+                    "source": "VERBATIM_USER_FACT",
+                }
+            )
     for step in history or []:
         if step.answer.free_text.strip():
             verbatim.append(
@@ -155,17 +168,193 @@ def not_provided_payload(context: FinalContextPayload) -> str:
     )
 
 
+def verified_frame_payload(context: FinalContextPayload) -> str:
+    """Жёсткая рамка реальности: 100%-факты, которые в рой не попадают."""
+    frame = [
+        {
+            "parameter": entry.parameter,
+            "fact": entry.answers,
+            "source": entry.source,
+            "signal_source": entry.signal_source,
+        }
+        for entry in context.verified_constraints
+    ]
+    if not frame:
+        return "[]  # подтверждённых фактов нет: рамка пуста, но и выдумывать её нельзя"
+    return json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+
+
+def admissions_payload(context: FinalContextPayload) -> str:
+    if not context.self_reported_admissions:
+        return "[]  # пользователь ничего не признал вслух: правило анти-попугая не срабатывает"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.self_reported_admissions],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def anomalies_payload(context: FinalContextPayload) -> str:
+    if not context.structural_anomalies:
+        return "[]  # аномалий не найдено: тогда первый срез проверяет саму рамку запроса"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.structural_anomalies],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def truths_payload(context: FinalContextPayload) -> str:
+    if not context.synthesized_truths:
+        return "[]  # воронка парадоксов не дала вскрытых истин: работай с аномалиями и рамкой"
+    return json.dumps(context.synthesized_truths, ensure_ascii=False, separators=(",", ":"))
+
+
+def paradox_funnel_payload(funnel: ParadoxFunnel | None) -> str:
+    """Полная воронка парадоксов: вопросы, чипсы и дословные ответы как доказательная база.
+
+    Чипс остаётся ``APPROXIMATE_UI_CHIP``, свободный текст — ``VERBATIM_USER_FACT``:
+    агенты ниже по конвейеру не имеют права путать эти два источника.
+    """
+    if funnel is None:
+        return "null  # воронка парадоксов не запускалась: опирайся на рамку и аномалии"
+    rounds = []
+    for round_item in funnel.rounds:
+        rounds.append(
+            {
+                "round": round_item.round_number,
+                "title": round_item.title,
+                "paradoxes": [
+                    {
+                        "id": item.id,
+                        "title": item.title,
+                        "question": item.question,
+                        "selected_options": item.selected_options,
+                        "free_text": item.free_text,
+                        "source": {
+                            "selected": item.selected_signal_source,
+                            "free_text": item.free_text_signal_source if item.free_text else None,
+                        },
+                    }
+                    for item in round_item.paradoxes
+                ],
+            }
+        )
+    payload = {
+        "status": funnel.status,
+        "current_round": funnel.current_round,
+        "synthesized_truths": funnel.synthesized_truths,
+        "rounds": rounds,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _paradox_history_payload(history: list[ParadoxRound]) -> str:
+    if not history:
+        return "[]  # это первый раунд: истории ещё нет"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in history],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _paradox_common(context: FinalContextPayload, profile: UserProfile) -> str:
+    return (
+        "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
+        f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — НЕ ГИПОТЕЗЫ И НЕ ПАРАДОКСЫ)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ПОЛЬЗОВАТЕЛЕМ (self_reported_admissions) — АНТИ-ПОПУГАЙ\n"
+        "Эти тезисы человек произнёс сам. Парадоксом может быть только то, что за ними не объяснено.\n"
+        f"{admissions_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ГЛАВНОЕ ТОПЛИВО\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
+        f"{profile_as_prompt_json(profile)}\n\n"
+    )
+
+
+def paradox_round_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    round_number: int,
+    history: list[ParadoxRound],
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    return (
+        "## РЕЖИМ: paradox_round\n\n"
+        f"## НОМЕР РАУНДА: {round_number}\n\n"
+        f"{_paradox_common(context, profile)}"
+        "## ИСТОРИЯ ПАРАДОКСОВ (JSON): вопросы, варианты и ответы предыдущих раундов\n"
+        f"{_paradox_history_payload(history)}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Раунд 1 — ровно 3 парадокса, в каждом ровно 5 конкретных механизмов. "
+        "Раунд 2 — ровно 2 парадокса по 4 варианта; если в свободном тексте Раунда 1 появился новый след, "
+        "первый парадокс обязан схватить именно его. Раунд 3 — ровно 1 парадокс с 3 вариантами про корневой нерв. "
+        "Запрещено повторять вопросы и варианты прошлых раундов. Запрещено пересказывать уже названное "
+        "пользователем как парадокс. Варианты — жизненные механизмы (деньги, жильё, работа, помощь, долг, роль, срок), "
+        "а не абстрактная психология. Верни только JSON по схеме."
+    )
+
+
+def paradox_synthesis_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    history: list[ParadoxRound],
+    skipped: bool,
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    return (
+        "## РЕЖИМ: paradox_synthesis\n\n"
+        f"{_paradox_common(context, profile)}"
+        "## ИСТОРИЯ ПАРАДОКСОВ (JSON): все ответы пользователя\n"
+        f"{_paradox_history_payload(history)}\n\n"
+        f"## ДОСРОЧНЫЙ ВЫХОД: {'true' if skipped else 'false'}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Собери 3–5 вскрытых объяснений реальности: что происходит и почему это держит ситуацию. "
+        "Свободный текст пользователя сильнее чекбокса: чекбокс — огрублённый механизм, текст — дословный факт. "
+        "Не выдумывай цифры и не пересказывай то, что человек уже сказал о себе как открытие. "
+        "В new_verified_constraints попадают только новые твёрдые факты из свободного текста; если их нет — пустой массив. "
+        "Верни только JSON по схеме."
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
     total_count: int,
     per_slice: int,
+    funnel: ParadoxFunnel | None = None,
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — НЕ ГИПОТЕЗЫ)\n"
+        "Пересказывать эти факты как гипотезы запрещено: они уже установлены и не проверяются роем.\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ПОЛЬЗОВАТЕЛЕМ (self_reported_admissions) — АНТИ-ПОПУГАЙ\n"
+        "Эти тезисы человек произнёс сам. Гипотезой-открытием они быть не могут: спрашивай глубже.\n"
+        f"{admissions_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ОБЯЗАТЕЛЬНАЯ ЦЕЛЬ ПЕРВОГО СРЕЗА\n"
+        "Минимум половина гипотез среза root_anomaly_and_reframing обязана атаковать эти аномалии.\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## ВСКРЫТЫЕ ИСТИНЫ ВОРОНКИ ПАРАДОКСОВ (synthesized_truths)\n"
+        "Это установленные объяснения из ответов пользователя, а не гипотезы: они задают, какой узел "
+        "рой обязан раскапывать глубже, а не пересказывать обратно.\n"
+        f"{truths_payload(context)}\n\n"
+        "## ВОРОНКА ПАРАДОКСОВ ЦЕЛИКОМ (JSON): вопросы, чипсы и дословные ответы\n"
+        "`APPROXIMATE_UI_CHIP` — огрублённый выбор из готовых механизмов, `VERBATIM_USER_FACT` — "
+        "дословная реальность пользователя. Оба уже объяснены им самим: пересказ запрещён.\n"
+        f"{paradox_funnel_payload(funnel)}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
@@ -179,6 +368,18 @@ def agent2_user_prompt(
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
         f"Нужно ровно {total_count} гипотез: по {per_slice} на каждый из 4 срезов, без дублей и без банальностей. "
+        "`title` — 10–30 слов в формате «[скрытый механизм / реальная причина] → [почему это блокирует выход "
+        "или воспроизводит тупик]». Не телеграмма из 4–7 слов и не пересказ факта: разворачивай причинную "
+        "связь до проверяемого механизма. `description` — одно короткое предложение с проверяемым маркером "
+        "или следствием. Если пользователь уже назвал и объяснил факт в парадоксах, копай на этаж глубже: "
+        "что этот факт защищает и почему выход из него ощущается как потеря. "
+        "Все четыре среза заняты ТОЛЬКО неизвестными причинами: известные факты живут в рамке реальности. "
+        "Запрещено писать гипотезы вида «у тебя нулевой доход», «жена против», «нет подушки» — это факты, а не версии. "
+        "Срез root_anomaly_and_reframing проверяет, не является ли сам запрос фасадом более базовой поломки; "
+        "минимум половина его гипотез обязана бить в structural_anomalies. "
+        "АНТИ-ПОПУГАЙ: тезисы из self_reported_admissions нельзя выдавать за гипотезы attribution и hidden_context — "
+        "если человек уже сам это сказал, спрашивай, почему он в этом оказался и что удерживает поведение. "
+        "Скрытая выгода и перенос — только те, которые пользователь НЕ называл. "
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
         "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
         "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
@@ -271,12 +472,23 @@ def agent3_probe_user_prompt(
     step: int,
     min_probes: int,
     max_probes: int,
+    funnel: ParadoxFunnel | None = None,
 ) -> str:
     living = [h for h in swarm if h.status == "active"]
     return (
         "## РЕЖИМ\n\nprobe\n\n"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — не тема для зонда)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (обязательная цель Зонда 1 или Зонда 2)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ВСЛУХ (self_reported_admissions — не пережёвывать в карточках)\n"
+        f"{admissions_payload(context)}\n\n"
+        "## ВОРОНКА ПАРАДОКСОВ (JSON): вопросы и ответы, которые уже прозвучали\n"
+        "`VERBATIM_USER_FACT` — дословный ответ пользователя, `APPROXIMATE_UI_CHIP` — огрублённый чипс. "
+        "Не переспрашивай то, на что он уже ответил здесь.\n"
+        f"{paradox_funnel_payload(funnel)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## СИЛА СРЕЗОВ (JSON): уверенность независима, срезы могут сработать одновременно\n"
@@ -294,13 +506,23 @@ def agent3_probe_user_prompt(
         "## НАПОМИНАНИЕ\n"
         "Пропуск в калибровке — неизвестность: проверяй параметр, а не утверждай, что его нет. "
         "Уверенности независимы: сумма к 100% не нормируется, гипотезы из разных срезов могут быть сильны одновременно. "
+        "АНТИ-ФАСАД: если в блоке структурных аномалий есть хоть одна запись или в рое живы версии среза "
+        "root_anomaly_and_reframing, Зонд 1 или Зонд 2 ОБЯЗАН проверять механизм аномалии (почему доход ноль, "
+        "за счёт чего человек живёт сейчас, в чём реальный «рывок», где поломка выше по течению), а не тему запроса. "
+        "ЗАПРЕЩЕНЫ зонды здравого смысла: «нельзя начинать при нуле дохода», «сначала нужна подушка», «рискованно при ребёнке» — "
+        "на такое отвечают инстинктом выживания, Information Gain нулевой. "
+        "НЕ ПЕРЕЖЁВЫВАЙ признания: выбор собственных слов пользователя из self_reported_admissions запрещён — копай глубже. "
         "Эмпирика прежде метафор: если не хватает твёрдых фактов (сколько людей видели продукт, какие шаги сделаны, "
-        "какие цифры на кону) — зонд 1 или 2 обязан проверить именно их, а не психологические образы. "
+        "какие цифры на кону) — зонд обязан проверить именно их, а не психологические образы. "
         "Карточки без трюизмов: каждая обязана проверять конкретную причину или механизм, а не банальность. "
         "Если активных много и они в зоне неопределённости — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
         f"{SIGNAL_SOURCE_RULE} "
-        "Не повторяй вопросы из истории. Открытые вопросы запрещены. Верни только JSON по схеме режима probe."
+        "Не повторяй вопросы из истории и из воронки парадоксов: отвеченное — не тема нового зонда. "
+        "Зондов всего 1–2: один ответ должен накрыть широкий круг активных гипотез по всему рою, "
+        "включая смежные срезы, чтобы сразу отсеялось 40–60% версий и выделились confirmed-лидеры. "
+        "Карточки ёмкие и проверяют конкретный механизм, а не трюизм. "
+        "Открытые вопросы запрещены. Верни только JSON по схеме режима probe."
     )
 
 
@@ -309,6 +531,7 @@ def agent3_verdicts_user_prompt(
     probe: Probe,
     answer: dict,
     swarm: list[SwarmHypothesis],
+    funnel: ParadoxFunnel | None = None,
 ) -> str:
     living = [h for h in swarm if h.status == "active"]
     chosen_labels = [
@@ -331,6 +554,14 @@ def agent3_verdicts_user_prompt(
         f"{json.dumps(not_chosen, ensure_ascii=False)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — не гипотезы)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (что обязано быть затронуто вердиктами)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ВСЛУХ (self_reported_admissions — не подтверждать как «открытие»)\n"
+        f"{admissions_payload(context)}\n\n"
+        "## ВОРОНКА ПАРАДОКСОВ (JSON): история ответов, которую нельзя переспрашивать\n"
+        f"{paradox_funnel_payload(funnel)}\n\n"
         "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
         f"{signal_sources_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
@@ -340,14 +571,18 @@ def agent3_verdicts_user_prompt(
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Оцени только те гипотезы, которые действительно затронуты ответом, дискретными вердиктами. "
+        "Оцени максимально широкий круг активных гипотез по всему рою, включая смежные срезы: "
+        "за 1–2 зонда должно отсеяться 40–60% версий и выделиться confirmed-лидеры. "
         "Дробей не считай, их посчитает бэкенд. support_hard — максимум двум гипотезам. "
         "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. "
         "Правила жёсткие: гипотезы выбранных карточек — support_soft/support_hard; гипотезы невыбранных "
         "карточек — refute_soft/refute_hard, никогда neutral; при `partial` с текстом, отрицающим причину "
         "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
+        "Для direct_fork: hit подтверждает цели и снижает их конкурентов в том же срезе; miss — refute целей. "
+        "Ширина важнее осторожности: одна цель в ответе — нарушение контракта, потому что тогда 15 гипотез "
+        "остаются с дельтой 0.0% и отсечение не работает. "
         "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. "
-        "Штрафы только внутри этого зонда: гипотезы, которые в зонде не участвовали, получают neutral. "
+        "Штрафуй только то, что следует из ответа: привязка к выбранным/невыбранным механизмам или к тексту. "
         f"{SIGNAL_SOURCE_RULE} "
         "Если свободный ответ содержит существенно новый эмпирический факт (числа, реальные шаги, реакция рынка) — "
         "переоцени ВСЕ живые гипотезы строго относительно этого факта и верни `mutated_hypotheses`: 0–2 новые версии "
@@ -393,7 +628,7 @@ def _dossier_swarm_payload(
     winners = (facts + others)[:3]
     slices = {}
     for slice_name in (
-        "reality_and_resources",
+        "root_anomaly_and_reframing",
         "strategy_and_mechanics",
         "attribution_and_illusions",
         "hidden_context_and_payoff",
@@ -489,15 +724,56 @@ def _dossier_inputs(
     history: list[ProbeStep],
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
+    funnel: ParadoxFunnel | None = None,
 ) -> str:
     diagnosis_payload = (
         diagnosis.model_dump(mode="json")
         if diagnosis is not None
         else {"status": "unknown", "reason": "воронка не остановлена", "winner_ids": [], "probes_used": len(history)}
     )
+    root_facts = dossier_plan.root_causes(swarm)
+    root_payload = json.dumps(
+        [
+            {
+                "id": h.id,
+                "title": h.title,
+                "description": h.description,
+                "confidence": round(h.weight, 4),
+                "status": h.status,
+            }
+            for h in root_facts
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if not root_facts:
+        root_payload += "  # подтверждённого корня нет: рамку задают structural_anomalies"
+    blocker = dossier_plan.feasibility_blocker(context)
+    feasibility_payload = (
+        json.dumps(blocker, ensure_ascii=False, separators=(",", ":"))
+        if blocker
+        else '{"blocker": null}  # базовый ресурс не пробит: физический блокер не срабатывает'
+    )
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## VERIFIED_CONSTRAINTS (100% ФАКТЫ — рамка реальности, не обсуждается)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## SELF_REPORTED_ADMISSIONS (ALREADY KNOWN TO USER — НЕ ИНСАЙТ И НЕ НАХОДКА)\n"
+        f"{admissions_payload(context)}\n\n"
+        "## STRUCTURAL_ANOMALIES (неразрешённые корневые пробелы)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## SYNTHESIZED_TRUTHS (вскрытые воронкой парадоксов объяснения — не гипотезы)\n"
+        f"{truths_payload(context)}\n\n"
+        "## PARADOX_FUNNEL (JSON): твёрдая доказательная база, а не сырьё для догадок\n"
+        "`VERBATIM_USER_FACT` и `synthesized_truths` — часть доказательной базы наравне с рамкой. "
+        "`APPROXIMATE_UI_CHIP`, уточнённый в `free_text`, не является противоречием.\n"
+        f"{paradox_funnel_payload(funnel)}\n\n"
+        "## CONFIRMED_ROOT_CAUSES (подтверждённые гипотезы среза root_anomaly_and_reframing)\n"
+        f"{root_payload}\n\n"
+        f"## ROOT_REFRAMING_REQUIRED: {'true' if dossier_plan.reframing_required(swarm, context) else 'false'}\n\n"
+        "## FEASIBILITY GATE (JSON): физический блокер, если базовый ресурс пробит\n"
+        f"{feasibility_payload}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)\n"
@@ -522,6 +798,7 @@ BLOCK_GOALS: dict[str, str] = {
     "reality_vs_strategy": "твёрдые числа, ограничения, экономика/воронка, проверка допущений",
     "self_deception": "искажения и петля «действия против цели» — только при сигнале среза",
     "hidden_context": "вторичная выгода и скрытый перенос — только при подтверждённом срезе",
+    "root_reframing": "смена рамки: почему чинится не та поломка и какой узел настоящий",
     "failure_modes": "2–3 реальных узких места, где сломается план из leverage_action, и подстраховка",
     "leverage_action": "1–2 конкретных хода, 48-часовой тест и цена бездействия",
 }
@@ -534,17 +811,18 @@ def agent4_dossier_user_prompt(
     history: list[ProbeStep],
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
+    funnel: ParadoxFunnel | None = None,
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
-    plan = dossier_plan.block_plan(swarm, profile)
+    plan = dossier_plan.block_plan(swarm, profile, context)
     plan_lines = "\n".join(
         f"{index:02d}. `{block_id}` — {BLOCK_GOALS.get(block_id, block_id)}"
         for index, block_id in enumerate(plan, start=1)
     )
     return (
         "## РЕЖИМ\n\ndossier\n\n"
-        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note, funnel)}"
         f"## БЛОКИ ЭТОЙ СЕССИИ (ровно {len(plan)}, строго в этом порядке)\n"
         f"{plan_lines}\n\n"
         "## ЧЕГО В ЭТОЙ СЕССИИ НЕТ\n"
@@ -561,10 +839,23 @@ def agent4_dossier_user_prompt(
         "в каком виде и никогда не становятся центральной идеей досье, даже если похожая формулировка мелькала "
         "в сырых ответах зондов. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
         "Карточки и чипсы калибровки — огрублённые теги: свободный текст их уточняет, и это не самообман. "
+        "ТРИ ЖЕЛЕЗНЫХ ПРАВИЛА. "
+        "1) Анти-Попугай: всё из SELF_REPORTED_ADMISSIONS уже известно пользователю — это не «находка», "
+        "не «скрытый контекст» и не диагноз ИИ. Ссылайся только как на точку отсчёта: «ты сам видишь X — "
+        "но пропустил Y за ним». "
+        "2) Смена рамки: если ROOT_REFRAMING_REQUIRED=true, verdict обязан перевернуть постановку вопроса "
+        "(«ты пришёл решать X, но это ложный фасад; настоящая авария на уровень выше: корень»), а не "
+        "пересказывать исходный запрос. "
+        "3) Feasibility Gate: если в FEASIBILITY GATE есть блокер, в reality_vs_strategy нельзя писать, что "
+        "«нет денег — катастрофизация без расчёта», и нельзя советовать за 48 часов просто посчитать дефицит; "
+        "в leverage_action сначала Блокер 0 (условие допуска), основной вопрос прямо снимается с повестки на "
+        "указанный срок как физически неисполнимый, а рычаг направлен на пробитие блокера с измеримым порогом возврата. "
         "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
         "evidence_refs — короткие человеческие ярлыки на русском («Фактор: нет даты решения», "
-        "«Обязательства: ипотека 41 000 ₽», «Зонд 4: воронка 30/15/3»): технические ключи вида "
-        "калибровка.demand_signal, гипотеза.H03, отсечено.H06 запрещены. "
+        "«Обязательства: ипотека 41 000 ₽», «Зонд 4: воронка 30/15/3», «Парадокс 1: источник жизни сейчас», "
+        "«Парадокс 3: свободный ответ»): технические ключи вида "
+        "калибровка.demand_signal, гипотеза.H03, отсечено.H06 запрещены. Ссылка на парадокс — "
+        "такая же твёрдая ссылка, как на факт рамки. "
         "Верни только JSON по схеме режима dossier."
     )
 
@@ -612,6 +903,7 @@ def agent4_deep_dive_user_prompt(
     history: list[ProbeStep],
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
+    funnel: ParadoxFunnel | None = None,
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
@@ -619,7 +911,7 @@ def agent4_deep_dive_user_prompt(
         "## РЕЖИМ\n\ndeep_dive\n\n"
         "## БЛОК ДОСЬЕ (JSON)\n"
         f"{_block_as_prompt_json(block)}\n\n"
-        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note, funnel)}"
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
@@ -640,6 +932,7 @@ def agent4_challenge_user_prompt(
     history: list[ProbeStep],
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
+    funnel: ParadoxFunnel | None = None,
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
@@ -650,7 +943,7 @@ def agent4_challenge_user_prompt(
         f"{_block_as_prompt_json(block)}\n\n"
         "## ВОЗРАЖЕНИЕ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{objection}\n\n"
-        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note)}"
+        f"{_dossier_inputs(context, profile, swarm, history, diagnosis, swarm_note, funnel)}"
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
@@ -760,6 +1053,7 @@ def agent5_user_prompt(
     reconsolidation: bool = False,
     today: datetime | None = None,
     raw_query: str = "",
+    funnel: ParadoxFunnel | None = None,
 ) -> str:
     today = today or datetime.now()
     query_block = (
@@ -789,6 +1083,14 @@ def agent5_user_prompt(
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## ВСКРЫТЫЕ ИСТИНЫ ВОРОНКИ ПАРАДОКСОВ (synthesized_truths)\n"
+        "Это объяснения из свободных ответов пользователя, а не новые гипотезы: фиксируй только то, "
+        "что подтверждено его словами, и не дублируй уже существующие факты профиля.\n"
+        f"{truths_payload(context)}\n\n"
+        "## ВОРОНКА ПАРАДОКСОВ ЦЕЛИКОМ (JSON): доказательная база для памяти\n"
+        "`VERBATIM_USER_FACT` — конкретные обстоятельства и факты реальности. Они идут в `life_nuances`, "
+        "а не в `traits_and_cognitive`: черта не должна содержать предметную лексику кейса.\n"
+        f"{paradox_funnel_payload(funnel)}\n\n"
         "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
         f"{signal_sources_payload(context, history)}\n\n"
         f"## ПРАВИЛО УТОЧНЕНИЯ\n{SIGNAL_SOURCE_RULE}\n\n"
@@ -830,6 +1132,12 @@ def agent5_user_prompt(
         "объективном поведенческом разрыве: декларирует срочность, но за месяц нет ни одного проверяемого "
         "шага; либо на кнопке `[Оспорить]` уходит в отрицание (`resistance`). Слепое пятно — только `latent` "
         "без прямого подтверждения.\n\n"
+        "### Парадоксы → факты реальности, а не черты\n"
+        "Всё, что пользователь дословно сказал в воронке (`VERBATIM_USER_FACT`), — это обстоятельство "
+        "его жизни: источник дохода, загрузка, обязательства, сроки, реакция близких. Такие факты идут "
+        "только в `life_nuances`; в `traits_and_cognitive` они попадают лишь как кросс-ситуативный "
+        "механизм без деталей кейса. Не пересказывай парадокс обратно и не выдавай его за новое открытие: "
+        "ищи, что он меняет в уже известной картине.\n\n"
         "### Чистота черт\n"
         "`trait_ops: []` допустим: если нового кросс-ситуативного паттерна не проявилось, черту не выдумывай. "
         "Предметная лексика кейса в черте (найм, проект, воронка, реклама, клиент, оффер) — брак; такие "

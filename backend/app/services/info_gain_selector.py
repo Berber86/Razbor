@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 
@@ -22,6 +23,7 @@ from ..schemas import (
     LLMRunInfo,
     LLMSettings,
     MutatedHypothesisDraft,
+    ParadoxFunnel,
     Probe,
     ProbeAnswer,
     ProbeOption,
@@ -30,6 +32,26 @@ from ..schemas import (
     Verdict,
 )
 from . import llm_client, prompts, weight_engine
+
+logger = logging.getLogger("razbor.probe")
+
+ROOT_SLICE = "root_anomaly_and_reframing"
+
+# Зонды «здравого смысла»: инстинкт выживания выдают за психологическое открытие, IG = 0.
+COMMON_SENSE_RE = re.compile(
+    r"(?:нельзя|не\s+стоит|опасно|рискован|безрассудн|сначала\s+нужн|пока\s+не\s+появ|пока\s+нет)"
+    r"[^.!?]{0,90}(?:денег|доход|подушк|аренд|ребён|ребен|дет|семь|иждивен|стабильн)"
+    r"|(?:денег|доход|подушк|аренд|ребён|ребен|дет|семь|иждивен|стабильн)"
+    r"[^.!?]{0,90}(?:нельзя|не\s+стоит|опасно|рискован|безрассудн|сначала)",
+    re.IGNORECASE,
+)
+
+# Фолбэк-карточки, если модель прислала зонд здравого смысла: проверяют механизм, а не тему.
+ROOT_CARD_FALLBACKS: tuple[str, ...] = (
+    "Доход ноль только на бумаге: деньги приходят из источника, который не назван",
+    "Сначала рушится база — деньги, здоровье или семья, — а не выбор темы",
+    "«Рывок» — это способ не начинать: механизма нет, только обещание будущего",
+)
 
 # Множители живут в одном месте: сравнение вердиктов и веса не должны разъезжаться.
 VERDICT_WEIGHT: dict[Verdict, float] = weight_engine.VERDICT_MULTIPLIERS
@@ -47,6 +69,13 @@ OPTION_ID_RE = re.compile(r"[^a-z0-9_]+")
 # Мутация разрешена только когда пользователь реально вбросил новый эмпирический факт,
 # а не написал «не знаю» или пару слов эмоций.
 MUTATION_MIN_TEXT = 15
+
+# Минимум логически затронутых гипотез за один ответ. Модель часто ленится и двигает 1–2,
+# оставляя остальные с дельтой 0.0% — воронка тогда не отсекает никого. Правило добивает
+# покрытие конкурентами внутри тех же срезов: сигнал остаётся привязан к ответу.
+BREADTH_MIN = 4
+# При 1–2 зондах один ответ обязан накрыть широкий кусок роя: иначе 40–60% не отсеются.
+BREADTH_SHARE = 0.55
 FACT_MARKERS: tuple[str, ...] = (
     "показ",
     "показал",
@@ -126,7 +155,62 @@ def _linked_ids(option: ProbeOption) -> list[str]:
     return option.linked_hypothesis_ids or option.target_hypothesis_ids
 
 
-def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: int) -> Probe:
+def _anti_facade_probe(context: FinalContextPayload, swarm: list[SwarmHypothesis], step: int) -> Probe | None:
+    """Детерминированный корневой зонд: карточки про механизм аномалии.
+
+    Срабатывает, когда модель обошла аномалии на первом-втором шаге или прислала
+    зонд здравого смысла. Это не «умнее» модели — это гарантия контракта.
+    """
+    living = [h for h in swarm if h.status != "eliminated"]
+    root = [h for h in living if h.slice == ROOT_SLICE]
+    if not root and not context.structural_anomalies:
+        return None
+    ordered = root + [h for h in living if h not in root]
+    if len(ordered) < 3:
+        return None
+
+    labels: list[str] = []
+    for anomaly in context.structural_anomalies:
+        text = re.sub(r"\s+", " ", anomaly.anomaly).strip()
+        if len(text) >= 12:
+            labels.append(text[:150])
+    for label in ROOT_CARD_FALLBACKS:
+        if len(labels) >= 3:
+            break
+        if label not in labels:
+            labels.append(label)
+
+    targets = ordered[:3]
+    options = [
+        ProbeOption(
+            id=f"root_{index + 1}",
+            label=labels[index][:180],
+            target_hypothesis_ids=[hypothesis.id],
+            linked_hypothesis_ids=[hypothesis.id],
+        )
+        for index, hypothesis in enumerate(targets)
+    ]
+    return Probe(
+        step=step,
+        probe_type="provocation_cards",
+        question="Что из этого объясняет, почему ситуация держится именно так — без варианта «всё понемногу»?",
+        why_this_split=(
+            "Проверяется корень и ложный фасад: механизм аномалии важнее темы запроса. "
+            "Карточки покрывают разные механизмы, поэтому ответ двигает широкий кусок роя."
+        ),
+        options=options,
+        target_hypothesis_ids=[hypothesis.id for hypothesis in targets],
+        allow_free_text=True,
+    )
+
+
+def _build_probe(
+    output: Agent3ProbeOutput,
+    swarm: list[SwarmHypothesis],
+    step: int,
+    context: FinalContextPayload | None = None,
+    history: list[ProbeStep] | None = None,
+) -> Probe:
     targets_ids = _probe_targets(swarm)
     known = set(targets_ids)
     if not known:
@@ -171,15 +255,38 @@ def _build_probe(output: Agent3ProbeOutput, swarm: list[SwarmHypothesis], step: 
         if len(options) < 3:
             raise Agent3ContractError(f"провокационных карточек {len(options)} — нужно 3–4")
 
-    question = re.sub(r"\s+", " ", output.question.strip())[:240]
-    if len(question) < 5:
-        raise Agent3ContractError("вопрос зонда пустой")
-
     covered: list[str] = []
     for option in options:
         for hid in option.target_hypothesis_ids:
             if hid not in covered:
                 covered.append(hid)
+
+    question = re.sub(r"\s+", " ", output.question.strip())[:240]
+    if len(question) < 5:
+        raise Agent3ContractError("вопрос зонда пустой")
+
+    if context is not None:
+        root_all = {h.id for h in swarm if h.slice == ROOT_SLICE}
+        root_living = {h.id for h in swarm if h.slice == ROOT_SLICE and h.status != "eliminated"}
+        labels_text = " ".join(option.label for option in options)
+        # анти-фасадный зонд обязателен, только если корень ещё не проверяли в предыдущих шагах
+        root_checked = any(set(item.probe.target_hypothesis_ids) & root_all for item in history or [])
+        violates_frame = (
+            step <= 2
+            and (context.structural_anomalies or root_living)
+            and not root_checked
+            and not (set(covered) & root_all)
+        )
+        smells_common_sense = bool(COMMON_SENSE_RE.search(f"{question} {labels_text}"))
+        if violates_frame or smells_common_sense:
+            safe = _anti_facade_probe(context, swarm, step)
+            if safe is not None:
+                logger.warning(
+                    "agent 3 probe replaced (%s): %s",
+                    "здравый смысл" if smells_common_sense else "зонд мимо корня",
+                    question[:120],
+                )
+                return safe
 
     return Probe(
         step=step,
@@ -199,18 +306,21 @@ def next_probe(
     step: int,
     count: int,
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[Probe, LLMRunInfo]:
     min_probes, max_probes = weight_engine.probe_limits(count)
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
-        user_prompt=prompts.agent3_probe_user_prompt(context, swarm, history, step, min_probes, max_probes),
+        user_prompt=prompts.agent3_probe_user_prompt(
+            context, swarm, history, step, min_probes, max_probes, funnel
+        ),
         json_schema=Agent3ProbeOutput.model_json_schema(),
         schema_model=Agent3ProbeOutput,
         settings=settings,
         timeout_seconds=config.agent3_timeout_seconds(),
     )
     output = Agent3ProbeOutput.model_validate(result.data)
-    probe = _build_probe(output, swarm, step)
+    probe = _build_probe(output, swarm, step, context, history)
     return probe, _run_info(result)
 
 
@@ -226,7 +336,8 @@ def apply_answer_guards(
     бустить цель при «Частично». Здесь это исправляется без доверия к LLM — сигнал воронки
     не должен зависеть от аккуратности модели.
     """
-    known = {h.id for h in swarm if h.status != "eliminated"}
+    # Подтверждённый фактор не разжаловывается невыбранной карточкой: двигаем только active.
+    known = {h.id for h in swarm if h.status == "active"}
     all_ids = {h.id for h in swarm}
     # вердикты по вычеркнутым сохраняем: support реабилитирует гипотезу, refute/neutral ничего не меняют
     result: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in all_ids}
@@ -277,7 +388,67 @@ def apply_answer_guards(
                     result[hid] = "support_soft"
                     notes.append(f"{hid}: «частично» без текста — максимум support_soft")
 
+    notes.extend(_enforce_breadth(probe, answer, swarm, result))
     return result, notes
+
+
+def _enforce_breadth(
+    probe: Probe,
+    answer: ProbeAnswer,
+    swarm: list[SwarmHypothesis],
+    result: dict[str, Verdict],
+) -> list[str]:
+    """Добивает покрытие до 4 гипотез, не выдумывая поддержку.
+
+    Расширение только в сторону `refute_soft` и только внутри тех срезов, которые зонд
+    реально проверял: выбранная карточка/«попал в точку» вытесняет конкурентов своего
+    среза, отвергнутые карточки и «всё мимо» ослабляют версии отвергнутого механизма.
+    """
+    living = [h for h in swarm if h.status == "active"]
+    living_ids = {h.id for h in living}
+    # Воронка уже в целевой зоне 40–60% отсечения: не раздуваем её вторым зондом.
+    eliminated_share = 1 - len([h for h in swarm if h.status != "eliminated"]) / len(swarm) if swarm else 0.0
+    if eliminated_share >= 0.45:
+        return []
+    touched = {hid for hid, verdict in result.items() if verdict != "neutral" and hid in living_ids}
+    need = min(len(living), max(BREADTH_MIN, math.ceil(len(living) * BREADTH_SHARE)))
+    if len(touched) >= need:
+        return []
+
+    chosen = set(answer.option_ids)
+    target_ids = {hid for hid in probe.target_hypothesis_ids if hid in living_ids}
+    if probe.probe_type == "provocation_cards":
+        linked = [
+            (option, {hid for hid in _linked_ids(option) if hid in living_ids})
+            for option in probe.options
+        ]
+        checked = {hid for _, ids in linked for hid in ids}
+        watch = checked if checked else target_ids
+    elif "hit" in chosen:
+        watch = target_ids
+    elif answer.nothing_fits:
+        watch = target_ids
+    else:
+        watch = set()
+
+    watch_slices = {h.slice for h in living if h.id in watch}
+    if not watch_slices:
+        return []
+
+    # Сначала конкуренты в проверенных срезах, затем смежные версии по всему рою:
+    # при одном зонде именно широта создаёт видимый сдвиг и отсечение.
+    candidates = [h for h in living if h.id not in touched]
+    candidates.sort(key=lambda h: (h.slice not in watch_slices, h.weight))
+    notes: list[str] = []
+    for hypothesis in candidates:
+        if len(touched) >= need:
+            break
+        result[hypothesis.id] = "refute_soft"
+        touched.add(hypothesis.id)
+        notes.append(
+            f"{hypothesis.id}: широкое обновление — конкурент в срезе {hypothesis.slice} → refute_soft"
+        )
+    return notes
 
 
 def evaluate_answer(
@@ -286,6 +457,7 @@ def evaluate_answer(
     answer: ProbeAnswer,
     swarm: list[SwarmHypothesis],
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[Agent3VerdictsOutput, LLMRunInfo, dict[str, Verdict]]:
     """Возвращает (сырой разбор, метаданные, карта вердиктов, заметки детерминированных правок)."""
     answer_payload = {
@@ -296,7 +468,7 @@ def evaluate_answer(
     }
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
-        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm),
+        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm, funnel),
         json_schema=Agent3VerdictsOutput.model_json_schema(),
         schema_model=Agent3VerdictsOutput,
         settings=settings,

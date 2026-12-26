@@ -17,6 +17,7 @@ from ..schemas import (
     LLMRunInfo,
     LLMSettings,
     MemoryPatch,
+    ParadoxFunnel,
     ProbeStep,
     SwarmHypothesis,
     UserProfile,
@@ -72,6 +73,7 @@ def consolidate(
     reconsolidation: bool = False,
     settings: LLMSettings | None = None,
     raw_query: str = "",
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[MemoryPatch, LLMRunInfo]:
     """Извлекает патч памяти из завершённой сессии. Профиль не меняет."""
     model = _strict_patch_model()
@@ -86,6 +88,7 @@ def consolidate(
             dossier,
             reconsolidation=reconsolidation,
             raw_query=raw_query,
+            funnel=funnel,
         ),
         json_schema=model.model_json_schema(),
         schema_model=model,

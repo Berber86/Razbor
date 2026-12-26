@@ -66,6 +66,12 @@ def _consolidate(client, session_id: str) -> dict:
     return response.json()
 
 
+def _content_block_id(client, session_id: str) -> str:
+    """Первый содержательный блок этой сессии: набор блоков адаптивный."""
+    blocks = client.get(f"/api/session/{session_id}").json()["dossier"]["blocks"]
+    return next((block["id"] for block in blocks if block["id"] == "self_deception"), blocks[0]["id"])
+
+
 def _session_for_filters(client) -> SessionFile:
     session_id, snapshot = _diagnose(client)
     _dossier(client, session_id, snapshot)
@@ -138,9 +144,13 @@ def test_resistance_evidence_reads_probe_denials_and_challenges(client):
     session.probes_history[0].answer.free_text = "Нет, это не про это"
     assert memory_flow.resistance_evidence(session).denials == 1
 
-    block = next(block for block in session.dossier.blocks if block.id == "self_deception")
-    block.feedback = "hit"
-    assert memory_flow.resistance_evidence(session).acknowledged is True
+    # «признание» привязано к блоку самообмана: в адаптивном наборе его может не быть
+    self_deception = next((block for block in session.dossier.blocks if block.id == "self_deception"), None)
+    if self_deception is not None:
+        self_deception.feedback = "hit"
+        assert memory_flow.resistance_evidence(session).acknowledged is True
+    else:
+        assert memory_flow.resistance_evidence(session).acknowledged is False
 
 
 # ───────────────────── 2. фильтры качества памяти ─────────────────────
@@ -210,7 +220,7 @@ def test_sanitize_drops_trait_that_duplicates_life_nuance(client):
 def test_sanitize_drops_phantom_absence_fact(client):
     session = _session_for_filters(client)
     base = store.load_profile()
-    assert any(item.field == "plan_b" for item in session.final_context_payload.not_provided)
+    assert any(item.field == "track_record" for item in session.final_context_payload.not_provided)
     patch = MemoryPatch.model_validate(
         {
             "nuance_ops": [
@@ -334,7 +344,7 @@ def test_consolidation_without_behavioural_gap_does_not_invent_contradiction(cli
     _react(
         client,
         session_id,
-        "self_deception",
+        _content_block_id(client, session_id),
         {"action": "challenge", "user_note": "Причина не в самообмане: с 1 марта я вышел на полставки"},
     )
     response = _consolidate(client, session_id)
@@ -351,7 +361,12 @@ def test_consolidation_keeps_traits_abstract_and_facts_grounded(client):
     session_id, snapshot = _diagnose(client)
     _dossier(client, session_id, snapshot)
     _react(client, session_id, "verdict", {"action": "hit"})
-    _react(client, session_id, "self_deception", {"action": "challenge", "user_note": "Мне кажется, дело не в этом"})
+    _react(
+        client,
+        session_id,
+        _content_block_id(client, session_id),
+        {"action": "challenge", "user_note": "Мне кажется, дело не в этом"},
+    )
     response = _consolidate(client, session_id)
 
     traits = response["profile"]["traits_and_cognitive"]
@@ -369,7 +384,12 @@ def test_consolidation_keeps_traits_abstract_and_facts_grounded(client):
 def test_resistance_level_reaches_profile_view(client):
     session_id, snapshot = _diagnose(client)
     _dossier(client, session_id, snapshot)
-    _react(client, session_id, "self_deception", {"action": "challenge", "user_note": "Просто сейчас не мой этап"})
+    _react(
+        client,
+        session_id,
+        _content_block_id(client, session_id),
+        {"action": "challenge", "user_note": "Просто сейчас не мой этап"},
+    )
     _consolidate(client, session_id)
     profile = client.get("/api/profile").json()
     c1 = {item["id"]: item for item in profile["contradictions_and_defenses"]}["C1"]
