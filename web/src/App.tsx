@@ -647,7 +647,7 @@ export default function App() {
         <span className="statusbar__item statusbar__swarm">
           {step === 'dossier'
             ? `досье · подтверждено ${dossier?.blocks.filter((block) => block.feedback === 'hit').length ?? 0} из ${
-                dossier?.blocks.length ?? 5
+                dossier?.blocks.length ?? 0
               }`
             : step === 'probes' || step === 'diagnosis' || step === 'dossier_loading'
               ? `рой ${hypothesesTotal} · живых ${activeCount} · зондов ${probesUsed}`

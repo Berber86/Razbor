@@ -225,7 +225,7 @@ def test_reconsolidation_after_new_reaction_does_not_double_count(client):
     c1_after_first = {item["id"]: item for item in first["profile"]["contradictions_and_defenses"]}["C1"]
 
     # новая реакция → подпись сессии меняется, кэш больше не срабатывает
-    _react(client, session_id, "hidden_context", "hit")
+    _react(client, session_id, "reality_vs_strategy", "hit")
     second = _consolidate(client, session_id)
     assert second["consolidation"]["status"] == "applied"
 
@@ -475,10 +475,10 @@ def test_agent5_prompt_contains_all_signal_sources(client):
         "## РЕЖИМ\n\nmemory",
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)",
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)",
-        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)",
+        "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)",
         "## ИСТОРИЯ ЗОНДОВ (JSON)",
         "## ДИАГНОСТИКА (JSON)",
-        "## ДОСЬЕ И РЕАКЦИИ (JSON)",
+        "## ФИНАЛЬНОЕ ДОСЬЕ И РЕАКЦИИ (JSON)",
     ):
         assert marker in prompt
     assert "eliminated" in prompt

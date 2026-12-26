@@ -53,7 +53,7 @@ SwarmSlice = Literal[
     "attribution_and_illusions",
     "hidden_context_and_payoff",
 ]
-HypothesisStatus = Literal["active", "eliminated", "winner"]
+HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
 HypothesesCount = Literal[8, 16, 32]
 ProbeType = Literal["provocation_cards", "direct_fork"]
 Verdict = Literal["refute_hard", "refute_soft", "neutral", "support_soft", "support_hard"]
@@ -65,8 +65,12 @@ DossierBlockId = Literal[
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "failure_modes",
     "leverage_action",
 ]
+# Источник сигнала: грубый UI-чипс или дословный факт пользователя.
+# Чипс — это тег из предложенных вариантов, а не прямая речь: свободный текст его уточняет.
+SignalSource = Literal["APPROXIMATE_UI_CHIP", "VERBATIM_USER_FACT", "PROFILE_RECORD"]
 DossierStatus = Literal["pending", "ready"]
 DossierFeedback = Literal["hit", "challenged"]
 DossierAction = Literal["hit", "deep_dive", "challenge"]
@@ -74,18 +78,22 @@ DossierInteractionType = Literal["challenge", "deep_dive"]
 # вердикт кросс-экзамена: сопротивление пользователя или промах модели
 CrossExamMode = Literal["resistance", "model_miss"]
 
+# Все возможные блоки досье (3–5 в сессии выбирает план по сигналу Радара)
 DOSSIER_BLOCK_IDS: tuple[str, ...] = (
     "verdict",
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "failure_modes",
     "leverage_action",
 )
+DOSSIER_MANDATORY_BLOCK_IDS: tuple[str, ...] = ("verdict", "reality_vs_strategy", "leverage_action")
 DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "verdict": "Вердикт: истинный источник боли",
     "reality_vs_strategy": "Конфликт реальности и стратегии",
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
+    "failure_modes": "Риски срыва рычага",
     "leverage_action": "Стратегический рычаг",
 }
 
@@ -441,6 +449,13 @@ class ConstraintEntry(BaseModel):
     parameter_id: str
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
     source: Literal["calibration", "profile"]
+    signal_source: SignalSource = Field(
+        default="APPROXIMATE_UI_CHIP",
+        description=(
+            "APPROXIMATE_UI_CHIP — огрублённый выбор из готовых вариантов; PROFILE_RECORD — запись профиля. "
+            "Дословный текст пользователя приходит отдельно с VERBATIM_USER_FACT и уточняет чипс."
+        ),
+    )
     answered: bool = True
     status: Literal["confirmed", "not_provided"] = "confirmed"
     note: str | None = None
@@ -462,6 +477,10 @@ class OpenAnswerRead(BaseModel):
     answer: str | None = None
     probes: str
     read: str
+    signal_source: SignalSource = Field(
+        default="VERBATIM_USER_FACT",
+        description="Ответ своими словами — дословный факт, он сильнее любого чипса",
+    )
 
 
 NOT_PROVIDED_STATUS = "NOT_PROVIDED_BY_USER"
@@ -534,7 +553,12 @@ class SwarmHypothesisDraft(BaseModel):
 
 
 class SwarmHypothesis(BaseModel):
-    """Гипотеза в состоянии роя: вес, предыдущий вес, статус."""
+    """Гипотеза в состоянии роя.
+
+    ``weight`` — это независимая уверенность фактора 0..1 (0–100%), а не доля массы:
+    сумма по рою больше не нормируется к 1.0, поэтому гипотезы из разных срезов
+    могут быть сильными одновременно.
+    """
 
     id: str = Field(pattern=r"^H\d{2}$")
     slice: SwarmSlice
@@ -545,6 +569,10 @@ class SwarmHypothesis(BaseModel):
     status: HypothesisStatus = "active"
     initial_priority: int = Field(default=5, ge=1, le=10)
     profile_anchor: str | None = None
+    is_mutated: bool = Field(
+        default=False,
+        description="Гипотеза родилась из нового факта в ответе пользователя (мутация роя), а не из Агента 2",
+    )
 
 
 class ProbeOption(BaseModel):
@@ -614,8 +642,28 @@ class Agent3VerdictsOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     read: str = Field(min_length=3, max_length=600, description="Что ответ говорит о ситуации, одной жёсткой фразой")
-    verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=32)
+    verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=40)
+    mutated_hypotheses: list[MutatedHypothesisDraft] = Field(
+        default_factory=list,
+        max_length=2,
+        description="0–2 новые гипотезы под существенно новый эмпирический факт из свободного ответа",
+    )
     next_focus: str | None = Field(default=None, max_length=240)
+
+
+class MutatedHypothesisDraft(BaseModel):
+    """Новая гипотеза, рождённая новым фактом в свободном ответе (мутация роя Агентом 3)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    slice: SwarmSlice
+    title: str = Field(min_length=6, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    description: str = Field(min_length=10, max_length=600, description="Что объясняет новый факт, 1–2 предложения")
+    replaces_hypothesis_id: str | None = Field(
+        default=None,
+        pattern=r"^H\d{2}$",
+        description="Неактуальная гипотеза, вместо которой родилась эта (необязательно)",
+    )
 
 
 class ProbeAnswer(BaseModel):
@@ -648,6 +696,10 @@ class ProbeStep(BaseModel):
     answer: ProbeAnswer
     read: str
     weight_updates: list[WeightUpdate] = Field(default_factory=list)
+    mutated_ids: list[str] = Field(
+        default_factory=list,
+        description="Гипотезы, добавленные мутацией роя на этом шаге",
+    )
     at: datetime = Field(default_factory=utc_now)
 
 
@@ -919,12 +971,15 @@ class Agent4Block(BaseModel):
     evidence_refs: list[str] = Field(
         min_length=1,
         max_length=8,
-        description="Короткие ссылки на факты: калибровка.deadline, профиль.contradictions_and_defenses.C1, зонд.2, гипотеза.H03",
+        description=(
+            "Короткие человеческие ярлыки на русском: «Фактор: нет даты решения», «Обязательства: ипотека 41 000 ₽», "
+            "«Зонд 4: воронка 30/15/3», «Обстоятельство: мать требует помощи». Технические ключи запрещены."
+        ),
     )
 
 
 class Agent4DossierOutput(BaseModel):
-    """Контракт Агента 4 в режиме синтеза досье. Пять блоков проверяет фабрика схемы."""
+    """Контракт Агента 4 в режиме синтеза досье. Набор блоков (3–5) проверяет фабрика схемы."""
 
     model_config = ConfigDict(extra="ignore")
 

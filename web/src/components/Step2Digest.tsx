@@ -1,5 +1,5 @@
-import { SLICE_LABELS, weightPercent } from '../lib/swarm-labels'
-import type { DiagnosisSummary, ProbeStep, SwarmHypothesis } from '../types'
+import { SLICE_LABELS, SLICE_ORDER, confirmedFactors, weightPercent } from '../lib/swarm-labels'
+import type { DiagnosisSummary, ProbeStep, SwarmHypothesis, SwarmSlice } from '../types'
 
 interface Props {
   summary: DiagnosisSummary
@@ -15,13 +15,15 @@ const STATUS_LABEL: Record<DiagnosisSummary['status'], string> = {
 
 /**
  * Компактный итог Шага 2 для аккордеона над досье:
- * Top-3 выживших, причина остановки и полный лог зондов.
+ * все подтверждённые факторы по срезам, причина остановки и полный лог зондов.
+ * Искусственного Top-3 больше нет: подтверждённых факторов может быть несколько сразу.
  */
 export function Step2Digest({ summary, swarm, probes, hypothesesCount }: Props) {
-  const winners = summary.winner_ids
-    .map((id) => swarm.find((hypothesis) => hypothesis.id === id))
-    .filter((hypothesis): hypothesis is SwarmHypothesis => Boolean(hypothesis))
-    .slice(0, 3)
+  const confirmed = confirmedFactors(swarm)
+  const groups = SLICE_ORDER.map((slice: SwarmSlice) => ({
+    slice,
+    items: confirmed.filter((hypothesis) => hypothesis.slice === slice),
+  })).filter((group) => group.items.length > 0)
   const eliminated = swarm.filter((hypothesis) => hypothesis.status === 'eliminated').length
 
   return (
@@ -37,7 +39,7 @@ export function Step2Digest({ summary, swarm, probes, hypothesesCount }: Props) 
           отсечено <b>{eliminated}</b>
         </span>
         <span>
-          в топе <b>{winners.length}</b>
+          подтверждено <b>{confirmed.length}</b>
         </span>
         <span>
           причина <b>{STATUS_LABEL[summary.status]}</b>
@@ -46,16 +48,35 @@ export function Step2Digest({ summary, swarm, probes, hypothesesCount }: Props) 
 
       <p className="digest__reason">{summary.reason}</p>
 
-      <ol className="digest__winners">
-        {winners.map((hypothesis) => (
-          <li key={hypothesis.id}>
-            <span className="digest__id">{hypothesis.id}</span>
-            <span className="digest__title">{hypothesis.title}</span>
-            <span className="digest__slice">{SLICE_LABELS[hypothesis.slice]}</span>
-            <span className="digest__weight">{weightPercent(hypothesis.weight)}</span>
-          </li>
-        ))}
-      </ol>
+      {groups.length > 0 ? (
+        <div className="digest__groups">
+          {groups.map((group) => (
+            <section key={group.slice} className="digest__group">
+              <h3 className="digest__group-head">
+                <span>{SLICE_LABELS[group.slice]}</span>
+                <span className="digest__group-count">{group.items.length}</span>
+              </h3>
+              <ol className="digest__winners">
+                {group.items.map((hypothesis) => (
+                  <li key={hypothesis.id}>
+                    <span className="digest__id">{hypothesis.id}</span>
+                    <span className="digest__title">
+                      {hypothesis.title}
+                      {hypothesis.is_mutated && <span className="tag tag--new">NEW</span>}
+                    </span>
+                    <span className="digest__slice">{SLICE_LABELS[hypothesis.slice]}</span>
+                    <span className="digest__weight">{weightPercent(hypothesis.weight)}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <p className="screen__lede diag__note">
+          Подтверждённых факторов нет: верх роя остался в зоне неопределённости — досье опирается на живые версии.
+        </p>
+      )}
 
       <ol className="diag__log">
         {probes.map((step) => {
@@ -69,6 +90,9 @@ export function Step2Digest({ summary, swarm, probes, hypothesesCount }: Props) 
                 <span className="tag tag--dim">
                   {step.probe.probe_type === 'direct_fork' ? 'развилка' : 'карточки'}
                 </span>
+                {step.mutated_ids && step.mutated_ids.length > 0 && (
+                  <span className="tag tag--new">мутация роя: {step.mutated_ids.join(', ')}</span>
+                )}
               </div>
               <p className="diag__log-q">{step.probe.question}</p>
               <p className="diag__log-a">

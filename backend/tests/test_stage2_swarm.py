@@ -60,7 +60,9 @@ def test_swarm_init_builds_exactly_n_hypotheses(client, count):
         assert len([h for h in swarm if h["slice"] == slice_name]) == per_slice, slice_name
 
     assert all(h["status"] == "active" for h in swarm)
-    assert abs(sum(h["weight"] for h in swarm) - 1.0) < 1e-6
+    # независимые вероятности: старт 25–60%, сумма к 1.0 не нормируется
+    assert all(0.25 <= h["weight"] <= 0.60 for h in swarm)
+    assert sum(h["weight"] for h in swarm) > 1.0
     assert payload["min_probes"] == (1 if count == 8 else 2)
     assert payload["max_probes"] == (3 if count == 8 else 4)
 
@@ -104,7 +106,8 @@ def test_probe_answer_updates_weights_deterministically(client):
     assert step["weight_updates"], "должны быть пересчёты весов"
 
     updated = {h["id"]: h for h in first["hypotheses_swarm"]}
-    assert abs(sum(h["weight"] for h in first["hypotheses_swarm"] if h["status"] != "eliminated") - 1.0) < 1e-6
+    assert all(0.0 <= h["weight"] <= 1.0 for h in first["hypotheses_swarm"])
+    assert step["weight_updates"], "затронутые гипотезы обязаны попасть в лог шага"
     for update in step["weight_updates"]:
         hypothesis = updated[update["hypothesis_id"]]
         assert hypothesis["previous_weight"] == pytest.approx(update["weight_before"], abs=1e-6)
@@ -137,14 +140,15 @@ def test_funnel_stops_and_marks_winners(client):
     assert summary["status"] in {"completed_early", "max_probes_reached"}
     assert summary["probes_used"] == len(payload["applied"]) or summary["probes_used"] <= payload["max_probes"]
     assert 1 <= summary["probes_used"] <= payload["max_probes"]
-    assert summary["winner_ids"]
-    assert len(summary["winner_ids"]) <= 3
+    assert summary["winner_ids"], "итог обязан перечислить подтверждённые факторы"
+    # подтверждённых факторов может быть больше трёх и в разных срезах — Top-3 больше нет
 
     swarm = {h["id"]: h for h in payload["hypotheses_swarm"]}
     for winner_id in summary["winner_ids"]:
-        assert swarm[winner_id]["status"] == "winner"
-        assert swarm[winner_id]["weight"] > 0
-    assert all(h["weight"] == 0 for h in payload["hypotheses_swarm"] if h["status"] == "eliminated")
+        assert swarm[winner_id]["status"] == "confirmed"
+        assert swarm[winner_id]["weight"] >= weight_engine.CONFIRMED_THRESHOLD
+    assert all(0 < h["weight"] < weight_engine.ELIMINATION_THRESHOLD for h in payload["hypotheses_swarm"]
+               if h["status"] == "eliminated")
 
     stored = client.get(f"/api/session/{session_id}").json()
     assert stored["stage"] == "diagnosed"
@@ -166,9 +170,9 @@ def test_elimination_threshold_zeroes_weak_hypotheses(client):
     data = response.json()
     eliminated = [h for h in data["hypotheses_swarm"] if h["status"] == "eliminated"]
     assert eliminated, "при тотальном промахе слабые гипотезы должны отсекаться"
-    assert all(h["weight"] == 0 for h in eliminated)
-    active_sum = sum(h["weight"] for h in data["hypotheses_swarm"] if h["status"] == "active")
-    assert active_sum == pytest.approx(1.0, abs=1e-6)
+    # уверенность отсечённых сохраняется (нужна для реабилитации), но уже ниже порога 15%
+    assert all(0 < h["weight"] < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
+    assert all(h["weight"] <= 1.0 for h in data["hypotheses_swarm"])
 
 
 def test_probe_rejects_unknown_option_and_empty_answer(client):
@@ -243,13 +247,13 @@ def test_weight_engine_eliminates_below_threshold():
     from backend.app.schemas import SwarmHypothesisDraft
 
     swarm = weight_engine.build_swarm([SwarmHypothesisDraft(**d) for d in drafts], 8)
-    # три жёстких опровержения из восьми опускают эти гипотезы ниже 0.15/8 — их отсекает
+    # три жёстких опровержения опускают эти факторы ниже абсолютного порога 0.15 — их отсекает
     verdicts = {h.id: "refute_hard" for h in swarm[:3]}
     swarm, updates = weight_engine.apply_verdicts(swarm, verdicts, 8)
     eliminated = [h for h in swarm if h.status == "eliminated"]
     assert len(eliminated) == 3
-    assert all(h.weight == 0 for h in eliminated)
-    assert sum(h.weight for h in swarm if h.status == "active") == pytest.approx(1.0, abs=1e-6)
+    assert all(0 < h.weight < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
+    assert all(h.status == "active" for h in swarm[3:])
     assert all(u.eliminated == (u.hypothesis_id in {h.id for h in eliminated}) for u in updates)
 
 
@@ -271,17 +275,23 @@ def test_weight_engine_stop_rules_by_count():
                 )
         swarm = weight_engine.build_swarm(drafts, count)
         assert weight_engine.probe_limits(count) == (min_probes, max_probes)
-        # до минимума зондов цикл не останавливается, даже если лидер уже тяжёлый
+        # сценарий: один фактор подтверждён, в зоне неопределённости осталось не больше двух
         for hypothesis in swarm:
-            hypothesis.weight = 0.0
-        swarm[0].weight = 0.9
-        swarm[1].weight = 0.1
+            hypothesis.weight = 0.1
+            hypothesis.status = "eliminated"
+        swarm[0].weight, swarm[0].status = 0.9, "confirmed"
+        swarm[1].weight, swarm[1].status = 0.5, "active"
+        swarm[2].weight, swarm[2].status = 0.3, "active"
         stop, _, _ = weight_engine.stop_decision(count, min_probes - 1, swarm)
-        assert stop is False
+        assert stop is False, "до минимума зондов воронка не останавливается"
         stop, status, reason = weight_engine.stop_decision(count, min_probes, swarm)
         assert stop is True and status == "completed_early" and reason
         stop, status, _ = weight_engine.stop_decision(count, max_probes, swarm)
         assert stop is True and status == "max_probes_reached"
+
+        # без подтверждённого фактора радар не считается сошедшимся
+        swarm[0].weight, swarm[0].status = 0.6, "active"
+        assert weight_engine.stop_decision(count, min_probes, swarm)[0] is False
 
 
 def test_agent_time_budgets_fit_function_limit():

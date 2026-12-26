@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react'
-import { SLICE_LABELS, SLICE_ORDER, SLICE_SHORT, deltaTone, weightDelta, weightPercent } from '../lib/swarm-labels'
+import {
+  CONFIDENCE_TAG,
+  SLICE_LABELS,
+  SLICE_ORDER,
+  SLICE_SHORT,
+  confidenceTone,
+  deltaTone,
+  sliceStrength,
+  weightDelta,
+  weightPercent,
+} from '../lib/swarm-labels'
 import type { SwarmHypothesis } from '../types'
 
 interface Props {
@@ -12,14 +22,13 @@ interface Props {
 
 type Mode = 'slices' | 'top'
 
-const MAX_BAR = 55
-
 export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = true }: Props) {
   const [mode, setMode] = useState<Mode>('slices')
   const [open, setOpen] = useState(defaultOpen)
   const [expanded, setExpanded] = useState<string | null>(null)
 
   const active = useMemo(() => swarm.filter((h) => h.status !== 'eliminated'), [swarm])
+  const confirmed = useMemo(() => swarm.filter((h) => h.status === 'confirmed' || h.status === 'winner'), [swarm])
   const leaders = useMemo(
     () =>
       [...active]
@@ -28,6 +37,8 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
         .map((h) => h.id),
     [active],
   )
+
+  const strength = useMemo(() => sliceStrength(swarm), [swarm])
 
   const groups = useMemo(
     () =>
@@ -43,13 +54,14 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
   const eliminated = swarm.length - active.length
 
   const row = (hypothesis: SwarmHypothesis) => {
-    const tone = deltaTone(hypothesis.weight, hypothesis.previous_weight)
+    const tone = confidenceTone(hypothesis)
     const isOpen = expanded === hypothesis.id
-    const lead = leaders.includes(hypothesis.id) && hypothesis.status !== 'eliminated'
+    const lead = leaders.includes(hypothesis.id) && tone !== 'eliminated'
+    const muted = deltaTone(hypothesis.weight, hypothesis.previous_weight)
     return (
       <li
         key={hypothesis.id}
-        className={`radar__row${hypothesis.status === 'eliminated' ? ' radar__row--out' : ''}${
+        className={`radar__row${tone === 'eliminated' ? ' radar__row--out' : ''}${
           lead ? ' radar__row--lead' : ''
         }`}
       >
@@ -61,17 +73,16 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
         >
           <span className="radar__id">{hypothesis.id}</span>
           <span className="radar__title">{hypothesis.title}</span>
-          <span className={`radar__weight${lead ? ' radar__weight--lead' : ''}`}>
-            {weightPercent(hypothesis.weight)}
-          </span>
-          <span className={`radar__delta radar__delta--${hypothesis.status === 'eliminated' ? 'down' : tone}`}>
-            {hypothesis.status === 'eliminated' ? 'вычеркнута' : weightDelta(hypothesis.weight, hypothesis.previous_weight)}
+          <span className={`radar__weight radar__weight--${tone}`}>{weightPercent(hypothesis.weight)}</span>
+          <span className={`radar__delta radar__delta--${tone === 'eliminated' ? 'down' : muted}`}>
+            {hypothesis.is_mutated && <span className="tag tag--new">NEW</span>}
+            {tone === 'eliminated' ? 'вычеркнута' : weightDelta(hypothesis.weight, hypothesis.previous_weight)}
           </span>
         </button>
         <div className="radar__bar" aria-hidden>
           <span
-            className={`radar__fill${lead ? ' radar__fill--lead' : ''}`}
-            style={{ width: `${Math.min(100, (hypothesis.weight / MAX_BAR) * 100)}%` }}
+            className={`radar__fill radar__fill--${tone}`}
+            style={{ width: `${Math.min(100, hypothesis.weight * 100)}%` }}
           />
         </div>
         {isOpen && (
@@ -79,9 +90,9 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
             <p>{hypothesis.description}</p>
             <div className="radar__meta">
               <span className="tag tag--dim">{SLICE_LABELS[hypothesis.slice]}</span>
+              <span className={`tag radar__tag--${tone}`}>{CONFIDENCE_TAG[tone]}</span>
+              {hypothesis.is_mutated && <span className="tag tag--new">NEW · из нового факта</span>}
               {hypothesis.profile_anchor && <span className="tag tag--dim">профиль: {hypothesis.profile_anchor}</span>}
-              {hypothesis.status === 'eliminated' && <span className="tag tag--warn">отсечена</span>}
-              {hypothesis.status === 'winner' && <span className="tag tag--good">выжила</span>}
             </div>
           </div>
         )}
@@ -105,6 +116,9 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
           <div className="radar__stats">
             <span>
               всего <b>{hypothesesCount}</b>
+            </span>
+            <span>
+              подтверждено <b>{confirmed.length}</b>
             </span>
             <span>
               живых <b>{active.length}</b>
@@ -140,15 +154,21 @@ export function RadarPanel({ swarm, hypothesesCount, probesUsed, defaultOpen = t
 
           <div className="radar__scroll">
             {mode === 'slices' ? (
-              groups.map((group) => (
-                <div key={group.slice} className="radar__group">
-                  <div className="radar__group-head">
-                    <span>{SLICE_SHORT[group.slice]}</span>
-                    <span className="radar__group-count">{group.items.length}</span>
+              groups.map((group) => {
+                const power = strength[group.slice]
+                return (
+                  <div key={group.slice} className="radar__group">
+                    <div className="radar__group-head">
+                      <span>{SLICE_SHORT[group.slice]}</span>
+                      <span className="radar__group-strength">
+                        {power.confirmed > 0 && <b>{power.confirmed} conf</b>}
+                        <span>макс {Math.round(power.maxConfidence * 100)}%</span>
+                      </span>
+                    </div>
+                    <ul className="radar__list">{group.items.map(row)}</ul>
                   </div>
-                  <ul className="radar__list">{group.items.map(row)}</ul>
-                </div>
-              ))
+                )
+              })
             ) : (
               <ul className="radar__list">{top.map(row)}</ul>
             )}

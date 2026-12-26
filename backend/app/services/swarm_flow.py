@@ -116,13 +116,20 @@ def apply_probe_answer(
         context, probe, answer, session.hypotheses_swarm, settings
     )
 
+    known_before = {h.id for h in session.hypotheses_swarm}
     swarm, updates = weight_engine.apply_verdicts(session.hypotheses_swarm, verdicts, count)
+
+    # Мутация роя: новый эмпирический факт в свободном ответе может родить до двух новых версий.
+    swarm, mutation_notes = info_gain_selector.apply_mutations(swarm, verdicts_output.mutated_hypotheses, answer)
+    mutated_ids = [h.id for h in swarm if h.id not in known_before]
+
     step = ProbeStep(
         step=probe.step,
         probe=probe,
         answer=answer,
         read=verdicts_output.read.strip(),
         weight_updates=updates,
+        mutated_ids=mutated_ids,
     )
     session.probes_history.append(step)
     if guard_notes:
@@ -130,6 +137,12 @@ def apply_probe_answer(
             session,
             "verdict_guard",
             "Правила карточек/развилки дочинили вердикты модели: " + "; ".join(guard_notes[:6]),
+        )
+    if mutated_ids:
+        store.touch(
+            session,
+            "swarm_mutated",
+            f"Мутация роя на зонде {probe.step}: " + "; ".join(mutation_notes[:4]),
         )
     probes_done = len(session.probes_history)
     session.hypotheses_swarm = swarm

@@ -1,4 +1,4 @@
-import type { SwarmSlice, Verdict } from '../types'
+import type { SwarmHypothesis, SwarmSlice, Verdict } from '../types'
 
 /** Человеческие подписи четырёх срезов — одни для радара, зондов и итога. */
 export const SLICE_ORDER: SwarmSlice[] = [
@@ -46,4 +46,56 @@ export function deltaTone(weight: number, previous: number): 'up' | 'down' | 'fl
   const diff = (weight - previous) * 100
   if (Math.abs(diff) < 0.05) return 'flat'
   return diff > 0 ? 'up' : 'down'
+}
+
+/** Порог «фактор подтверждён» — тот же, что в бэкенде (weight_engine.CONFIRMED_THRESHOLD). */
+export const CONFIDENCE_CONFIRMED = 0.68
+/** Порог отсечения — тот же, что в бэкенде (weight_engine.ELIMINATION_THRESHOLD). */
+export const CONFIDENCE_ELIMINATED = 0.15
+
+export type ConfidenceTone = 'confirmed' | 'active' | 'eliminated'
+
+/** Тон уверенности: зелёный confirmed, серый active, перечёркнутый eliminated. */
+export function confidenceTone(hypothesis: SwarmHypothesis): ConfidenceTone {
+  if (hypothesis.status === 'eliminated') return 'eliminated'
+  if (hypothesis.status === 'confirmed' || hypothesis.status === 'winner') return 'confirmed'
+  if (hypothesis.weight >= CONFIDENCE_CONFIRMED) return 'confirmed'
+  if (hypothesis.weight < CONFIDENCE_ELIMINATED) return 'eliminated'
+  return 'active'
+}
+
+export const CONFIDENCE_TAG: Record<ConfidenceTone, string> = {
+  confirmed: 'Confirmed',
+  active: 'Active',
+  eliminated: 'Eliminated',
+}
+
+export interface SliceStrength {
+  maxConfidence: number
+  confirmed: number
+  living: number
+}
+
+/**
+ * Сила среза: максимум уверенности и число подтверждённых факторов.
+ * Уверенности независимы, поэтому несколько срезов могут быть сильными одновременно.
+ */
+export function sliceStrength(swarm: SwarmHypothesis[]): Record<SwarmSlice, SliceStrength> {
+  const empty = (): SliceStrength => ({ maxConfidence: 0, confirmed: 0, living: 0 })
+  const result = Object.fromEntries(SLICE_ORDER.map((slice) => [slice, empty()])) as Record<SwarmSlice, SliceStrength>
+  for (const hypothesis of swarm) {
+    const bucket = result[hypothesis.slice]
+    if (!bucket || hypothesis.status === 'eliminated') continue
+    bucket.living += 1
+    bucket.maxConfidence = Math.max(bucket.maxConfidence, hypothesis.weight)
+    if (hypothesis.status === 'confirmed' || hypothesis.status === 'winner') bucket.confirmed += 1
+  }
+  return result
+}
+
+/** Все подтверждённые факторы, сильные первыми. */
+export function confirmedFactors(swarm: SwarmHypothesis[]): SwarmHypothesis[] {
+  return swarm
+    .filter((hypothesis) => hypothesis.status === 'confirmed' || hypothesis.status === 'winner')
+    .sort((a, b) => b.weight - a.weight)
 }

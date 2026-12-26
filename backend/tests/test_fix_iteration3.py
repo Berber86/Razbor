@@ -325,7 +325,8 @@ def test_agent5_prompt_carries_memory_quality_rules(client):
 # ───────────────────── 4. сквозная консолидация ─────────────────────
 
 
-def test_consolidation_without_challenges_sets_fifteen_percent(client):
+def test_consolidation_without_behavioural_gap_does_not_invent_contradiction(client):
+    """Рациональное уточнение без сопротивления и без признания «шагов нет» — не повод для C-записи."""
     session_id, snapshot = _diagnose(client)
     _dossier(client, session_id, snapshot)
     _react(client, session_id, "verdict", {"action": "hit"})
@@ -341,11 +342,9 @@ def test_consolidation_without_challenges_sets_fifteen_percent(client):
         change for change in response["consolidation"]["applied_diff"]
         if change["layer"] == "contradictions_and_defenses" and change["op"] == "add"
     ]
-    assert added, response["consolidation"]["applied_diff"]
+    assert added == [], response["consolidation"]["applied_diff"]
     contradictions = {item["id"]: item for item in response["profile"]["contradictions_and_defenses"]}
-    fresh = contradictions[added[0]["item_id"]]
-    assert fresh["resistance_level"] == pytest.approx(0.15)
-    assert "15%" in added[0]["text"]
+    assert contradictions["C1"]["resistance_level"] == pytest.approx(0.15)
 
 
 def test_consolidation_keeps_traits_abstract_and_facts_grounded(client):

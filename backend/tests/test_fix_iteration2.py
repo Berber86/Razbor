@@ -140,7 +140,8 @@ def test_agent4_prompts_demand_second_person_and_no_repeats(client):
         assert "EXCLUDED_HYPOTHESES" in system_prompt
     dossier_prompt = prompts.agent4_system_prompt("dossier")
     assert "не более одного раза на всё досье" in dossier_prompt
-    assert "Пять блоков — пять непересекающихся зон" in dossier_prompt
+    assert "Блоки — непересекающиеся зоны" in dossier_prompt
+    assert "БЛОКИ ЭТОЙ СЕССИИ" in dossier_prompt
     assert "только корневой структурный диагноз" in dossier_prompt.lower()
     assert "не лезь сюда с психологией" in dossier_prompt.lower()
     assert "не пересказывай финансовую и ресурсную часть" in dossier_prompt.lower()
@@ -164,7 +165,9 @@ def test_dossier_user_prompt_carries_new_rules(client):
 def test_mock_dossier_is_second_person(client):
     session_id, snapshot = _diagnose(client)
     blocks = _blocks(_dossier(client, session_id, snapshot))
-    assert set(blocks) == {"verdict", "reality_vs_strategy", "self_deception", "hidden_context", "leverage_action"}
+    assert {"verdict", "reality_vs_strategy", "leverage_action"} <= set(blocks)
+    assert len(blocks) <= 5
+    assert ("hidden_context" in blocks) != ("failure_modes" in blocks)
     for block_id, content in blocks.items():
         assert not THIRD_PERSON_RE.search(content), block_id
         assert SECOND_PERSON_RE.search(content), block_id

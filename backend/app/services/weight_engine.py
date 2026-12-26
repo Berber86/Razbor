@@ -1,30 +1,60 @@
-"""Детерминированный пересчёт весов роя.
+"""Детерминированный пересчёт уверенности роя — независимые вероятности.
 
-LLM не считает дроби: она отдаёт только дискретный вердикт, а множители, нормализацию,
-отсечение и условие остановки считает этот модуль. Поэтому воронка воспроизводима:
-один и тот же набор ответов всегда даёт один и тот же Top-3.
+LLM не считает дроби: она отдаёт только дискретный вердикт, а множители, log-odds,
+статусы, отсечение и условие остановки считает этот модуль. Поэтому воронка воспроизводима:
+один и тот же набор ответов всегда даёт один и тот же радар.
+
+Главное отличие архитектурного апгрейда 1/3: **сумма уверенностей больше не нормируется к 1.0**.
+Каждая гипотеза — отдельный фактор со своей вероятностью 0..1, поэтому объективно верные
+факты из «Реальности» и «Стратегии» не пожирают друг друга: несколько факторов могут быть
+подтверждены одновременно.
 """
 
 from __future__ import annotations
 
-from ..schemas import SwarmHypothesis, SwarmHypothesisDraft, Verdict, WeightUpdate
+import re
 
-# Вердикт → множитель веса. Контраст усилен фикс-итерацией 1:
-# нейтральный ответ ничего не двигает, а жёсткие сигналы реально переворачивают распределение.
+from ..schemas import MutatedHypothesisDraft, SwarmHypothesis, SwarmHypothesisDraft, Verdict, WeightUpdate
+
+# Вердикт → множитель шансов (odds). Контраст усилен: нейтральный ответ ничего не двигает,
+# жёсткое подтверждение реально выводит фактор в confirmed.
 VERDICT_MULTIPLIERS: dict[Verdict, float] = {
-    "refute_hard": 0.03,
-    "refute_soft": 0.25,
+    "refute_hard": 0.08,
+    "refute_soft": 0.35,
     "neutral": 1.0,
-    "support_soft": 2.5,
-    "support_hard": 5.5,
+    "support_soft": 2.4,
+    "support_hard": 5.0,
 }
 
-ELIMINATION_NUMERATOR = 0.25  # порог отсечения = 0.25 / hypotheses_count (8 → 0.031, 16 → 0.0156, 32 → 0.0078)
-MIN_ACTIVE_KEEP = 2  # предохранитель: минимум две живые гипотезы остаются всегда
-STRONG_LEADER = 0.55  # вес лидера, при котором пора останавливаться
-STRONG_TOP2 = 0.78  # суммарный вес двух лидеров
-MIN_ACTIVE_EXIT = 2  # осталось столько активных — цикл бессмысленен
-WINNERS_LIMIT = 3
+SUPPORT_VERDICTS: tuple[Verdict, ...] = ("support_soft", "support_hard")
+
+# Границы вероятности: внутри log-odds держим p подальше от 0 и 1, чтобы множители не залипали.
+ODDS_CLAMP_LOW = 0.02
+ODDS_CLAMP_HIGH = 0.98
+CONFIDENCE_FLOOR = 0.01
+CONFIDENCE_CEILING = 0.99
+
+# Статусы: ниже порога фактор опровергнут, выше — подтверждён.
+ELIMINATION_THRESHOLD = 0.15
+CONFIRMED_THRESHOLD = 0.68
+# Зона неопределённости: именно её ширина решает, пора ли останавливать воронку.
+UNCERTAIN_LOW = 0.25
+UNCERTAIN_HIGH = 0.67
+MAX_UNCERTAIN_TO_STOP = 2
+
+# Стартовая уверенность: initial_priority 1..10 → 0.25..0.60.
+PRIORITY_BASE = 0.20
+PRIORITY_STEP = 0.04
+INITIAL_CONFIDENCE_LOW = 0.25
+INITIAL_CONFIDENCE_HIGH = 0.60
+
+# Мутации роя: 0–2 гипотезы за шаг, стартовая уверенность 0.65..0.75, не больше 6 за сессию.
+MUTATION_START_CONFIDENCE = 0.65
+MUTATION_CONFIDENCE_STEP = 0.05
+MUTATIONS_PER_STEP = 2
+MUTATIONS_PER_SESSION = 6
+
+WINNERS_LIMIT: int | None = None
 
 
 def per_slice(count: int) -> int:
@@ -36,46 +66,75 @@ def probe_limits(count: int) -> tuple[int, int]:
     return (1, 3) if count == 8 else (2, 4)
 
 
-def elimination_threshold(count: int) -> float:
-    return ELIMINATION_NUMERATOR / count
+def clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
 
 
-def initial_weights(priorities: list[int]) -> list[float]:
-    """Приоритеты 1..10 → стартовые вероятности, нормированные к 1.0."""
-    clean = [max(1, min(10, p)) for p in priorities]
-    total = float(sum(clean)) or 1.0
-    return [p / total for p in clean]
+def initial_confidence(priority: int) -> float:
+    """Приоритет Агента 2 (1..10) → стартовая уверенность 0.25..0.60. Без нормировки."""
+    clean = max(1, min(10, priority))
+    return round(clamp(PRIORITY_BASE + clean * PRIORITY_STEP, INITIAL_CONFIDENCE_LOW, INITIAL_CONFIDENCE_HIGH), 6)
+
+
+def update_confidence(confidence: float, multiplier: float) -> float:
+    """Байесовский log-odds: odds *= multiplier, обратно в вероятность, clamp 0.01..0.99."""
+    p = clamp(confidence, ODDS_CLAMP_LOW, ODDS_CLAMP_HIGH)
+    odds = p / (1.0 - p)
+    new_odds = odds * multiplier
+    new_p = new_odds / (1.0 + new_odds)
+    return round(clamp(new_p, CONFIDENCE_FLOOR, CONFIDENCE_CEILING), 6)
+
+
+def status_for_confidence(confidence: float) -> str:
+    if confidence < ELIMINATION_THRESHOLD:
+        return "eliminated"
+    if confidence >= CONFIRMED_THRESHOLD:
+        return "confirmed"
+    return "active"
 
 
 def build_swarm(drafts: list[SwarmHypothesisDraft], count: int) -> list[SwarmHypothesis]:
-    """Присваивает id H01…HN, считает стартовые веса. Сумма весов = 1.0."""
-    weights = initial_weights([d.initial_priority for d in drafts])
+    """Присваивает id H01…HN и независимые стартовые уверенности. Сумма к 1.0 не приводится."""
     swarm: list[SwarmHypothesis] = []
-    for index, (draft, weight) in enumerate(zip(drafts, weights), start=1):
+    for index, draft in enumerate(drafts, start=1):
+        confidence = initial_confidence(draft.initial_priority)
         swarm.append(
             SwarmHypothesis(
                 id=f"H{index:02d}",
                 slice=draft.slice,
                 title=draft.title.strip(),
                 description=draft.description.strip(),
-                weight=round(weight, 6),
-                previous_weight=round(weight, 6),
-                status="active",
+                weight=confidence,
+                previous_weight=confidence,
+                status=status_for_confidence(confidence),
                 initial_priority=draft.initial_priority,
                 profile_anchor=draft.profile_anchor,
             )
         )
-    _normalize(swarm)
     return swarm
 
 
 def normalize_weights(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
-    _normalize(swarm)
+    """Совместимость со старыми сессиями: раньше веса нормировались к 1.0. Теперь не трогаем."""
     return swarm
 
 
 def active(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
+    """Только неподтверждённые живые гипотезы — зона неопределённости."""
     return [h for h in swarm if h.status == "active"]
+
+
+def living(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
+    return [h for h in swarm if h.status != "eliminated"]
+
+
+def confirmed(swarm: list[SwarmHypothesis]) -> list[SwarmHypothesis]:
+    """Все подтверждённые факторы, сильные первыми. Их может быть много и в разных срезах."""
+    return sorted(
+        (h for h in swarm if h.status in ("confirmed", "winner")),
+        key=lambda h: h.weight,
+        reverse=True,
+    )
 
 
 def sorted_by_weight(swarm: list[SwarmHypothesis], include_eliminated: bool = False) -> list[SwarmHypothesis]:
@@ -86,41 +145,44 @@ def sorted_by_weight(swarm: list[SwarmHypothesis], include_eliminated: bool = Fa
 def apply_verdicts(
     swarm: list[SwarmHypothesis],
     verdicts: dict[str, Verdict],
-    count: int,
+    count: int | None = None,
 ) -> tuple[list[SwarmHypothesis], list[WeightUpdate]]:
-    """Умножает веса по вердиктам, нормирует, отсекает слабых — и всё это детерминированно."""
+    """Независимо обновляет уверенность каждого фактора по log-odds.
+
+    ``count`` оставлен для совместимости с прежним API: порог отсечения больше не зависит
+    от размера роя — он абсолютный (``confidence < 0.15``).
+    """
     for hypothesis in swarm:
         hypothesis.previous_weight = hypothesis.weight
 
-    living = active(swarm)
-    known_ids = {h.id for h in living}
-    applied: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in known_ids}
+    known = {h.id for h in swarm}
+    applied = {hid: v for hid, v in verdicts.items() if hid in known}
+    before_status = {h.id: h.status for h in swarm}
 
-    for hypothesis in living:
-        multiplier = VERDICT_MULTIPLIERS[applied.get(hypothesis.id, "neutral")]
-        hypothesis.weight = hypothesis.weight * multiplier
-
-    _normalize(living)
-
-    threshold = elimination_threshold(count)
-    doomed = [h for h in living if h.weight < threshold]
-    # предохранитель: воронке всегда нужны минимум две живые версии, иначе сравнивать нечего
-    if living and len(living) - len(doomed) < MIN_ACTIVE_KEEP:
-        keep = {h.id for h in sorted(living, key=lambda h: h.weight, reverse=True)[:MIN_ACTIVE_KEEP]}
-        doomed = [h for h in doomed if h.id not in keep]
-
-    eliminated_ids = {h.id for h in doomed}
-    for hypothesis in doomed:
-        hypothesis.status = "eliminated"
-        hypothesis.weight = 0.0
-    if doomed:
-        _normalize([h for h in living if h.id not in eliminated_ids])
+    for hypothesis in swarm:
+        verdict = applied.get(hypothesis.id, "neutral")
+        was_eliminated = before_status[hypothesis.id] == "eliminated"
+        if was_eliminated and verdict not in SUPPORT_VERDICTS:
+            # вычеркнутая гипотеза не двигается и не обнуляется: её уверенность нужна для реабилитации
+            continue
+        hypothesis.weight = update_confidence(hypothesis.weight, VERDICT_MULTIPLIERS[verdict])
+        new_status = status_for_confidence(hypothesis.weight)
+        if hypothesis.is_mutated and verdict == "neutral" and before_status[hypothesis.id] == "active":
+            # мутация родилась из факта, но сама ещё не проверена: без сигнала не становится confirmed
+            new_status = "active"
+        hypothesis.status = new_status  # type: ignore[assignment]
 
     updates: list[WeightUpdate] = []
     for hypothesis in swarm:
-        if hypothesis.id not in known_ids:
-            continue
         verdict = applied.get(hypothesis.id, "neutral")
+        eliminated_now = hypothesis.status == "eliminated"
+        changed = (
+            hypothesis.previous_weight != hypothesis.weight
+            or before_status[hypothesis.id] != hypothesis.status
+        )
+        if not changed:
+            # уверенность и статус не сдвинулись — в лог шага не попадает
+            continue
         updates.append(
             WeightUpdate(
                 hypothesis_id=hypothesis.id,
@@ -128,11 +190,74 @@ def apply_verdicts(
                 multiplier=VERDICT_MULTIPLIERS[verdict],
                 weight_before=round(hypothesis.previous_weight, 6),
                 weight_after=round(hypothesis.weight, 6),
-                eliminated=hypothesis.id in eliminated_ids,
+                eliminated=eliminated_now,
             )
         )
     updates.sort(key=lambda u: u.weight_after, reverse=True)
     return swarm, updates
+
+
+def next_hypothesis_id(swarm: list[SwarmHypothesis]) -> str:
+    numbers = [int(h.id[1:]) for h in swarm if h.id[1:].isdigit()]
+    return f"H{(max(numbers) + 1 if numbers else 1):02d}"
+
+
+_TITLE_NOISE_RE = re.compile(r"[^0-9a-zа-яё]+")
+
+
+def _title_stems(title: str) -> set[str]:
+    return {word[:5] for word in _TITLE_NOISE_RE.sub(" ", title.lower()).split() if len(word) > 2}
+
+
+def add_mutations(
+    swarm: list[SwarmHypothesis],
+    drafts: list[MutatedHypothesisDraft],
+    count: int | None = None,
+) -> tuple[list[SwarmHypothesis], list[str]]:
+    """Добавляет 0–2 гипотезы, рождённые новым фактом. Возвращает рой и заметки для лога.
+
+    Дубли отбрасываются: мутация обязана объяснять новую картину, а не пересказывать старую версию.
+    """
+    if not drafts:
+        return swarm, []
+
+    existing = sum(1 for h in swarm if h.is_mutated)
+    room = max(0, MUTATIONS_PER_SESSION - existing)
+    if room <= 0:
+        return swarm, ["лимит мутаций за сессию исчерпан — новые версии не добавлены"]
+
+    notes: list[str] = []
+    taken = [_title_stems(h.title) for h in swarm]
+    added = 0
+    for draft in drafts[: min(MUTATIONS_PER_STEP, room)]:
+        stems = _title_stems(draft.title)
+        if len(stems) < 2:
+            notes.append(f"мутация «{draft.title[:40]}» отброшена: формулировка слишком короткая")
+            continue
+        if any(len(stems & other) >= 3 for other in taken):
+            notes.append(f"мутация «{draft.title[:40]}» отброшена: дублирует уже существующую версию")
+            continue
+        confidence = round(MUTATION_START_CONFIDENCE + MUTATION_CONFIDENCE_STEP * added, 6)
+        hypothesis = SwarmHypothesis(
+            id=next_hypothesis_id(swarm),
+            slice=draft.slice,
+            title=draft.title.strip()[:120],
+            description=draft.description.strip()[:600],
+            weight=confidence,
+            previous_weight=confidence,
+            status="active",  # новая версия ещё не проверена зондом: confirmed только после сигнала
+            initial_priority=8,
+            profile_anchor=None,
+            is_mutated=True,
+        )
+        swarm.append(hypothesis)
+        taken.append(stems)
+        added += 1
+        notes.append(
+            f"{hypothesis.id}: мутация под новый факт — «{hypothesis.title}» "
+            f"({hypothesis.slice}, старт {confidence * 100:.0f}%)"
+        )
+    return swarm, notes
 
 
 def stop_decision(
@@ -140,66 +265,42 @@ def stop_decision(
     probes_done: int,
     swarm: list[SwarmHypothesis],
 ) -> tuple[bool, str | None, str]:
-    """Пора ли заканчивать воронку. Возвращает (стоп, статус, причина)."""
+    """Пора ли заканчивать воронку. Возвращает (стоп, статус, причина).
+
+    Правило: минимум зондов пройден и в зоне неопределённости (0.25..0.67) осталось не больше
+    двух критических гипотез, при этом хотя бы один фактор уже подтверждён. Или достигнут максимум.
+    """
     min_probes, max_probes = probe_limits(count)
-    living = sorted_by_weight(swarm)
+    confirmed_now = confirmed(swarm)
+    uncertain = [h for h in active(swarm) if UNCERTAIN_LOW <= h.weight <= UNCERTAIN_HIGH]
+    alive = living(swarm)
 
     if probes_done >= max_probes:
-        return True, "max_probes_reached", f"Достигнут максимум зондов для роя из {count}: {max_probes}."
+        return True, "max_probes_reached", (
+            f"Достигнут максимум зондов для роя из {count}: {max_probes}. "
+            f"Подтверждено факторов: {len(confirmed_now)}, в зоне неопределённости осталось {len(uncertain)}."
+        )
 
     if probes_done < min_probes:
         return False, None, ""
 
-    if not living:
-        return True, "completed_early", "Активных гипотез не осталось: проверять больше нечего."
+    if not alive:
+        return True, "completed_early", "Все гипотезы отсечены: проверять больше нечего."
 
-    leader = living[0]
-    top2 = sum(h.weight for h in living[:2])
-    if leader.weight >= STRONG_LEADER:
+    if confirmed_now and len(uncertain) <= MAX_UNCERTAIN_TO_STOP:
         return (
             True,
             "completed_early",
-            f"Лидер {leader.id} набрал {leader.weight * 100:.0f}% — остальные версии не отыграют такой разрыв.",
+            f"Радар сошёлся: подтверждено {len(confirmed_now)} факторов, "
+            f"в зоне неопределённости осталось {len(uncertain)} — новые зонды не изменят картину.",
         )
-    if top2 >= STRONG_TOP2:
-        return (
-            True,
-            "completed_early",
-            f"Две верхние версии держат {top2 * 100:.0f}% массы — дальнейшее дробление ничего не даёт.",
-        )
-    if len(living) <= MIN_ACTIVE_EXIT:
-        return (
-            True,
-            "completed_early",
-            f"Осталось {len(living)} активных гипотез — воронка схлопнулась сама.",
-        )
+
     return False, None, ""
 
 
-def mark_winners(swarm: list[SwarmHypothesis], limit: int = WINNERS_LIMIT) -> list[str]:
-    """Переводит верх роя в статус winner и возвращает их id."""
-    # отсечённые не могут «победить» с нулевым весом — берём только живых
-    leaders = [h for h in sorted_by_weight(swarm) if h.status != "eliminated"][:limit]
-    for hypothesis in leaders:
-        if hypothesis.status == "active":
-            hypothesis.status = "winner"
+def mark_winners(swarm: list[SwarmHypothesis], limit: int | None = WINNERS_LIMIT) -> list[str]:
+    """Возвращает id всех подтверждённых факторов — без искусственного Top-3."""
+    leaders = confirmed(swarm)
+    if limit is not None:
+        leaders = leaders[:limit]
     return [h.id for h in leaders]
-
-
-def _normalize(swarm: list[SwarmHypothesis]) -> None:
-    living = [h for h in swarm if h.status == "active"]
-    total = sum(h.weight for h in living)
-    if total <= 0:
-        if not living:
-            return
-        share = 1.0 / len(living)
-        for hypothesis in living:
-            hypothesis.weight = round(share, 6)
-        return
-    for hypothesis in living:
-        hypothesis.weight = round(hypothesis.weight / total, 6)
-    # сумма активных весов обязана быть ровно 1.0: остаток округления отдаём лидеру
-    residual = round(1.0 - sum(h.weight for h in living), 6)
-    if residual:
-        heaviest = max(living, key=lambda h: h.weight)
-        heaviest.weight = round(heaviest.weight + residual, 6)

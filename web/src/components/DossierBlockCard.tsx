@@ -14,6 +14,7 @@ const BLOCK_KICKER: Record<string, string> = {
   reality_vs_strategy: 'реальность vs стратегия',
   self_deception: 'самообман',
   hidden_context: 'скрытый контекст',
+  failure_modes: 'риски срыва',
   leverage_action: 'рычаг',
 }
 

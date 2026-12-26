@@ -1,4 +1,11 @@
-import { SLICE_LABELS, VERDICT_LABELS, weightDelta, weightPercent } from '../lib/swarm-labels'
+import {
+  SLICE_LABELS,
+  SLICE_ORDER,
+  VERDICT_LABELS,
+  confirmedFactors,
+  weightDelta,
+  weightPercent,
+} from '../lib/swarm-labels'
 import type { DiagnosisSummary, ProbeStep, SwarmHypothesis } from '../types'
 
 interface Props {
@@ -16,17 +23,18 @@ const STATUS_LABEL: Record<DiagnosisSummary['status'], string> = {
 
 /**
  * Конечный экран Итерации 2 — «Итог отсечения»:
- * Top-3 выживших гипотез с весами, причина остановки и лог пройденных зондов.
- * Финального досье здесь нет — это Итерация 3.
+ * все подтверждённые факторы, сгруппированные по срезам, причина остановки и лог пройденных зондов.
+ * Уверенности независимы: подтверждённых факторов может быть несколько одновременно.
  */
 export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onReset }: Props) {
   const eliminated = swarm.filter((h) => h.status === 'eliminated').length
   const alive = swarm.length - eliminated
-
-  const winners = summary.winner_ids
-    .map((id) => swarm.find((h) => h.id === id))
-    .filter((h): h is SwarmHypothesis => Boolean(h))
-    .slice(0, 3)
+  const confirmed = confirmedFactors(swarm)
+  const groups = SLICE_ORDER.map((slice) => ({
+    slice,
+    items: confirmed.filter((hypothesis) => hypothesis.slice === slice),
+  })).filter((group) => group.items.length > 0)
+  const maxConfidence = confirmed[0]?.weight ?? 1
 
   return (
     <section className="screen screen--diagnosis">
@@ -50,40 +58,59 @@ export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onRes
           отсечено <b>{eliminated}</b>
         </span>
         <span>
-          в топе <b>{winners.length}</b>
+          подтверждено <b>{confirmed.length}</b>
         </span>
         <span>
           живых версий <b>{alive}</b>
         </span>
       </div>
 
-      <h2 className="diag__h2">Top-3 выживших</h2>
-      <ol className="diag__winners">
-        {winners.map((hypothesis, index) => (
-          <li key={hypothesis.id} className="diag__winner">
-            <span className="diag__rank">{String(index + 1).padStart(2, '0')}</span>
-            <div className="diag__winner-body">
-              <div className="diag__winner-head">
-                <h3>{hypothesis.title}</h3>
-                <span className="diag__weight">{weightPercent(hypothesis.weight)}</span>
-              </div>
-              <div className="diag__bar" aria-hidden>
-                <span style={{ width: `${Math.min(100, (hypothesis.weight / Math.max(winners[0]?.weight ?? 1, 0.01)) * 100)}%` }} />
-              </div>
-              <p>{hypothesis.description}</p>
-              <div className="tag-row">
-                <span className="tag tag--dim">{SLICE_LABELS[hypothesis.slice]}</span>
-                <span className="tag">{hypothesis.id}</span>
-                <span className={`delta delta--${hypothesis.weight >= hypothesis.previous_weight ? 'up' : 'down'}`}>
-                  {weightDelta(hypothesis.weight, hypothesis.previous_weight)} к прошлому шагу
-                </span>
-              </div>
-            </div>
-          </li>
-        ))}
-      </ol>
-
-      {winners.length < 3 && <p className="screen__lede">Выживших меньше трёх — воронка отсекла остальных.</p>}
+      <h2 className="diag__h2">Подтверждённые факторы</h2>
+      {groups.length > 0 ? (
+        <div className="diag__groups">
+          {groups.map((group) => (
+            <section key={group.slice} className="diag__group">
+              <h3 className="diag__group-head">
+                <span>{SLICE_LABELS[group.slice]}</span>
+                <span className="diag__group-count">{group.items.length} confirmed</span>
+              </h3>
+              <ol className="diag__winners">
+                {group.items.map((hypothesis) => (
+                  <li key={hypothesis.id} className="diag__winner">
+                    <span className="diag__rank">{hypothesis.id}</span>
+                    <div className="diag__winner-body">
+                      <div className="diag__winner-head">
+                        <h3>
+                          {hypothesis.title}
+                          {hypothesis.is_mutated && <span className="tag tag--new">NEW</span>}
+                        </h3>
+                        <span className="diag__weight">{weightPercent(hypothesis.weight)}</span>
+                      </div>
+                      <div className="diag__bar" aria-hidden>
+                        <span
+                          style={{ width: `${Math.min(100, (hypothesis.weight / Math.max(maxConfidence, 0.01)) * 100)}%` }}
+                        />
+                      </div>
+                      <p>{hypothesis.description}</p>
+                      <div className="tag-row">
+                        <span className="tag tag--dim">{SLICE_LABELS[hypothesis.slice]}</span>
+                        <span className="tag">{hypothesis.id}</span>
+                        <span className={`delta delta--${hypothesis.weight >= hypothesis.previous_weight ? 'up' : 'down'}`}>
+                          {weightDelta(hypothesis.weight, hypothesis.previous_weight)} к прошлому шагу
+                        </span>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <p className="screen__lede">
+          Подтверждённых факторов нет: уверенность верхних версий осталась в зоне неопределённости.
+        </p>
+      )}
 
       <h2 className="diag__h2">Лог зондов</h2>
       <ol className="diag__log">
@@ -94,6 +121,9 @@ export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onRes
               <div className="diag__log-head">
                 <span className="diag__log-step">зонд {step.step}</span>
                 <span className="tag tag--dim">{step.probe.probe_type === 'direct_fork' ? 'развилка' : 'карточки'}</span>
+                {step.mutated_ids && step.mutated_ids.length > 0 && (
+                  <span className="tag tag--new">мутация роя: {step.mutated_ids.join(', ')}</span>
+                )}
               </div>
               <p className="diag__log-q">{step.probe.question}</p>
               <p className="diag__log-a">
