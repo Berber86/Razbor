@@ -179,13 +179,20 @@ def test_consolidate_applies_patch_and_saves_profile(client):
     assert "added" in kinds or "reinforced" in kinds
 
     after = {item["id"]: item for item in response["profile"]["traits_and_cognitive"]}
-    assert len(after) == len(before) + 1
-    new_trait_id = next(item_id for item_id in after if item_id not in before)
-    assert after[new_trait_id]["confidence"] == pytest.approx(0.55)
-    assert after[new_trait_id]["evidence_count"] == 1
+    # Черты не дублируются: похожая формулировка усиливает существующую запись, а не создаёт новую.
+    trait_changes = [change for change in consolidation["applied_diff"] if change["layer"] == "traits_and_cognitive"]
+    assert trait_changes, "подтверждение вердикта должно отразиться на слое черт"
+    assert len(after) >= len(before)
+    for change in trait_changes:
+        if change["kind"] == "added":
+            assert after[change["item_id"]]["confidence"] == pytest.approx(0.55)
+            assert after[change["item_id"]]["evidence_count"] == 1
+        else:
+            assert after[change["item_id"]]["evidence_count"] >= 2
 
     contradiction = {item["id"]: item for item in response["profile"]["contradictions_and_defenses"]}["C1"]
-    assert contradiction["resistance_level"] == pytest.approx(0.50)
+    # 15% базы + 25 пунктов за один challenge с вердиктом resistance — считает бэкенд, не модель.
+    assert contradiction["resistance_level"] == pytest.approx(0.40)
     assert contradiction["evidence_count"] == 2
 
     stored = store.load_session(session_id)
@@ -534,4 +541,4 @@ def test_next_session_prompts_contain_new_memory(client):
     assert trait_label[:40] in swarm_prompt
     # усиленное противоречие тоже видно следующей сессии
     assert "C1" in swarm_prompt
-    assert "0.5" in swarm_prompt or '"resistance_level":0.5' in swarm_prompt.replace(" ", "")
+    assert '"resistance_level":0.4' in swarm_prompt.replace(" ", "")

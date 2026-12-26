@@ -187,7 +187,8 @@ promote_to_confirmed | reject` с `reason` у каждой. Профиль це�
 | `traits_and_cognitive` | `add` | `confidence = 0.55`, `evidence_count = 1` |
 | | `reinforce` | `min(0.98, old + (1 − old) × 0.25)`, `evidence_count + 1` |
 | | `weaken` | `max(0.10, old × 0.70)` |
-| `contradictions_and_defenses` | `add` / `reinforce` | `0.50` / `min(0.98, old + 0.15)`, `evidence_count + 1` |
+| `contradictions_and_defenses` | `add` | `resistance_level` по фактам сессии: `0.15` базово, `0.10` если «в точку» на `self_deception` |
+| | `reinforce` | `resistance_level = max(old, уровень по фактам сессии)`, `evidence_count + 1` |
 | | `resolve` | `status = resolved` (запись остаётся в профиле) |
 | `blind_spots` | `add` | `confidence = 0.30`, `status = latent` |
 | | `promote_to_confirmed` | только при `confidence ≥ 0.85`, иначе `status = testing` |
@@ -198,6 +199,20 @@ promote_to_confirmed | reject` с `reason` у каждой. Профиль це�
 `status: "cached"` и **не вызывает LLM**; с новыми реакциями или `force: true` слои восстанавливаются из
 `snapshot_before` (ручные правки и ранее созданные записи сохраняются), Агент 5 прогоняется на полном наборе
 сигналов, поэтому `evidence_count` не накручивается за одну и ту же сессию.
+
+Старые записи без поля `resistance_level` читаются как противоречие без споров — **15%**, а не 50%: цифра
+отражает факты сессии, а не стартовый оптимизм модели.
+
+Фильтры качества (детерминированные, до записи в профиль — `memory_flow.sanitize_patch`):
+
+* в `traits_and_cognitive` не попадают формулировки с предметной лексикой кейса («найм», «оффер», «проект»,
+  «партнёр», «вилка»…) — такая операция отбрасывается с предупреждением в `note` консолидации;
+* похожая черта не дублируется: `add` превращается в `reinforce` существующей записи;
+* черта, повторяющая формулировку факта из `life_nuances`, отбрасывается как дубль;
+* за сессию меняется не более 2 черт и добавляется не более 3 фактов;
+* факт «подушки нет / денег ноль / срока нет» из пропущенного параметра (`NOT_PROVIDED_BY_USER`)
+  отбрасывается, если пользователь сам не сказал это словами в запросе, свободном ответе или возражении;
+* противоречие, собранное из формулировки карточки зонда (а не из действий пользователя), не записывается.
 
 TTL: `expires_at` ставится по категории — health/энергия **+14 дней**, finance и career **+90**,
 relationships и obligations **+180**, иначе бессрочно. Просроченные факты не удаляются: они остаются в
@@ -277,7 +292,8 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
 2. `life_nuances` — обстоятельства и жёсткие ограничения (`id`, `category`, `fact`, `impact_weight`, `expires_at`,
    `verified_by_user`);
 3. `contradictions_and_defenses` — расхождения между словами и поведением (`declared`, `observed_pattern`,
-   `defense_mechanism`, `resistance_level`, `evidence_count`, `status`);
+   `defense_mechanism`, `resistance_level`, `evidence_count`, `status`); `resistance_level` меняется только кодом — ручная правка
+   доступна через PATCH профиля;
 4. `blind_spots` — латентные подозрения (`domain`, `hypothesis`, `confidence`, `status`).
 
 Файлов два: `data/user_profile.json` — seed демо-профиля, `data/user_profile_fresh.json` — память чистого листа
@@ -478,7 +494,9 @@ web/
 - устаревший факт уходит Агенту 1 отдельным блоком «Устаревшие факты», а не в общий профиль;
 - `consolidate` без досье → 409; повтор без новых реакций → `cached` и ноль вызовов LLM;
 - патч применяется операциями: `add` даёт `0.55`/`evidence_count 1`, `reinforce` — `0.6625`/`2`, `weaken` — `0.70×`;
-  противоречие `reinforce` — `+0.15`; `promote_to_confirmed` только при `confidence ≥ 0.85`;
+  `resistance_level` считает только бэкенд: `0.15` без споров, `+0.25` за каждый `challenge` с вердиктом
+  `resistance` и за каждую прямую реплику отрицания в зонде (потолок `0.95`), `0.10` если нажато «В точку»
+  на блоке `self_deception`; `promote_to_confirmed` только при `confidence ≥ 0.85`;
 - `force: true` пересобирает слои из `snapshot_before`: ручные правки (`source = user_edited`) и записи, созданные
   прошлым патчем, выживают, `evidence_count` не накручивается, удалённые id не воскресают;
 - TTL по категориям (14/90/180 дней), просроченный факт остаётся в профиле с `is_expired: true`;

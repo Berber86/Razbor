@@ -71,6 +71,7 @@ def consolidate(
     dossier: Dossier | None,
     reconsolidation: bool = False,
     settings: LLMSettings | None = None,
+    raw_query: str = "",
 ) -> tuple[MemoryPatch, LLMRunInfo]:
     """Извлекает патч памяти из завершённой сессии. Профиль не меняет."""
     model = _strict_patch_model()
@@ -84,6 +85,7 @@ def consolidate(
             diagnosis,
             dossier,
             reconsolidation=reconsolidation,
+            raw_query=raw_query,
         ),
         json_schema=model.model_json_schema(),
         schema_model=model,

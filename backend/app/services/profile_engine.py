@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .. import store
@@ -40,10 +41,40 @@ TRAIT_REINFORCE_FACTOR = 0.25
 TRAIT_WEAKEN_FACTOR = 0.70
 TRAIT_FLOOR = 0.10
 TRAIT_CEILING = 0.98
-CONTRADICTION_ADD_RESISTANCE = 0.50
-CONTRADICTION_STEP = 0.15
+# Сопротивление считает только код и только по фактам сессии, а не модель:
+# 15% — противоречие выявлено аналитически, без единого спора;
+# +25 пунктов — каждый challenge с вердиктом resistance и каждая прямая реплика отрицания в зонде;
+# 10% — человек сам признал противоречие («в точку» на блок self_deception).
+CONTRADICTION_BASE_RESISTANCE = 0.15
+CONTRADICTION_ACKNOWLEDGED_RESISTANCE = 0.10
+RESISTANCE_STEP = 0.25
+RESISTANCE_CEILING = 0.95
 BLIND_SPOT_ADD_CONFIDENCE = 0.30
 BLIND_SPOT_CONFIRMED_CONFIDENCE = 0.85
+
+
+@dataclass(frozen=True)
+class ResistanceEvidence:
+    """Реальные факты сопротивления из событий сессии.
+
+    ``challenges`` — реакции досье, которые Агент 4 квалифицировал как ``resistance``;
+    ``denials`` — прямые реплики отрицания в зондах («всё мимо», «дело не в этом»);
+    ``acknowledged`` — человек нажал «В точку» на блок ``self_deception``, то есть признал петлю.
+    """
+
+    challenges: int = 0
+    denials: int = 0
+    acknowledged: bool = False
+
+    @property
+    def signals(self) -> int:
+        return max(0, self.challenges) + max(0, self.denials)
+
+    def level(self) -> float:
+        """Детерминированный уровень сопротивления: без фантазий LLM и без роста от повторного apply."""
+        base = CONTRADICTION_ACKNOWLEDGED_RESISTANCE if self.acknowledged else CONTRADICTION_BASE_RESISTANCE
+        value = base + RESISTANCE_STEP * self.signals
+        return min(RESISTANCE_CEILING, round(value, 4))
 
 
 class ProfileEditRejected(ValueError):
@@ -258,7 +289,12 @@ def _apply_nuance_op(
 
 
 def _apply_contradiction_op(
-    profile: UserProfile, op: ContradictionOp, now: datetime, changes: list[AppliedChange], warnings: list[str]
+    profile: UserProfile,
+    op: ContradictionOp,
+    now: datetime,
+    changes: list[AppliedChange],
+    warnings: list[str],
+    evidence: ResistanceEvidence,
 ) -> None:
     if op.op == "add":
         contradiction = Contradiction(
@@ -266,7 +302,7 @@ def _apply_contradiction_op(
             declared=" ".join((op.declared or "").split())[:400],
             observed_pattern=" ".join((op.observed_pattern or "").split())[:600],
             defense_mechanism=" ".join((op.defense_mechanism or "").split())[:400],
-            resistance_level=CONTRADICTION_ADD_RESISTANCE,
+            resistance_level=evidence.level(),
             evidence_count=1,
             status="active",
             last_updated=now,
@@ -281,7 +317,9 @@ def _apply_contradiction_op(
                 text=(
                     f"Зафиксировано противоречие {contradiction.id}: «{contradiction.declared}» "
                     f"против «{contradiction.observed_pattern}» — сопротивление "
-                    f"{_pct(contradiction.resistance_level)}"
+                    f"{_pct(contradiction.resistance_level)} "
+                    f"(фактов сопротивления в сессии: {evidence.signals}"
+                    f"{', противоречие признано' if evidence.acknowledged else ''})"
                 ),
             )
         )
@@ -313,7 +351,8 @@ def _apply_contradiction_op(
         return
 
     before = contradiction.resistance_level
-    contradiction.resistance_level = min(0.98, round(before + CONTRADICTION_STEP, 4))
+    # Уровень не накручивается за повторный apply: берём максимум из накопленного и фактов сессии.
+    contradiction.resistance_level = max(round(before, 4), evidence.level())
     contradiction.evidence_count += 1
     contradiction.status = "active"
     contradiction.last_updated = now
@@ -325,7 +364,8 @@ def _apply_contradiction_op(
             kind="reinforced",
             text=(
                 f"Усилена защита {contradiction.id} («{contradiction.defense_mechanism}»): сопротивление "
-                f"{_pct(before)} → {_pct(contradiction.resistance_level)}, случаев {contradiction.evidence_count}"
+                f"{_pct(before)} → {_pct(contradiction.resistance_level)} "
+                f"(фактов сопротивления в сессии: {evidence.signals}), случаев {contradiction.evidence_count}"
             ),
         )
     )
@@ -402,9 +442,19 @@ def _add_tombstone(profile: UserProfile, layer: str, item_id: str, now: datetime
     profile.deleted_items.append(ProfileTombstone(layer=layer, item_id=item_id, at=now))
 
 
-def apply_patch(profile: UserProfile, patch: MemoryPatch, now: datetime | None = None) -> tuple[list[AppliedChange], list[str]]:
-    """Применяет патч к профилю in-place. Возвращает (что изменилось, предупреждения)."""
+def apply_patch(
+    profile: UserProfile,
+    patch: MemoryPatch,
+    now: datetime | None = None,
+    evidence: ResistanceEvidence | None = None,
+) -> tuple[list[AppliedChange], list[str]]:
+    """Применяет патч к профилю in-place. Возвращает (что изменилось, предупреждения).
+
+    ``evidence`` — факты сопротивления из файла сессии: их собирает код, не модель,
+    поэтому ``resistance_level`` нельзя «попросить» у LLM.
+    """
     moment = now or utc_now()
+    resistance = evidence or ResistanceEvidence()
     changes: list[AppliedChange] = []
     warnings: list[str] = []
 
@@ -413,7 +463,7 @@ def apply_patch(profile: UserProfile, patch: MemoryPatch, now: datetime | None =
     for op in patch.nuance_ops:
         _apply_nuance_op(profile, op, moment, changes, warnings)
     for op in patch.contradiction_ops:
-        _apply_contradiction_op(profile, op, moment, changes, warnings)
+        _apply_contradiction_op(profile, op, moment, changes, warnings, resistance)
     for op in patch.blind_spot_ops:
         _apply_blind_spot_op(profile, op, moment, changes, warnings)
 

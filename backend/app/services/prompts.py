@@ -554,8 +554,15 @@ def agent5_user_prompt(
     dossier: Dossier | None,
     reconsolidation: bool = False,
     today: datetime | None = None,
+    raw_query: str = "",
 ) -> str:
     today = today or datetime.now()
+    query_block = (
+        "## ЗАПРОС ПОЛЬЗОВАТЕЛЯ (ДОСЛОВНО)\n"
+        f"{raw_query.strip()[:1200]}\n\n"
+        if raw_query.strip()
+        else ""
+    )
     diagnosis_payload = (
         diagnosis.model_dump(mode="json")
         if diagnosis is not None
@@ -570,10 +577,16 @@ def agent5_user_prompt(
     return (
         "## РЕЖИМ\n\nmemory\n\n"
         f"{repeat_note}"
+        f"{query_block}"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
+        "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
+        f"{not_provided_payload(context)}\n\n"
+        "Пропуск калибровки нельзя консолидировать в факт: «подушки нет», «денег ноль», «срока нет» — "
+        "это фантом, а не наблюдение. Факт из пропуска возможен только тогда, когда пользователь сам "
+        "написал об этом словами в запросе или в свободных ответах.\n\n"
         "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
         f"{_swarm_full_payload(swarm)}\n\n"
         "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
@@ -585,8 +598,13 @@ def agent5_user_prompt(
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Только операции над памятью, без пересказа сессии. Существующие id используй, новые не плоди. "
-        "Реакция `resistance` усиливает противоречие, `model_miss` — обновляет факт. "
+        "Только операции над памятью, без пересказа сессии. Существующие id используй, новые не плоди: "
+        "не более 1–2 новых черт и 1–3 новых фактов за сессию. В `traits_and_cognitive` — только "
+        "кросс-ситуативные паттерны без предметной лексики кейса и без деталей одной ситуации; все "
+        "конкретные обстоятельства идут в `life_nuances`. `resistance_level` не указывай: его считает "
+        "бэкенд по фактам сессии (споры и прямые отрицания), а не модель. Противоречие добавляй только "
+        "из расхождения «декларируемая цель vs отсутствие шагов», а не из формулировки карточки зонда. "
+        "Реакция `resistance` подтверждает защиту, `model_miss` — обновляет факт. "
         "`hit` — подтверждение, а не повод для новой записи. Устаревшее не удаляй без прямого факта. "
         "Верни только JSON по схеме MemoryPatch."
     )

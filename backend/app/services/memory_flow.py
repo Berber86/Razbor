@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .. import store
 from ..schemas import (
     LifeNuance,
@@ -16,6 +18,7 @@ from ..schemas import (
     LLMRunInfo,
     LLMSettings,
     MemoryConsolidation,
+    MemoryPatch,
     NuanceCreateRequest,
     ProfileItemPatch,
     ProfileView,
@@ -40,6 +43,244 @@ PROFILE_LAYERS = (
     "contradictions_and_defenses",
     "blind_spots",
 )
+
+# ── детерминированные фильтры памяти: модель предлагает, код проверяет ──
+
+# Прямое отрицание в зондах: «всё мимо», «дело не в этом», «не согласен».
+DENIAL_RE = re.compile(
+    r"вс[её]\s+мимо|\bмимо\b|не\s+про\s+это|дело\s+не\s+в\s+этом|не\s+согласен|"
+    r"это\s+не\s+так|неправда|это\s+неверно|не\s+об\s+этом",
+    re.IGNORECASE,
+)
+
+# Предметная лексика кейса: в устойчивых чертах её быть не может.
+CASE_LEXICON = (
+    "найм",
+    "наём",
+    "оффер",
+    "продукт",
+    "проект",
+    "клиент",
+    "партн",
+    "зарплат",
+    "вилк",
+    "резюме",
+    "собес",
+    "реклам",
+    "стартап",
+    "компан",
+)
+
+# Утверждение отсутствия ресурса — самый частый фантом из пропущенной калибровки.
+ABSENCE_RE = re.compile(
+    r"(?:\bнет\b|\bнету\b|\bноль\b|\bнулев\w*|отсутств\w*)\s+(?:\w+\s+){0,2}?"
+    r"(?P<noun1>денег|деньги|подушк\w*|запас\w*|резерв\w*|ресурс\w*|доход\w*|срок\w*)"
+    r"|(?P<noun2>денег|деньги|подушк\w*|запас\w*|резерв\w*|ресурс\w*|доход\w*|срок\w*)"
+    r"\s+(?:\w+\s+){0,2}?(?:\bнет\b|\bноль\b|отсутств\w*)",
+    re.IGNORECASE,
+)
+
+MAX_TRAITS_PER_SESSION = 2
+MAX_TRAIT_OPS_PER_SESSION = 2
+MAX_NUANCES_PER_SESSION = 3
+STEM_OVERLAP_FOR_DUPLICATE = 2
+
+
+def _stems(text: str) -> set[str]:
+    """Грубые стемы для сравнения формулировок: первых пяти букв слова достаточно."""
+    words = re.findall(r"[a-zа-яё0-9]+", str(text).lower())
+    return {word[:5] for word in words if len(word) >= 4}
+
+
+def _has_case_vocabulary(text: str) -> str | None:
+    """Возвращает предметное слово кейса, если оно попало в формулировку черты."""
+    for token in re.findall(r"[a-zа-яё0-9]+", str(text).lower()):
+        for word in CASE_LEXICON:
+            if token.startswith(word):
+                return token
+    return None
+
+
+def _user_words(session: SessionFile) -> str:
+    """Только слова самого пользователя: запрос, свободные ответы в зондах, возражения."""
+    parts: list[str] = [session.raw_query or ""]
+    for step in session.probes_history:
+        parts.append(step.answer.free_text or "")
+    if session.dossier is not None:
+        for block in session.dossier.blocks:
+            for interaction in block.interactions:
+                parts.append(interaction.user_note or "")
+    return "\n".join(parts)
+
+
+def _asserts_absence(text: str) -> bool:
+    return bool(ABSENCE_RE.search(text))
+
+
+def _absence_supported_by_user(text: str, user_words: str) -> bool:
+    """Пользователь сам сказал, что этого нет? Только тогда «нет подушки» — факт, а не фантом."""
+    lowered = user_words.lower()
+    for match in ABSENCE_RE.finditer(text):
+        noun = (match.group("noun1") or match.group("noun2") or "").lower()[:5]
+        if not noun:
+            continue
+        pattern = re.compile(
+            rf"(?:нет|нету|ноль|нулев\w*|не\s+\w+|отсутств\w*)\W{{0,25}}{noun}|{noun}\w*\W{{0,25}}(?:нет|ноль|отсутств\w*)",
+            re.IGNORECASE,
+        )
+        if pattern.search(lowered):
+            return True
+    return False
+
+
+def resistance_evidence(session: SessionFile) -> profile_engine.ResistanceEvidence:
+    """Считает реальные факты сопротивления по событиям сессии, а не по мнению модели."""
+    challenges = 0
+    acknowledged = False
+    if session.dossier is not None:
+        for block in session.dossier.blocks:
+            if block.id == "self_deception" and block.feedback == "hit":
+                acknowledged = True
+            for interaction in block.interactions:
+                if interaction.type == "challenge" and interaction.mode == "resistance":
+                    challenges += 1
+    denials = 0
+    for step in session.probes_history:
+        answer = step.answer
+        text = (answer.free_text or "").strip()
+        if answer.nothing_fits or (text and DENIAL_RE.search(text)):
+            denials += 1
+    return profile_engine.ResistanceEvidence(
+        challenges=challenges,
+        denials=denials,
+        acknowledged=acknowledged,
+    )
+
+
+def sanitize_patch(
+    patch: MemoryPatch, session: SessionFile, base: UserProfile
+) -> tuple[MemoryPatch, list[str]]:
+    """Приводит патч модели к правилам памяти: лимиты, дедупликация и защита от фантомов.
+
+    Модель может предложить черту с предметной лексикой кейса, пять однотипных фактов или
+    «подушки нет» из пропущенной калибровки. Всё это отсекается здесь, до записи в профиль.
+    """
+    warnings: list[str] = []
+    user_words = _user_words(session)
+    existing_traits = list(base.traits_and_cognitive)
+
+    trait_ops = []
+    added_traits = 0
+    trait_ops_used = 0
+    reinforced: set[str] = set()
+    for op in patch.trait_ops:
+        if op.op != "add":
+            if op.op == "reinforce" and (not op.item_id or op.item_id in reinforced):
+                continue
+            if op.op == "reinforce" and trait_ops_used >= MAX_TRAIT_OPS_PER_SESSION:
+                warnings.append(
+                    f"усиление {op.item_id} не записано: за сессию меняем не более {MAX_TRAIT_OPS_PER_SESSION} черт"
+                )
+                continue
+            if op.item_id:
+                reinforced.add(op.item_id)
+            if op.op == "reinforce":
+                trait_ops_used += 1
+            trait_ops.append(op)
+            continue
+        label = (op.label or "").strip()
+        case_word = _has_case_vocabulary(label)
+        if case_word:
+            warnings.append(
+                f"черта «{label[:70]}» не записана: в устойчивой черте нет предметной лексики кейса ({case_word})"
+            )
+            continue
+        duplicated_fact = next(
+            (item.fact for item in base.life_nuances if len(_stems(label) & _stems(item.fact)) >= 3),
+            None,
+        )
+        if duplicated_fact:
+            warnings.append(
+                f"черта «{label[:70]}» не записана: она дублирует факт реальности «{duplicated_fact[:60]}»"
+            )
+            continue
+        related = max(existing_traits, key=lambda item: len(_stems(label) & _stems(item.label)), default=None)
+        if related is not None and len(_stems(label) & _stems(related.label)) >= STEM_OVERLAP_FOR_DUPLICATE:
+            if related.id not in reinforced and trait_ops_used < MAX_TRAIT_OPS_PER_SESSION:
+                reinforced.add(related.id)
+                trait_ops_used += 1
+                trait_ops.append(op.model_copy(update={"op": "reinforce", "item_id": related.id, "label": None}))
+            continue
+        if trait_ops_used >= MAX_TRAIT_OPS_PER_SESSION:
+            warnings.append(
+                f"черта «{label[:70]}» не записана: за сессию меняем не более {MAX_TRAIT_OPS_PER_SESSION} черт"
+            )
+            continue
+        if added_traits >= MAX_TRAITS_PER_SESSION:
+            warnings.append(f"черта «{label[:70]}» не записана: лимит {MAX_TRAITS_PER_SESSION} новых черты на сессию")
+            continue
+        added_traits += 1
+        trait_ops_used += 1
+        trait_ops.append(op)
+
+    patch_nuance_traits = [
+        op.label for op in trait_ops if op.op == "add" and op.label
+    ]
+    nuance_ops = []
+    added_nuances = 0
+    for op in patch.nuance_ops:
+        if op.op == "add":
+            fact = (op.fact or "").strip()
+            if added_nuances >= MAX_NUANCES_PER_SESSION:
+                warnings.append(f"факт «{fact[:70]}» не записан: лимит {MAX_NUANCES_PER_SESSION} новых нюансов на сессию")
+                continue
+            if _asserts_absence(fact) and not _absence_supported_by_user(fact, user_words):
+                warnings.append(
+                    f"факт «{fact[:70]}» не записан: это пропуск калибровки (NOT_PROVIDED_BY_USER), "
+                    "а не доказанный ноль"
+                )
+                continue
+            duplicated = next(
+                (label for label in patch_nuance_traits if len(_stems(fact) & _stems(label)) >= 3),
+                None,
+            )
+            if duplicated and not re.search(r"\d", fact):
+                warnings.append(
+                    f"факт «{fact[:70]}» не записан: он дублирует устойчивую черту, а не добавляет факт реальности"
+                )
+                continue
+            added_nuances += 1
+        nuance_ops.append(op)
+
+    option_labels = [
+        option.label
+        for step in session.probes_history
+        for option in step.probe.options
+    ]
+    contradiction_ops = []
+    for op in patch.contradiction_ops:
+        if op.op == "add":
+            text = f"{op.declared or ''} {op.observed_pattern or ''}"
+            copied = next(
+                (label for label in option_labels if len(_stems(text) & _stems(label)) >= 3),
+                None,
+            )
+            if copied:
+                warnings.append(
+                    f"противоречие не записано: оно собрано из формулировки карточки «{copied[:60]}», "
+                    "а не из действий пользователя"
+                )
+                continue
+        contradiction_ops.append(op)
+
+    cleaned = patch.model_copy(
+        update={
+            "trait_ops": trait_ops,
+            "nuance_ops": nuance_ops,
+            "contradiction_ops": contradiction_ops,
+        }
+    )
+    return cleaned, warnings
 
 CONTRADICTION_STATUSES = {"active", "resolved", "rejected_by_user"}
 BLIND_SPOT_STATUSES = {"latent", "testing", "confirmed", "rejected"}
@@ -108,8 +349,12 @@ def consolidate(
         session.dossier,
         reconsolidation=reconsolidation,
         settings=settings,
+        raw_query=session.raw_query,
     )
-    changes, warnings = profile_engine.apply_patch(base, patch)
+    evidence = resistance_evidence(session)
+    patch, filter_warnings = sanitize_patch(patch, session, base)
+    changes, warnings = profile_engine.apply_patch(base, patch, evidence=evidence)
+    warnings = filter_warnings + warnings
     if not changes and not warnings and patch.operations_count() == 0:
         warnings = ["Агент 5 не нашёл нового устойчивого знания: профиль не изменился."]
 

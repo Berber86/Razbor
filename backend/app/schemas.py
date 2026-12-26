@@ -203,7 +203,8 @@ class Contradiction(BaseModel):
     declared: str
     observed_pattern: str
     defense_mechanism: str
-    resistance_level: float = Field(default=0.35, ge=0.0, le=1.0)
+    # Легаси-записи без поля читаются как «противоречие без единого спора»: 15%, а не 50%.
+    resistance_level: float = Field(default=0.15, ge=0.0, le=1.0)
     evidence_count: int = Field(default=1, ge=0)
     status: ContradictionStatus = "active"
     last_updated: datetime | None = None
@@ -1075,6 +1076,9 @@ class NuanceOp(BaseModel):
 
 
 class ContradictionOp(BaseModel):
+    """Команда по противоречию. ``resistance_level`` модель не задаёт: уровень считает бэкенд
+    по фактам сессии, поэтому лишнее поле из ответа LLM просто игнорируется (extra="ignore")."""
+
     model_config = ConfigDict(extra="ignore")
 
     op: Literal["add", "reinforce", "resolve"]

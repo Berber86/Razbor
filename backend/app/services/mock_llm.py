@@ -1854,6 +1854,18 @@ def _best_match(text: str, items: list[dict[str, Any]], key: str) -> tuple[dict[
     return best, best_score
 
 
+# Устойчивые черты: без предметной лексики кейса и без деталей одной ситуации.
+ABSTRACT_TRAITS = {
+    "verdict": "Склонен удерживать решение в паузе, повышая требования к готовности вместо проверяемого шага",
+    "reality_vs_strategy": "Склонен планировать без расчёта запаса и обязательств, рассчитывая на будущий ресурс",
+    "self_deception": "Склонен объяснять паузу внешними обстоятельствами, не проверяя собственный вклад",
+    "hidden_context": "Склонен сохранять неопределённость, чтобы не вести разговор, который она откладывает",
+    "leverage_action": "Склонен менять тактику вместо правила, из-за чего ситуация возвращается в исходную точку",
+}
+MOCK_TRAIT_LIMIT = 2
+MOCK_NUANCE_LIMIT = 3
+
+
 def _memory_payload(user_prompt: str) -> dict[str, Any]:
     """Детерминированный патч: hit → reinforce, resistance → противоречие, новый факт → nuance."""
     profile = _extract_profile(user_prompt)
@@ -1878,9 +1890,6 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
         if block.get("feedback") != "hit":
             continue
         content = str(block.get("content_excerpt") or block.get("content") or "")
-        label = _first_sentence(content).strip("*# ").strip()
-        if not label:
-            continue
         match, score = _best_match(f"{block.get('title', '')} {content}", traits, "label")
         if match and score >= 3:
             if match.get("id") and match["id"] not in reinforced_traits:
@@ -1889,20 +1898,25 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
                     {
                         "op": "reinforce",
                         "item_id": match["id"],
-                        "reason": f"человек подтвердил блок `{block.get('id')}` — «в точку»",
+                        "label": None,
+                        "reason": f"пользователь подтвердил блок `{block.get('id')}` — «в точку»",
                     }
                 )
                 learnings.append(f"Подтвердился устойчивый паттерн: {str(match.get('label', ''))[:120]}.")
-        elif label not in added_traits:
-            added_traits.append(label)
-            trait_ops.append(
-                {
-                    "op": "add",
-                    "label": label[:180].rstrip(" .,:;"),
-                    "reason": f"формулировка блока `{block.get('id')}` подтверждена человеком как точная",
-                }
-            )
-            learnings.append(f"Новый устойчивый паттерн из досье: {label[:120]}.")
+            continue
+        # Новая черта — только кросс-ситуативная формулировка, без деталей этого кейса.
+        label = ABSTRACT_TRAITS.get(str(block.get("id")))
+        if not label or label in added_traits or len(added_traits) >= MOCK_TRAIT_LIMIT:
+            continue
+        added_traits.append(label)
+        trait_ops.append(
+            {
+                "op": "add",
+                "label": label,
+                "reason": f"блок `{block.get('id')}` подтверждён человеком, формулировка перенесена на уровень паттерна",
+            }
+        )
+        learnings.append(f"Новый устойчивый паттерн: {label[:120]}.")
 
     reinforced_contradictions: set[str] = set()
     new_fact_added = False
@@ -1932,8 +1946,11 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
                         {
                             "op": "add",
                             "declared": _strip_quotes(note)[:240] or "Возражение против вывода",
-                            "observed_pattern": (reply[:240] or "Позиция удерживалась без новых фактов").strip(),
-                            "defense_mechanism": "Сопротивление выводу: аргумент без проверяемого обстоятельства",
+                            "observed_pattern": (
+                                "За сессию ни одного проверяемого шага: только выборы вариантов и возражения "
+                                "без срока, суммы или решения"
+                            ),
+                            "defense_mechanism": "Спор вместо действия: аргумент без проверяемого обстоятельства",
                             "reason": f"на возражение по блоку `{block.get('id')}` стратег ответил resistance",
                         }
                     )
@@ -1969,6 +1986,36 @@ def _memory_payload(user_prompt: str) -> dict[str, Any]:
                     new_fact_added = True
                 if note:
                     learnings.append(f"Вывод скорректирован новым фактом: «{note[:110]}».")
+
+    # Аналитическое противоречие: пользователь спорит не с защитой, а с самой гипотезой петли.
+    # Сопротивления в сессии нет — уровень посчитает бэкенд по фактам (база 15%).
+    if not contradiction_ops:
+        self_deception_miss = next(
+            (
+                str(interaction.get("user_note") or "")
+                for block in blocks
+                if block.get("id") == "self_deception"
+                for interaction in (block.get("interactions") or [])
+                if isinstance(interaction, dict)
+                and interaction.get("type") == "challenge"
+                and interaction.get("mode") == "model_miss"
+            ),
+            "",
+        )
+        if self_deception_miss:
+            contradiction_ops.append(
+                {
+                    "op": "add",
+                    "declared": f"Причину видит вовне: {_strip_quotes(self_deception_miss)[:200]}",
+                    "observed_pattern": (
+                        "Ни одного проверяемого шага за сессию: в зондах выбираются варианты отсрочки, "
+                        "в возражении нет срока, суммы и решения"
+                    ),
+                    "defense_mechanism": "Объяснение вместо действия",
+                    "reason": "декларируемая внешняя причина расходится с отсутствием шагов в сессии",
+                }
+            )
+            learnings.append("Зафиксировано расхождение между объяснением причины и отсутствием шагов.")
 
     # Свободный текст зондов с числами — тоже факт реальности, если такого ещё нет.
     if not new_fact_added:
