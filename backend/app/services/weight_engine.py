@@ -155,7 +155,7 @@ def apply_verdicts(
     """Независимо обновляет уверенность каждого фактора по log-odds.
 
     ``count`` оставлен для совместимости с прежним API: порог отсечения больше не зависит
-    от размера роя — он абсолютный (``confidence < 0.15``).
+    от размера роя — он абсолютный (``confidence < 0.18``).
     """
     for hypothesis in swarm:
         hypothesis.previous_weight = hypothesis.weight
