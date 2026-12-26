@@ -24,9 +24,9 @@ logger = logging.getLogger("razbor")
 async def lifespan(_: FastAPI):
     config.ensure_dirs()
     logger.info(
-        "RAZBOR stage 01 | LLM mode=%s | profile=%s | sessions=%s",
+        "RAZBOR stage 04 | LLM mode=%s | profile_state=%s | sessions=%s",
         "mock" if config.use_mock_llm() else "live",
-        config.PROFILE_PATH,
+        config.profile_state_path(),
         config.SESSIONS_DIR,
     )
     yield

@@ -3410,3 +3410,627 @@ kbd {
     font-size: 10px;
   }
 }
+
+/* ─────────────────────────────────────────────────────────────
+   Итерация 4 · память: рентген профиля, синхронизация, TTL
+   ───────────────────────────────────────────────────────────── */
+
+.tag--danger {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.32);
+  background: var(--danger-dim);
+}
+
+.tag--good {
+  color: var(--accent);
+  border-color: rgba(85, 238, 180, 0.28);
+  background: var(--accent-dim);
+}
+
+.btn--danger {
+  color: var(--danger);
+}
+
+.btn--danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.45);
+  background: var(--danger-dim);
+}
+
+/* ── кнопка «рентген профиля» в шапке ── */
+.xray-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  color: var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.xray-button:hover {
+  border-color: rgba(125, 180, 255, 0.45);
+  color: var(--text);
+  background: rgba(125, 180, 255, 0.06);
+}
+
+.xray-button__icon {
+  color: var(--blue);
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* ── блок «Синхронизация с памятью» ── */
+.memsync {
+  margin-top: 26px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-left: 2px solid rgba(85, 238, 180, 0.5);
+  border-radius: var(--radius);
+  background: linear-gradient(120deg, rgba(85, 238, 180, 0.04), transparent 55%), var(--panel);
+}
+
+.memsync--busy {
+  border-left-color: var(--warn);
+}
+
+.memsync__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.memsync__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.memsync__icon {
+  color: var(--accent);
+  font-size: 16px;
+}
+
+.memsync__title h3 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.memsync__sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.memsync__status {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.memsync__learnings {
+  margin: 14px 0 0;
+  padding-left: 16px;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.memsync__learnings li::marker {
+  color: var(--accent);
+}
+
+.memsync__diff {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 7px;
+}
+
+.memsync__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  background: var(--bg-soft);
+}
+
+.memsync__badge {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.memsync__badge--new {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(85, 238, 180, 0.28);
+}
+
+.memsync__badge--up {
+  color: var(--blue);
+  background: rgba(125, 180, 255, 0.1);
+  border: 1px solid rgba(125, 180, 255, 0.25);
+}
+
+.memsync__badge--down {
+  color: var(--warn);
+  background: var(--warn-dim);
+  border: 1px solid rgba(240, 180, 85, 0.25);
+}
+
+.memsync__badge--warn {
+  color: var(--warn);
+  background: var(--warn-dim);
+  border: 1px solid rgba(240, 180, 85, 0.32);
+}
+
+.memsync__badge--ok {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(85, 238, 180, 0.28);
+}
+
+.memsync__badge--upd {
+  color: var(--dim);
+  border: 1px solid var(--line);
+}
+
+.memsync__badge--dim {
+  color: var(--faint);
+  border: 1px solid var(--line-soft);
+}
+
+.memsync__layer {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.memsync__text {
+  flex: 1 1 240px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.memsync__empty,
+.memsync__note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.memsync__note {
+  color: var(--faint);
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+}
+
+.memsync__error {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.memsync__actions {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.memsync__hint {
+  font-size: 10.5px;
+  color: var(--faint);
+  letter-spacing: 0.04em;
+}
+
+/* ── дровер «Рентген профиля» ── */
+.xray-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(3, 5, 7, 0.72);
+  backdrop-filter: blur(3px);
+}
+
+.xray {
+  width: min(720px, 100%);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-soft);
+  border-left: 1px solid var(--line);
+  box-shadow: -30px 0 60px rgba(0, 0, 0, 0.5);
+  animation: xray-in 0.22s ease;
+}
+
+@keyframes xray-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.xray__head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 24px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.xray__title {
+  margin: 6px 0 0;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+.xray__lede {
+  margin: 8px 0 0;
+  max-width: 46ch;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.xray__head-side {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.xray__close {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.xray__close:hover {
+  color: var(--text);
+  border-color: rgba(85, 238, 180, 0.4);
+}
+
+.xray__tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+
+.xray__tab {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border: none;
+  border-right: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--dim);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.xray__tab:last-child {
+  border-right: none;
+}
+
+.xray__tab:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.xray__tab--on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.xray__tab-label {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.xray__tab-hint {
+  font-size: 10px;
+  color: var(--faint);
+}
+
+.xray__tab-count {
+  font-size: 10px;
+  color: var(--accent);
+}
+
+.xray__flash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 24px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(85, 238, 180, 0.3);
+  border-radius: 2px;
+  background: var(--accent-dim);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.xray__flash--error {
+  border-color: rgba(255, 107, 107, 0.35);
+  background: var(--danger-dim);
+}
+
+.xray__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 24px 40px;
+}
+
+.xray__list {
+  display: grid;
+  gap: 12px;
+}
+
+.xray__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.xray__count {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.xray__hint {
+  font-size: 10.5px;
+  color: var(--faint);
+  max-width: 42ch;
+}
+
+.xray__empty {
+  margin: 8px 0;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.xray-card {
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  display: grid;
+  gap: 9px;
+}
+
+.xray-card--stale {
+  border-color: rgba(240, 180, 85, 0.35);
+  background: linear-gradient(90deg, rgba(240, 180, 85, 0.05), transparent 60%), var(--panel);
+}
+
+.xray-card--muted {
+  opacity: 0.66;
+}
+
+.xray-card__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.xray-card__id {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+}
+
+.xray-card__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.xray-card__defense {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.xray-card__actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 9px;
+}
+
+.xray__new {
+  display: grid;
+  gap: 10px;
+  padding: 14px 15px;
+  border: 1px dashed rgba(85, 238, 180, 0.35);
+  border-radius: var(--radius);
+  background: rgba(85, 238, 180, 0.03);
+}
+
+.xray__new-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.xray__field {
+  display: grid;
+  gap: 4px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.xray__field--narrow input {
+  width: 90px;
+}
+
+.xray__field--inline {
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 11px;
+}
+
+.xray__field select,
+.xray__field input,
+.xray__textarea {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.xray__field select:focus,
+.xray__field input:focus,
+.xray__textarea:focus {
+  border-color: rgba(85, 238, 180, 0.45);
+}
+
+.xray__textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.5;
+  font-family: var(--mono);
+}
+
+.xray__edit {
+  display: grid;
+  gap: 8px;
+}
+
+.xray__edit-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.xray-bar {
+  position: relative;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.xray-bar__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, rgba(85, 238, 180, 0.5), rgba(85, 238, 180, 0.22));
+}
+
+.xray-bar--warn .xray-bar__fill {
+  background: linear-gradient(90deg, rgba(240, 180, 85, 0.5), rgba(240, 180, 85, 0.2));
+}
+
+.xray-bar__label {
+  position: relative;
+  display: block;
+  padding: 2px 8px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text);
+}
+
+.xray-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.xray-split__label {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 4px;
+}
+
+.xray-split > div:last-child .xray-card__text {
+  color: var(--warn);
+}
+
+.xray__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.xray__foot-note {
+  font-size: 10.5px;
+  color: var(--faint);
+  max-width: 52ch;
+}
+
+@media (max-width: 900px) {
+  .xray {
+    width: 100%;
+  }
+
+  .xray__tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .xray__tab:nth-child(2) {
+    border-right: none;
+  }
+
+  .xray-split {
+    grid-template-columns: 1fr;
+  }
+}

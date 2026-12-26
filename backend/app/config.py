@@ -21,7 +21,19 @@ def _path_env(name: str, default: Path) -> Path:
 
 
 DATA_DIR = _path_env("RAZBOR_DATA_DIR", BASE_DIR / "data")
+# Исходный профиль из репозитория: на serverless он только для чтения и служит seed-файлом.
 PROFILE_PATH = DATA_DIR / "user_profile.json"
+
+
+def _default_profile_state() -> Path:
+    """Где живёт изменяемый профиль. На Vercel корень проекта read-only — копируем seed в /tmp."""
+    if os.getenv("VERCEL") and not os.getenv("RAZBOR_PROFILE_STATE_PATH"):
+        return Path(tempfile.gettempdir()) / "razbor" / "user_profile.json"
+    return PROFILE_PATH
+
+
+# Профиль стал изменяемым (Итерация 4): Агент 5 и «Рентген профиля» пишут именно сюда.
+PROFILE_STATE_PATH = _path_env("RAZBOR_PROFILE_STATE_PATH", _default_profile_state())
 
 # Где лежат пошаговые логи сессий. На Vercel корень проекта только для чтения,
 # пишем в /tmp (единственный writable-каталог функции); путь можно переопределить.
@@ -40,6 +52,9 @@ AGENT3_PROMPT_FILE = PROMPTS_DIR / "info_gain_selector.md"
 AGENT4_PROMPT_FILE = PROMPTS_DIR / "tough_strategist.md"
 AGENT4_DEEP_DIVE_FILE = PROMPTS_DIR / "tough_strategist_deep_dive.md"
 AGENT4_CHALLENGE_FILE = PROMPTS_DIR / "tough_strategist_challenge.md"
+
+# Итерация 4: Агент 5 (Memory_Consolidator) — один вызов с коротким патчем на выходе.
+AGENT5_PROMPT_FILE = PROMPTS_DIR / "memory_consolidator.md"
 
 # Итерация 2: размеры роя и границы цикла зондов.
 HYPOTHESES_COUNTS: tuple[int, ...] = (8, 16, 32)
@@ -86,6 +101,21 @@ def agent4_max_tokens() -> int:
     return int(os.getenv("LLM_AGENT4_MAX_TOKENS", "8000"))
 
 
+def agent5_timeout_seconds() -> float:
+    """Агент 5 отдаёт компактный патч: 70 с хватает с запасом, два вызова с ретраем — 140 < 180."""
+    return float(os.getenv("LLM_AGENT5_TIMEOUT_SECONDS", "70"))
+
+
+def agent5_max_tokens() -> int:
+    """Патч памяти — это список операций, а не текст: 3000 токенов с большим запасом."""
+    return int(os.getenv("LLM_AGENT5_MAX_TOKENS", "3000"))
+
+
+def profile_state_path() -> Path:
+    """Путь изменяемого профиля (читается на каждый вызов: тесты подменяют его в рантайме)."""
+    return PROFILE_STATE_PATH
+
+
 def llm_model_label() -> str:
     """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
     if use_mock_llm():
@@ -99,3 +129,4 @@ def llm_model_label() -> str:
 
 def ensure_dirs() -> None:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    profile_state_path().parent.mkdir(parents=True, exist_ok=True)

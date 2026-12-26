@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, status
@@ -15,8 +16,14 @@ from .schemas import (
     DossierGenerateRequest,
     DossierReactRequest,
     DossierResponse,
+    MemoryConsolidateRequest,
+    MemoryConsolidateResponse,
+    NuanceCreateRequest,
     ProbeRequest,
     ProbeResponse,
+    ProfileItemPatch,
+    ProfileItemResponse,
+    ProfileView,
     SessionFile,
     StartSessionRequest,
     StartSessionResponse,
@@ -31,6 +38,9 @@ from .services import (
     dossier_generator,
     info_gain_selector,
     llm_client,
+    memory_consolidator,
+    memory_flow,
+    profile_engine,
     providers,
     swarm_flow,
     swarm_generator,
@@ -85,6 +95,7 @@ def _llm_errors():
         swarm_generator.Agent2ContractError,
         info_gain_selector.Agent3ContractError,
         dossier_generator.Agent4ContractError,
+        memory_consolidator.Agent5ContractError,
     ) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -134,7 +145,13 @@ def health() -> dict:
         "sessions_dir": str(config.SESSIONS_DIR),
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
         "dossier_block_ids": list(DOSSIER_BLOCK_IDS),
-        "stage": "03_dossier",
+        "memory_layers": list(memory_flow.PROFILE_LAYERS),
+        "profile_state_path": str(store.profile_state_path()),
+        "profile_state_writable": os.access(store.profile_state_path().parent, os.W_OK)
+        if store.profile_state_path().parent.exists()
+        else False,
+        "agent5_timeout_seconds": config.agent5_timeout_seconds(),
+        "stage": "04_memory",
     }
 
 
@@ -475,7 +492,72 @@ def list_sessions(limit: int = 20) -> dict:
     return {"items": store.list_sessions(limit=max(1, min(limit, 100)))}
 
 
-@router.get("/profile")
-def get_profile() -> dict:
+@router.get("/profile", response_model=ProfileView)
+def get_profile() -> ProfileView:
+    """Все четыре слоя памяти для «Рентгена профиля». TTL считается на момент ответа."""
     profile = _load_profile_or_500()
-    return profile.model_dump(mode="json")
+    return ProfileView.from_profile(profile)
+
+
+@router.post("/profile/nuances", response_model=ProfileItemResponse, tags=["memory"])
+def create_profile_nuance(payload: NuanceCreateRequest) -> ProfileItemResponse:
+    """Ручное добавление жизненного нюанса: сразу verified_by_user, TTL по категории или вручную."""
+    view, nuance = memory_flow.create_nuance(payload)
+    return ProfileItemResponse(
+        profile=view,
+        item_id=nuance.id,
+        layer="life_nuances",
+        message=f"Факт {nuance.id} добавлен, актуален до {nuance.expires_at.date().isoformat()}",
+    )
+
+
+@router.patch("/profile/{layer}/{item_id}", response_model=ProfileItemResponse, tags=["memory"])
+def patch_profile_item(layer: str, item_id: str, payload: ProfileItemPatch) -> ProfileItemResponse:
+    """Ручное редактирование записи: текст, вес, уверенность, статус, продление TTL."""
+    try:
+        view, changed_id = memory_flow.patch_item(layer, item_id, payload)
+    except memory_flow.ProfileItemNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except profile_engine.ProfileEditRejected as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(exc), "errors": []},
+        ) from exc
+    return ProfileItemResponse(profile=view, item_id=changed_id, layer=layer, message="Изменения сохранены")
+
+
+@router.delete("/profile/{layer}/{item_id}", response_model=ProfileItemResponse, tags=["memory"])
+def delete_profile_item(layer: str, item_id: str) -> ProfileItemResponse:
+    """Удаление записи любого слоя. Оставляем след, чтобы повторная консолидация её не воскресила."""
+    try:
+        view = memory_flow.delete_item(layer, item_id)
+    except memory_flow.ProfileItemNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ProfileItemResponse(profile=view, item_id=item_id, layer=layer, message="Запись удалена")
+
+
+@router.post(
+    "/session/{session_id}/memory/consolidate",
+    response_model=MemoryConsolidateResponse,
+    tags=["memory"],
+)
+def consolidate_memory(session_id: str, payload: MemoryConsolidateRequest) -> MemoryConsolidateResponse:
+    """Агент 5: патч памяти по завершённой сессии. Повтор без новых реакций отдаётся из кэша."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, profile, consolidation, runs, cached = memory_flow.consolidate(
+                session, profile, force=payload.force, settings=payload.llm
+            )
+    except memory_flow.MemoryNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    return MemoryConsolidateResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        consolidation=consolidation,
+        profile=ProfileView.from_profile(profile),
+        llm=runs,
+    )

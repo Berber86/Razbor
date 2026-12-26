@@ -123,7 +123,11 @@ USE_MOCK_LLM=false
 | `POST` | `/api/session/{id}/dossier/block/{block_id}/react` | `{ "action": "hit"\|"deep_dive"\|"challenge", "user_note"? }` → блок с реакцией и тредом уточнений |
 | `GET` | `/api/session/{id}` | прочитать сохранённую сессию |
 | `GET` | `/api/sessions` | последние сессии |
-| `GET` | `/api/profile` | профиль (только чтение) |
+| `POST` | `/api/session/{id}/memory/consolidate` | `{ "force"?: bool, "llm"?, "session_snapshot"? }` → `applied_diff`, `learnings_summary`, обновлённый профиль |
+| `GET` | `/api/profile` | профиль целиком: 4 слоя + `is_expired` у фактов |
+| `POST` | `/api/profile/nuances` | `{ "category", "fact", "impact_weight"?, "ttl_days"?, "expires_at"? }` → новый факт с `verified_by_user: true` и авто-TTL |
+| `PATCH` | `/api/profile/{layer}/{item_id}` | правка текста/факта, `confidence`, `status`, `extend_ttl` — с валидацией полей по слою |
+| `DELETE` | `/api/profile/{layer}/{item_id}` | удаление записи (tombstone: id больше не выдаётся) |
 
 `selected_chips` — словарь `group_id → [option_id, ...]`. Для группы в режиме `single` допускается только один id.
 Неизвестные группы/опции, лишние выборы в single-choice и посторонние `optional_questions` возвращают **422** с
@@ -144,6 +148,33 @@ USE_MOCK_LLM=false
 `resistance | model_miss`). `hit` не вызывает LLM. Повторный `/dossier/generate` на готовом досье возвращает
 его из кэша (`cached: true`) и не тратит токены. Коды: **409** до итога диагностики и до генерации досье,
 **404** неизвестный блок, **422** пустое возражение, **502** ошибка контракта модели.
+
+Память (Итерация 4). Агент 5 вызывается на завершённой сессии (обязательно есть досье) и возвращает **только патч** —
+список операций `add | reinforce | weaken | update_fact | refresh_ttl | archive | remove | resolve |
+promote_to_confirmed | reject` с `reason` у каждой. Профиль целиком модель не отдаёт никогда: слои меняет код
+(`profile_engine.apply_patch`), поэтому `confidence` и `resistance_level` пересчитываются детерминированно:
+
+| слой | операция | математика |
+|---|---|---|
+| `traits_and_cognitive` | `add` | `confidence = 0.55`, `evidence_count = 1` |
+| | `reinforce` | `min(0.98, old + (1 − old) × 0.25)`, `evidence_count + 1` |
+| | `weaken` | `max(0.10, old × 0.70)` |
+| `contradictions_and_defenses` | `add` / `reinforce` | `0.50` / `min(0.98, old + 0.15)`, `evidence_count + 1` |
+| | `resolve` | `status = resolved` (запись остаётся в профиле) |
+| `blind_spots` | `add` | `confidence = 0.30`, `status = latent` |
+| | `promote_to_confirmed` | только при `confidence ≥ 0.85`, иначе `status = testing` |
+| | `reject` | `status = rejected` |
+
+Идемпотентность: в файл сессии пишется `memory_consolidation` (`status`, `snapshot_before`,
+`last_applied_patch`, `synced_interactions_count`, `timestamp`). Повторный вызов без новых реакций отвечает
+`status: "cached"` и **не вызывает LLM**; с новыми реакциями или `force: true` слои восстанавливаются из
+`snapshot_before` (ручные правки и ранее созданные записи сохраняются), Агент 5 прогоняется на полном наборе
+сигналов, поэтому `evidence_count` не накручивается за одну и ту же сессию.
+
+TTL: `expires_at` ставится по категории — health/энергия **+14 дней**, finance и career **+90**,
+relationships и obligations **+180**, иначе бессрочно. Просроченные факты не удаляются: они остаются в
+`life_nuances` с `is_expired: true` и уходят Агенту 1 отдельным блоком «Устаревшие факты (требуют перепроверки
+при релевантности)» — то есть агент обязан спросить о них заново, а не опираться как на данность.
 
 `session_snapshot` — необязательный снимок состояния сессии (то, что вернул `/start`). Нужен только на
 serverless, где между запросами нет общего диска: если файла сессии нет, шаг восстанавливается из снимка и в
@@ -205,14 +236,21 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
 
 ## Данные
 
-### Профиль — `data/user_profile.json` (read-only)
+### Профиль — `data/user_profile.json` (изменяемый)
 
 Четыре слоя, ровно как в ТЗ:
 
-1. `traits_and_cognitive` — устойчивые черты и когнитивные паттерны (`id`, `label`, `confidence`);
-2. `life_nuances` — обстоятельства и жёсткие ограничения (`id`, `category`, `fact`, `impact_weight`, `expires_at`);
-3. `contradictions_and_defenses` — расхождения между словами и поведением (`declared`, `observed_pattern`, `defense_mechanism`);
-4. `blind_spots` — латентные подозрения (`domain`, `note`).
+1. `traits_and_cognitive` — устойчивые черты и когнитивные паттерны (`id`, `label`, `confidence`, `evidence_count`, `source`);
+2. `life_nuances` — обстоятельства и жёсткие ограничения (`id`, `category`, `fact`, `impact_weight`, `expires_at`,
+   `verified_by_user`);
+3. `contradictions_and_defenses` — расхождения между словами и поведением (`declared`, `observed_pattern`,
+   `defense_mechanism`, `resistance_level`, `evidence_count`, `status`);
+4. `blind_spots` — латентные подозрения (`domain`, `hypothesis`, `confidence`, `status`).
+
+Файл в репозитории — **seed**; менять его можно только через API (`/api/profile/...` и консолидацию) либо вручную
+через «Рентген профиля». Путь изменяемой копии задаётся `RAZBOR_PROFILE_STATE_PATH` (на Vercel это копия в `/tmp`,
+локально — сам `data/user_profile.json`). Новые поля (`evidence_count`, `expires_at`, `status`, `deleted_items`)
+подставляются дефолтами при чтении, поэтому профиль старой схемы читается без ручной миграции.
 
 В тестовых данных есть **истёкший факт** (оффер сгорел в августе): агент обязан помечать его `stale` и перепроверять, а не
 использовать как данность. Это же поведение проверяется тестом.
@@ -220,8 +258,10 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
 ### Лог сессии — `data/sessions/{session_id}.json`
 
 Пишется пошагово: `raw_query` → `initial_extraction` → `calibration_schema` → `calibration_answers` →
-`final_context_payload`, плюс `llm` (режим/модель/латентность) и `events` (журнал шагов: создание, вызов агента,
-срабатывания guard'а профиля, пропуск калибровки, сборка payload'а). Запись атомарная (tmp + replace).
+`final_context_payload`, `hypotheses_swarm`, `probes_history`, `diagnosis_summary`, `dossier` (с реакциями) и
+`memory_consolidation` (снимок профиля до патча, сам патч, `applied_diff`, `learnings_summary`,
+`synced_interactions_count`). Плюс `llm` (режим/модель/латентность) и `events` (журнал шагов: создание, вызов агента,
+срабатывания guard'а профиля, пропуск калибровки, сборка payload'а, консолидация памяти). Запись атомарная (tmp + replace).
 
 Пример реального прогона: [`examples/sample_session.json`](examples/sample_session.json).
 
@@ -256,6 +296,18 @@ curl -s -X POST "localhost:8000/api/session/$SID/calibrate" -H 'Content-Type: ap
    блоком), `[оспорить]` (поле «в чём промах или возражение» → ответ стратега в треде; при `model_miss` блок
    переписывается и помечается «блок обновлён»). Над досье — свёрнутый аккордеон «шаг 2 · итог отсечения»
    (Top-3 + лог зондов), справа остаётся «Радар гипотез», внизу — `Новая сессия`.
+7. **Синхронизация с памятью** — под досье: зелёный блок «что система запомнила» с цветными бейджами
+   (`+ новый нюанс`, `↑ усилен паттерн`, `⚡ зафиксировано противоречие`, `✓ слепое пятно подтверждено/отвергнуто`),
+   2–4 пули `learnings_summary`, счётчик учтённых реакций и кнопка `Обновить память с учётом реакций`. Синк
+   запускается автоматически сразу после генерации досье; если после этого появились новые `hit`/`challenge`, над
+   кнопкой висит бейдж «новых реакций: N», а перед `Новая сессия` память догоняется молча.
+8. **Рентген профиля** — кнопка `◉ рентген профиля` в шапке (рядом с `Рой: 8/16/32`) открывает дровер с четырьмя
+   вкладками: «Моя реальность» (нуансы с бейджами категории/важности/`устарел — проверьте`, кнопки
+   `Добавить факт`, `Редактировать`, `Подтвердить актуальность`, `Удалить`), «Паттерны и черты» (прогресс-бар
+   уверенности в %, `evidence_count`, `Редактировать`, `Не про меня`, `Удалить`), «Противоречия и защиты»
+   (декларирует vs делает на самом деле, защитный механизм, шкала `resistance_level`, `Отметить решённым`,
+   `Ошибочный вывод`), «Слепые зоны» (`latent/testing/confirmed/rejected`, `Подтвердить`, `Отклонить`, `Удалить`).
+   Любая правка сразу уходит в профиль и переживает следующие сессии.
 
 В шапке — кнопка настроек LLM (`⚿ Hydra AI / grok-4.7`): провайдер по каталогу CAD, модель (список + ручной ввод),
 API-ключ с показом/очисткой. Ключи хранятся в localStorage, точка у кнопки показывает, есть ли ключ в браузере
@@ -279,13 +331,16 @@ backend/app/
     swarm_flow.py         # оркестрация /swarm/init и /probe, снапшоты, события
     dossier_generator.py  # Агент 4: досье, углубление блока, кросс-экзамен
     dossier_flow.py       # оркестрация /dossier/generate и /dossier/block/{id}/react
+    profile_engine.py     # TTL, применение патча к 4 слоям, пересборка из snapshot_before
+    memory_consolidator.py# Агент 5: вызов модели и строгая валидация MemoryPatch
+    memory_flow.py        # оркестрация /memory/consolidate и CRUD профиля
     providers.py          # каталог провайдеров, разрешение ключа (env-fallback, чистка $$)
     llm_client.py         # OpenAI-совместимый вызов, форматы, ошибки, redaction
     mock_llm.py           # детерминированный мок-анализ запроса и профиля
     prompts.py            # system + user prompt, JSON Schema из Pydantic
     context_gap_analyzer.py  # Агент 1 + guard профиля + санитайзер контракта
     context_assembler.py  # валидация ответов, сборка final_context_payload, полнота, handoff
-backend/tests/            # 62 теста: поток, LLM-слой, serverless-фолбэк, рой, зонды, досье
+backend/tests/            # 85 тестов: поток, LLM-слой, serverless-фолбэк, рой, зонды, досье, память
 api/
   index.py                # вход для Vercel: FastAPI отдаётся как ASGI-app
   requirements.txt        # зависимости функции
@@ -298,9 +353,10 @@ prompts/
   tough_strategist.md            # системный промпт Агента 4: синтез досье
   tough_strategist_deep_dive.md  # Агент 4: углубление одного блока
   tough_strategist_challenge.md  # Агент 4: кросс-экзамен возражения
+  memory_consolidator.md        # системный промпт Агента 5 (только операции, без профиля)
   agent1_output_schema.json
 data/
-  user_profile.json       # read-only профиль (тестовый пример)
+  user_profile.json       # seed-профиль (изменяемая копия — RAZBOR_PROFILE_STATE_PATH)
   sessions/               # логи сессий (в git не попадают)
 web/
   src/lib/llm-settings.ts # настройки LLM в localStorage (razbor.llm-settings.v1)
@@ -315,6 +371,8 @@ web/
   src/components/DossierBlockCard.tsx   # блок досье: действия, тред, поле возражения
   src/components/Step2Digest.tsx        # компактный итог Шага 2 в аккордеоне
   src/components/Markdown.tsx           # минимальный markdown-рендер без зависимостей
+  src/components/ProfileXray.tsx        # «Рентген профиля»: 4 вкладки, CRUD
+  src/components/MemorySync.tsx         # блок «Синхронизация с памятью» с бейджами
 ```
 
 ---
@@ -359,20 +417,39 @@ web/
 - все реакции (`feedback`, `interactions`) лежат в `data/sessions/{id}.json` — вход для Агента 5;
 - досье восстанавливается из клиентского снапшота на serverless и сохраняется после этого.
 
+Память и профиль (Итерация 4):
+
+- профиль старой схемы читается миграцией на лету, отсутствующие поля получают дефолты;
+- устаревший факт уходит Агенту 1 отдельным блоком «Устаревшие факты», а не в общий профиль;
+- `consolidate` без досье → 409; повтор без новых реакций → `cached` и ноль вызовов LLM;
+- патч применяется операциями: `add` даёт `0.55`/`evidence_count 1`, `reinforce` — `0.6625`/`2`, `weaken` — `0.70×`;
+  противоречие `reinforce` — `+0.15`; `promote_to_confirmed` только при `confidence ≥ 0.85`;
+- `force: true` пересобирает слои из `snapshot_before`: ручные правки (`source = user_edited`) и записи, созданные
+  прошлым патчем, выживают, `evidence_count` не накручивается, удалённые id не воскресают;
+- TTL по категориям (14/90/180 дней), просроченный факт остаётся в профиле с `is_expired: true`;
+- CRUD всех четырёх слоёв: `POST /api/profile/nuances` (авто-TTL и `verified_by_user`), `PATCH` (текст, вес,
+  `status`, `extend_ttl`, `confidence`), `DELETE` → tombstone; неизвестный слой/id → 404, мусорное поле → 422;
+- сквозной сценарий в mock-режиме: сессия 1 (досье → `в точку` + `оспорить` → память обновилась, записи видны и
+  редактируются), сессия 2 — Агент 1 не переспрашивает актуальный факт, а промпты Агентов 2/4 уже содержат свежий
+  паттерн и усиленное противоречие.
+
 Ручной чек-лист в браузере: открой `⚿ Настройки LLM` → переключи провайдера, сохрани ключ → перезагрузи страницу
 (ключ и модель должны восстановиться из localStorage) → введи запрос → панель калибровки (проверь один tap и multi) → `Передать контекст` →
 инспектор → `Сырой JSON` → `Новая проверка` → тот же запрос → `Пропустить калибровку` → инспектор с баннером о пропуске.
 
 ---
 
-## Дальше (вне Итерации 3)
+## Дальше (после MVP)
 
-Дальше по плану: Агент 5 — фоновое обновление `user_profile.json` по итогам сессии (Итерация 4) и UI рентгена
-профиля со слайдерами. Вход для него уже собран: `final_context_payload`, `hypotheses_swarm` со статусами,
-`probes_history` с вердиктами, `diagnosis_summary` и `dossier` с полным логом реакций (`feedback`, `interactions`,
-`updated_content`) — то есть видно, какие выводы пользователь принял, а какие оспорил.
+MVP закрыт четырьмя итерациями: контекст → рой зондов → досье → память. Что логично дальше:
 
-`final_context_payload` — точка стыка с Итерацией 2, `diagnosis_summary` + `dossier` — с Итерацией 4. В нём уже есть: жёсткая сборка ситуации, подтверждённые
+- слайдеры вместо кнопок в «Рентгене» (плавная правка `confidence`/`resistance_level`);
+- фоновая консолидация вне запроса (очередь) — сейчас Агент 5 вызывается синхронно после досье;
+- версионирование профиля (история патчей уже лежит в файлах сессий, нужен общий журнал);
+- сравнение профиля «до/после» между сессиями и подсказки «что изменилось за месяц».
+
+Точки стыка, на которые опираются агенты: `final_context_payload` (Итерация 1 → 2), `diagnosis_summary` и `dossier`
+(Итерация 2/3 → 4). В них есть жёсткая сборка ситуации, подтверждённые
 параметры реальности с источником (`calibration` / `profile`), факты профиля с флагом `stale`, лингвистические флаги,
 расхождения, открытые ответы, список белых пятен, оценка полноты и `handoff_notes` — что следующему этапу запрещено
 предполагать и что проверять первым.

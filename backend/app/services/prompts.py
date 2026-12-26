@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from .. import config
+from .. import config, store
 from ..schemas import (
     DOSSIER_BLOCK_IDS,
     Agent1Output,
@@ -16,8 +16,10 @@ from ..schemas import (
     Agent4DeepDiveOutput,
     Agent4DossierOutput,
     DiagnosisSummary,
+    Dossier,
     DossierBlock,
     FinalContextPayload,
+    MemoryPatch,
     Probe,
     ProbeStep,
     SwarmHypothesis,
@@ -42,18 +44,22 @@ def agent1_system_prompt() -> str:
 def agent1_user_prompt(query: str, profile: UserProfile, today: datetime | None = None) -> str:
     today = today or datetime.now()
     safe_query = query.replace('"""', "«»").strip()
+    stale = store.stale_facts_payload(profile, today)
     return (
         "## ЗАПРОС ПОЛЬЗОВАТЕЛЯ\n"
         '"""\n'
         f"{safe_query}\n"
         '"""\n\n'
+        "## УСТАРЕВШИЕ ФАКТЫ (ТРЕБУЮТ ПЕРЕПРОВЕРКИ ПРИ РЕЛЕВАНТНОСТИ)\n"
+        f"{stale}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ДАТА\n"
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
         "Профиль — не украшение: сверь запрос с ним до того, как формулировать пробелы. "
-        "Не спрашивай того, что уже известно и актуально. Истёкшие факты помечай stale и перепроверяй. "
+        "Не спрашивай того, что уже известно и актуально. Устаревшие факты (expires_at в прошлом) — "
+        "не текущая реальность: помечай их stale и перепроверяй, если они релевантны запросу. "
         "Верни только JSON по схеме."
     )
 
@@ -406,4 +412,118 @@ def agent4_challenge_user_prompt(
         "Согласие допустимо только при новом факте или проверяемой ошибке вывода. "
         "resistance → держи позицию, updated_content = null. model_miss → полная новая редакция блока "
         "в updated_content. Верни только JSON по схеме режима challenge."
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Итерация 4: Агент 5 (Memory_Consolidator) — патч памяти
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def agent5_system_prompt() -> str:
+    base = _read_prompt(config.AGENT5_PROMPT_FILE, "agent 5 (memory consolidator)")
+    return _with_schema(base, MemoryPatch.model_json_schema(), title="JSON SCHEMA (MemoryPatch)")
+
+
+def _dossier_reactions_payload(dossier: Dossier | None) -> str:
+    """Досье и реакции: главный источник патча. Полный текст блоков не нужен, нужны цитаты и вердикты."""
+    if dossier is None:
+        return json.dumps({"status": "нет досье"}, ensure_ascii=False)
+    blocks = []
+    for block in dossier.blocks:
+        blocks.append(
+            {
+                "id": block.id,
+                "title": block.title,
+                "content_excerpt": block.content[:700],
+                "feedback": block.feedback,
+                "interactions": [
+                    {
+                        "type": item.type,
+                        "mode": item.mode,
+                        "user_note": item.user_note,
+                        "strategist_reply": item.strategist_reply[:600],
+                    }
+                    for item in block.interactions
+                ],
+            }
+        )
+    return json.dumps(
+        {
+            "strategist_note": dossier.strategist_note,
+            "blocks": blocks,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _swarm_full_payload(swarm: list[SwarmHypothesis]) -> str:
+    living = sorted((h for h in swarm if h.status != "eliminated"), key=lambda h: h.weight, reverse=True)
+    payload = {
+        "winners": [
+            {
+                "id": h.id,
+                "slice": h.slice,
+                "title": h.title,
+                "description": h.description[:300],
+                "weight": round(h.weight, 4),
+                "status": h.status,
+                "profile_anchor": h.profile_anchor,
+            }
+            for h in living[:3]
+        ],
+        "eliminated": [
+            {"id": h.id, "slice": h.slice, "title": h.title, "weight": round(h.weight, 4)}
+            for h in swarm
+            if h.status == "eliminated"
+        ][:8],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def agent5_user_prompt(
+    context: FinalContextPayload,
+    profile: UserProfile,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    diagnosis: DiagnosisSummary | None,
+    dossier: Dossier | None,
+    reconsolidation: bool = False,
+    today: datetime | None = None,
+) -> str:
+    today = today or datetime.now()
+    diagnosis_payload = (
+        diagnosis.model_dump(mode="json")
+        if diagnosis is not None
+        else {"status": "unknown", "reason": "воронка не остановлена", "winner_ids": [], "probes_used": len(history)}
+    )
+    repeat_note = (
+        "ПРОФИЛЬ УЖЕ ОТКАЧЕН к состоянию до первого патча этой сессии. Верни ПОЛНЫЙ патч за всю сессию "
+        "заново, иначе его изменения потеряются.\n\n"
+        if reconsolidation
+        else ""
+    )
+    return (
+        "## РЕЖИМ\n\nmemory\n\n"
+        f"{repeat_note}"
+        "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
+        f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
+        f"{profile_as_prompt_json(profile)}\n\n"
+        "## РОЙ: ВЕРХ И ОТСЕЧЁННЫЕ (JSON)\n"
+        f"{_swarm_full_payload(swarm)}\n\n"
+        "## ИСТОРИЯ ЗОНДОВ (JSON)\n"
+        f"{_dossier_history_payload(history)}\n\n"
+        "## ДИАГНОСТИКА (JSON)\n"
+        f"{json.dumps(diagnosis_payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## ДОСЬЕ И РЕАКЦИИ (JSON)\n"
+        f"{_dossier_reactions_payload(dossier)}\n\n"
+        "## ДАТА\n"
+        f"{today.date().isoformat()}\n\n"
+        "## НАПОМИНАНИЕ\n"
+        "Только операции над памятью, без пересказа сессии. Существующие id используй, новые не плоди. "
+        "Реакция `resistance` усиливает противоречие, `model_miss` — обновляет факт. "
+        "`hit` — подтверждение, а не повод для новой записи. Устаревшее не удаляй без прямого факта. "
+        "Верни только JSON по схеме MemoryPatch."
     )

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
+import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
 import {
   DEFAULT_SETTINGS,
@@ -23,6 +24,7 @@ import type {
   Health,
   HypothesesCount,
   LLMSettings,
+  MemoryConsolidation,
   ProbeAnswerPayload,
   ProbeAnswerResponse,
   ProvidersCatalog,
@@ -64,6 +66,9 @@ export default function App() {
   const [catalog, setCatalog] = useState<ProvidersCatalog | null>(null)
   const [settings, setSettings] = useState<LLMSettings>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [memoryBusy, setMemoryBusy] = useState(false)
+  const [memoryError, setMemoryError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [start, setStart] = useState<StartResponse | null>(null)
   const [session, setSession] = useState<SessionFile | null>(null)
@@ -158,6 +163,42 @@ export default function App() {
     [fail, settings],
   )
 
+  /**
+   * Агент 5: синхронизация памяти. Ошибку памяти не роняем в общий баннер —
+   * она живёт в блоке «Синхронизация с памятью», досье при этом остаётся доступным.
+   */
+  const syncMemory = useCallback(
+    async (snapshot: SessionFile, applyToState = true): Promise<SessionFile> => {
+      setMemoryBusy(true)
+      setMemoryError(null)
+      try {
+        const [response] = await Promise.all([
+          api.consolidateMemory(snapshot.session_id, false, toRequestSettings(settings), snapshot),
+          sleep(400),
+        ])
+        const merged: SessionFile = {
+          ...snapshot,
+          stage: response.stage,
+          memory_consolidation: response.consolidation,
+        }
+        if (applyToState) setSession(merged)
+        return merged
+      } catch (unknown) {
+        const message =
+          unknown instanceof ApiError
+            ? [unknown.message, ...unknown.details].filter(Boolean).join(' · ')
+            : unknown instanceof Error
+              ? unknown.message
+              : 'не удалось обновить память'
+        setMemoryError(message)
+        return snapshot
+      } finally {
+        setMemoryBusy(false)
+      }
+    },
+    [settings],
+  )
+
   /** Агент 4: синтез досье сразу после остановки воронки, без ручного нажатия. */
   const runDossier = useCallback(
     async (snapshot: SessionFile) => {
@@ -169,8 +210,11 @@ export default function App() {
           api.generateDossier(snapshot.session_id, toRequestSettings(settings), snapshot),
           sleep(700),
         ])
-        setSession({ ...snapshot, stage: response.stage, dossier: response.dossier })
+        const withDossier: SessionFile = { ...snapshot, stage: response.stage, dossier: response.dossier }
+        setSession(withDossier)
         setStep('dossier')
+        // как только досье собрано — сразу фиксируем знания в профиле
+        void syncMemory(withDossier)
       } catch (unknown) {
         // досье не собралось — не теряем итог Шага 2, показываем его с кнопкой повтора
         fail(unknown)
@@ -179,7 +223,7 @@ export default function App() {
         setBusy(false)
       }
     },
-    [fail, settings],
+    [fail, settings, syncMemory],
   )
 
   const handleCalibrate = async (payload: CalibratePayload) => {
@@ -270,7 +314,28 @@ export default function App() {
     setSettingsOpen(false)
   }
 
+  const handleMemorySync = () => {
+    if (session) void syncMemory(session)
+  }
+
+  /** Перед новой сессией догоняем память, если после досье появились реакции. */
   const reset = () => {
+    const target = session
+    const reactions = target?.dossier
+      ? target.dossier.blocks.reduce(
+          (total, block) => total + block.interactions.length + (block.feedback ? 1 : 0),
+          0,
+        )
+      : 0
+    const synced = target?.memory_consolidation?.synced_interactions_count ?? 0
+    if (target?.dossier && reactions > synced) {
+      // синк догоняет профиль на бэкенде, но состояние экрана уже сбрасываем в «вход»
+      void syncMemory(target, false)
+    }
+    clearSessionState()
+  }
+
+  const clearSessionState = () => {
     setStart(null)
     setSession(null)
     setSwarm(null)
@@ -281,6 +346,9 @@ export default function App() {
     setErrorDetails([])
     setErrorDiagnostics([])
     setStep('input')
+    setProfileOpen(false)
+    setMemoryBusy(false)
+    setMemoryError(null)
   }
 
   const activeStage =
@@ -311,6 +379,14 @@ export default function App() {
   const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? session?.probes_history?.length ?? 0
   const activeCount = currentSwarm.filter((item) => item.status !== 'eliminated').length
   const dossier = session?.dossier ?? null
+  const memory: MemoryConsolidation | null = session?.memory_consolidation ?? null
+  const interactionCount = dossier
+    ? dossier.blocks.reduce(
+        (total, block) => total + block.interactions.length + (block.feedback ? 1 : 0),
+        0,
+      )
+    : 0
+  const unsyncedReactions = Math.max(0, interactionCount - (memory?.synced_interactions_count ?? 0))
   const diagnosis = answer?.diagnosis_summary ?? session?.diagnosis_summary ?? null
   const hypothesesTotal = swarm?.hypotheses_count ?? session?.hypotheses_count ?? hypothesesCount
   const wide = step === 'probes' || step === 'dossier'
@@ -326,7 +402,9 @@ export default function App() {
             <span className="brand__name">РАЗБОР</span>
             <span className="brand__sub">
               {step === 'dossier' || step === 'dossier_loading'
-                ? 'stage 03 · strategic dossier'
+                ? memory
+                  ? 'stage 04 · memory'
+                  : 'stage 03 · strategic dossier'
                 : step === 'probes' || step === 'synthesizing' || step === 'diagnosis'
                   ? `stage 02 · swarm ${hypothesesCount}`
                   : 'stage 01 · context collection'}
@@ -372,6 +450,18 @@ export default function App() {
           ) : (
             <span className="badge badge--danger">api offline</span>
           )}
+
+          <button
+            className="xray-button"
+            onClick={() => setProfileOpen(true)}
+            title="Рентген профиля: нюансы, паттерны, противоречия, слепые зоны"
+            aria-haspopup="dialog"
+          >
+            <span className="xray-button__icon" aria-hidden>
+              ◉
+            </span>
+            <span className="xray-button__label">рентген профиля</span>
+          </button>
 
           <button
             className="llm-button"
@@ -487,7 +577,12 @@ export default function App() {
                 probes={session.probes_history ?? []}
                 hypothesesCount={hypothesesTotal}
                 busyBlock={busyBlock}
+                memory={memory}
+                memoryUnsynced={unsyncedReactions}
+                memoryBusy={memoryBusy}
+                memoryError={memoryError}
                 onReact={handleDossierReact}
+                onMemorySync={handleMemorySync}
                 onReset={reset}
               />
             </div>
@@ -525,6 +620,8 @@ export default function App() {
         </span>
         <span className="statusbar__item statusbar__kbd">ctrl + enter</span>
       </footer>
+
+      <ProfileXray open={profileOpen} onClose={() => setProfileOpen(false)} />
 
       <LlmSettingsDialog
         open={settingsOpen}

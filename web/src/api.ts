@@ -5,7 +5,12 @@ import type {
   LLMRequestSettings,
   DossierAction,
   DossierResponse,
+  MemoryConsolidateResponse,
+  NuanceCreatePayload,
   ProbeAnswerPayload,
+  ProfileItemPatchPayload,
+  ProfileItemResponse,
+  ProfileView,
   ProbeAnswerResponse,
   ProvidersCatalog,
   SessionFile,
@@ -124,6 +129,39 @@ export const api = {
       body: JSON.stringify({
         action,
         ...(userNote ? { user_note: userNote } : {}),
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
+
+  // ── Итерация 4 ──
+  getProfile: () => request<ProfileView>('/profile'),
+
+  createNuance: (payload: NuanceCreatePayload & { expires_at?: string | null }) =>
+    request<ProfileItemResponse>('/profile/nuances', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  patchProfileItem: (layer: string, itemId: string, payload: ProfileItemPatchPayload) =>
+    request<ProfileItemResponse>(`/profile/${layer}/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProfileItem: (layer: string, itemId: string) =>
+    request<ProfileItemResponse>(`/profile/${layer}/${itemId}`, { method: 'DELETE' }),
+
+  consolidateMemory: (
+    sessionId: string,
+    force = false,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<MemoryConsolidateResponse>(`/session/${sessionId}/memory/consolidate`, {
+      method: 'POST',
+      body: JSON.stringify({
+        force,
         ...(llm ? { llm } : {}),
         ...(snapshot ? { session_snapshot: snapshot } : {}),
       }),

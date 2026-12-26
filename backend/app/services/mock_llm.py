@@ -20,7 +20,9 @@ from typing import Any
 
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 QUERY_RE = re.compile(r'##\s*ЗАПРОС ПОЛЬЗОВАТЕЛЯ\s*\n"""\s*\n?(.*?)\n?"""', re.DOTALL)
-PROFILE_RE = re.compile(r"##\s*ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ \(JSON\)\s*\n(\{.*\})\s*\n\s*##", re.DOTALL)
+# Профиль в промптах Агентов 1–5 идёт компактным JSON и не содержит переводов строк внутри,
+# поэтому нежадный захват до следующего заголовка безопасен и не съедает соседние секции.
+PROFILE_RE = re.compile(r"##\s*ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ \(JSON\)\s*\n(\{.*?\})\s*\n\s*\n##", re.DOTALL)
 
 
 # ────────────────────────────── модель домена ────────────────────────────────
@@ -427,6 +429,21 @@ CATEGORY_DOMAINS: dict[str, tuple[str, ...]] = {
     "options": ("career", "business", "education", "relocation"),
 }
 
+# Канон Итерации 4 → категории, по которым мок исторически раскладывал домены/пробелы.
+PROFILE_CATEGORY_ALIASES: dict[str, tuple[str, ...]] = {
+    "finance": ("finance", "housing"),
+    "obligations": ("dependents", "obligations"),
+    "health": ("energy", "health"),
+    "career": ("employment", "options", "career"),
+    "relationships": ("relationships", "family"),
+}
+
+
+def _legacy_categories(category: object) -> tuple[str, ...]:
+    key = str(category or "").strip().lower()
+    return PROFILE_CATEGORY_ALIASES.get(key, (key,))
+
+
 IMPACT_RANK = {"critical": 0, "important": 1, "nice_to_know": 2}
 
 
@@ -620,7 +637,8 @@ def _known_from_profile(
 
     for nuance in profile.get("life_nuances", []) or []:
         category = nuance.get("category", "")
-        if domain.key not in CATEGORY_DOMAINS.get(category, ()):
+        domains_covered = {d for alias in _legacy_categories(category) for d in CATEGORY_DOMAINS.get(alias, ())}
+        if domain.key not in domains_covered:
             continue
         expires_raw = nuance.get("expires_at")
         is_current = nuance.get("is_current")
@@ -664,6 +682,16 @@ def _known_from_profile(
     return known[:6]
 
 
+def _nuance_covers_gap(nuance: dict[str, Any], gap_category: str) -> bool:
+    """Точная проверка: «карьера» в каноне не должна закрывать вопрос про план Б."""
+    fact = _norm(str(nuance.get("fact") or ""))
+    if gap_category == "options":
+        return any(key in fact for key in ("план б", "отход", "запасн", "резервн"))
+    if gap_category == "housing":
+        return any(key in fact for key in ("ипотек", "аренд", "квартир", "жиль"))
+    return gap_category in _legacy_categories(nuance.get("category"))
+
+
 def _gap_status(
     gap: GapSpec, query: str, profile: dict[str, Any], now: datetime
 ) -> tuple[bool, bool, str | None]:
@@ -673,7 +701,7 @@ def _gap_status(
     profile_ref: str | None = None
     if gap.category:
         for nuance in profile.get("life_nuances", []) or []:
-            if nuance.get("category") != gap.category:
+            if not _nuance_covers_gap(nuance, gap.category):
                 continue
             is_current = nuance.get("is_current")
             if is_current is None and nuance.get("expires_at"):
@@ -783,6 +811,10 @@ def _intro(groups: list[GapSpec]) -> str:
 
 
 def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — сигнатура как у реального клиента
+    # Итерация 4: Агент 5 опознаётся по тому же маркеру «## РЕЖИМ» и разбирается первым.
+    if MEMORY_MODE_RE.search(user_prompt):
+        return json.dumps(_memory_payload(user_prompt), ensure_ascii=False)
+
     # Итерация 3: три режима Агента 4 различаются маркером «## РЕЖИМ».
     mode_match = DOSSIER_MODE_RE.search(user_prompt)
     if mode_match:
@@ -1326,12 +1358,13 @@ def _constraint_lines(context: dict[str, Any], limit: int = 3) -> list[str]:
 
 
 def _nuance_lines(profile: dict[str, Any], limit: int = 3) -> list[str]:
+    impact_rank = {"low": 1, "medium": 3, "high": 5, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5}
     nuances = [n for n in (profile.get("life_nuances") or []) if isinstance(n, dict)]
-    nuances.sort(key=lambda n: int(n.get("impact_weight") or 0), reverse=True)
+    nuances.sort(key=lambda n: impact_rank.get(str(n.get("impact_weight") or "medium"), 3), reverse=True)
     lines: list[str] = []
     for item in nuances[:limit]:
         mark = "" if item.get("is_current", True) else " (срок истёк — не фундамент, а гипотеза)"
-        lines.append(f"{item.get('fact', '')} — вес {item.get('impact_weight', 0)}/5{mark}")
+        lines.append(f"{item.get('fact', '')} — вес {item.get('impact_weight', 'medium')}{mark}")
     return lines
 
 
@@ -1720,3 +1753,197 @@ def _challenge_payload(user_prompt: str) -> dict[str, Any]:
         ]
     )
     return {"verdict": "resistance", "strategist_reply": reply, "updated_content": None}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Итерация 4: мок Агента 5 (Memory_Consolidator) — патч памяти
+# ═══════════════════════════════════════════════════════════════════════════
+
+MEMORY_MODE_RE = re.compile(r"##\s*РЕЖИМ\s*\n+\s*memory")
+DOSSIER_REACTIONS_RE = re.compile(r"##\s*ДОСЬЕ И РЕАКЦИИ \(JSON\)\s*\n(\{.*?\})\n\s*\n##", re.DOTALL)
+NUMERIC_FACT_RE = re.compile(r"(\d+\s*(?:₽|руб|тыс|млн|месяц|недел|дн|год|лет|%)|\d{1,2}\s+[а-яё]+)", re.IGNORECASE)
+
+
+def _strip_quotes(text: str) -> str:
+    return str(text or "").strip().strip("«»\"' ").strip()
+
+
+def _best_match(text: str, items: list[dict[str, Any]], key: str) -> tuple[dict[str, Any] | None, int]:
+    """Самая похожая существующая запись по пересечению стемов: так мок не плодит дубликаты."""
+    stems = _stems(text) - EMOTION_STEMS
+    best: dict[str, Any] | None = None
+    best_score = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        overlap = len(stems & (_stems(str(item.get(key, ""))) - EMOTION_STEMS))
+        if overlap > best_score:
+            best, best_score = item, overlap
+    return best, best_score
+
+
+def _memory_payload(user_prompt: str) -> dict[str, Any]:
+    """Детерминированный патч: hit → reinforce, resistance → противоречие, новый факт → nuance."""
+    profile = _extract_profile(user_prompt)
+    dossier = _json_block(DOSSIER_REACTIONS_RE, user_prompt, {})
+    history = _json_block(HISTORY_JSON_RE, user_prompt, [])
+
+    traits = [t for t in (profile.get("traits_and_cognitive") or []) if isinstance(t, dict)]
+    contradictions = [c for c in (profile.get("contradictions_and_defenses") or []) if isinstance(c, dict)]
+    blind_spots = [b for b in (profile.get("blind_spots") or []) if isinstance(b, dict)]
+    nuances = [n for n in (profile.get("life_nuances") or []) if isinstance(n, dict)]
+    blocks = [b for b in (dossier.get("blocks") or []) if isinstance(b, dict)]
+
+    trait_ops: list[dict[str, Any]] = []
+    nuance_ops: list[dict[str, Any]] = []
+    contradiction_ops: list[dict[str, Any]] = []
+    blind_spot_ops: list[dict[str, Any]] = []
+    learnings: list[str] = []
+
+    reinforced_traits: set[str] = set()
+    added_traits: list[str] = []
+    for block in blocks:
+        if block.get("feedback") != "hit":
+            continue
+        content = str(block.get("content_excerpt") or block.get("content") or "")
+        label = _first_sentence(content).strip("*# ").strip()
+        if not label:
+            continue
+        match, score = _best_match(f"{block.get('title', '')} {content}", traits, "label")
+        if match and score >= 3:
+            if match.get("id") and match["id"] not in reinforced_traits:
+                reinforced_traits.add(match["id"])
+                trait_ops.append(
+                    {
+                        "op": "reinforce",
+                        "item_id": match["id"],
+                        "reason": f"человек подтвердил блок `{block.get('id')}` — «в точку»",
+                    }
+                )
+                learnings.append(f"Подтвердился устойчивый паттерн: {str(match.get('label', ''))[:120]}.")
+        elif label not in added_traits:
+            added_traits.append(label)
+            trait_ops.append(
+                {
+                    "op": "add",
+                    "label": label[:180].rstrip(" .,:;"),
+                    "reason": f"формулировка блока `{block.get('id')}` подтверждена человеком как точная",
+                }
+            )
+            learnings.append(f"Новый устойчивый паттерн из досье: {label[:120]}.")
+
+    reinforced_contradictions: set[str] = set()
+    new_fact_added = False
+    for block in blocks:
+        for interaction in block.get("interactions") or []:
+            if not isinstance(interaction, dict) or interaction.get("type") != "challenge":
+                continue
+            note = str(interaction.get("user_note") or "").strip()
+            mode = interaction.get("mode")
+            reply = str(interaction.get("strategist_reply") or "")
+            if mode == "resistance":
+                match, score = _best_match(f"{note} {reply}", contradictions, "declared")
+                if match and match.get("id") and match["id"] not in reinforced_contradictions:
+                    reinforced_contradictions.add(match["id"])
+                    contradiction_ops.append(
+                        {
+                            "op": "reinforce",
+                            "item_id": match["id"],
+                            "reason": f"на блоке `{block.get('id')}` возражение «{note[:120]}» квалифицировано как защита",
+                        }
+                    )
+                    learnings.append(
+                        f"Защитный механизм подтверждён: возражение «{note[:90]}» — часть паттерна, а не новый факт."
+                    )
+                elif not match and note:
+                    contradiction_ops.append(
+                        {
+                            "op": "add",
+                            "declared": _strip_quotes(note)[:240] or "Возражение против вывода",
+                            "observed_pattern": (reply[:240] or "Позиция удерживалась без новых фактов").strip(),
+                            "defense_mechanism": "Сопротивление выводу: аргумент без проверяемого обстоятельства",
+                            "reason": f"на возражение по блоку `{block.get('id')}` стратег ответил resistance",
+                        }
+                    )
+                    learnings.append(f"Новая защита от вывода: «{_strip_quotes(note)[:110]}».")
+            elif mode == "model_miss":
+                match = next(
+                    (
+                        nuance
+                        for nuance in nuances
+                        if note and len(_stems(note) & _stems(str(nuance.get("fact", "")))) >= 2
+                    ),
+                    None,
+                )
+                if match and match.get("id"):
+                    nuance_ops.append(
+                        {
+                            "op": "update_fact",
+                            "item_id": match["id"],
+                            "fact": note[:300],
+                            "reason": f"человек поправил факт в блоке `{block.get('id')}`: это новый факт, а не защита",
+                        }
+                    )
+                elif not new_fact_added and note:
+                    nuance_ops.append(
+                        {
+                            "op": "add",
+                            "category": "finance" if NUMERIC_FACT_RE.search(note) else "career",
+                            "fact": note[:300],
+                            "impact_weight": "high" if NUMERIC_FACT_RE.search(note) else "medium",
+                            "reason": f"новый факт, названный в возражении по блоку `{block.get('id')}`",
+                        }
+                    )
+                    new_fact_added = True
+                if note:
+                    learnings.append(f"Вывод скорректирован новым фактом: «{note[:110]}».")
+
+    # Свободный текст зондов с числами — тоже факт реальности, если такого ещё нет.
+    if not new_fact_added:
+        for step in history:
+            if not isinstance(step, dict):
+                continue
+            free_text = str(step.get("free_text") or "").strip()
+            if not free_text or not NUMERIC_FACT_RE.search(free_text):
+                continue
+            already = any(len(_stems(free_text) & _stems(str(n.get("fact", "")))) >= 3 for n in nuances)
+            if already:
+                continue
+            nuance_ops.append(
+                {
+                    "op": "add",
+                    "category": "finance",
+                    "fact": free_text[:300],
+                    "impact_weight": "high",
+                    "reason": f"человек назвал проверяемое число в зонде {step.get('step')}",
+                }
+            )
+            learnings.append(f"Уточнился факт реальности из зонда {step.get('step')}: «{free_text[:110]}».")
+            new_fact_added = True
+            break
+
+    hidden_hit = any(
+        block.get("id") == "hidden_context" and block.get("feedback") == "hit" for block in blocks
+    )
+    if hidden_hit:
+        latent = next((spot for spot in blind_spots if spot.get("status") in (None, "latent")), None)
+        if latent and latent.get("id"):
+            blind_spot_ops.append(
+                {
+                    "op": "promote_to_confirmed",
+                    "item_id": latent["id"],
+                    "reason": "человек подтвердил блок про скрытую выгоду — слепое пятно перестало быть догадкой",
+                }
+            )
+            learnings.append(f"Слепое пятно {latent['id']} подтверждено самим человеком.")
+
+    if not learnings:
+        learnings.append("Сессия не дала нового устойчивого знания: профиль не меняется.")
+
+    return {
+        "trait_ops": trait_ops,
+        "nuance_ops": nuance_ops,
+        "contradiction_ops": contradiction_ops,
+        "blind_spot_ops": blind_spot_ops,
+        "learnings_summary": learnings[:4],
+    }
