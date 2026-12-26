@@ -76,7 +76,7 @@ def init_swarm(
     store.touch(
         session,
         "swarm_generated",
-        f"Агент 2 собрал безквотный рой из {count} гипотез по шести категориям "
+        f"Агент 2 собрал безквотный рой из {len(swarm)} гипотез по шести категориям "
         f"({run_generator.mode}, {run_generator.model}, {run_generator.latency_ms} мс).",
     )
     if note:

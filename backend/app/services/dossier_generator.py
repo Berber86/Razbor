@@ -2,7 +2,8 @@
 
 Модуль отвечает за контракт с моделью, а не за «творчество»: собирает промпт, вызывает
 ``llm_client.call_structured`` (тот же путь, что у Агентов 1–3, mock-режим подхватывается сам),
-проверяет ровно пять блоков с нужными id и чистит разметку.
+чистит разметку и приводит блоки к плану сессии. Смысловые маркеры и длина блоков —
+soft warnings; отсутствие всех блоков остаётся структурной ошибкой.
 
 Никакой арифметики здесь нет: веса и воронка остались в Итерации 2. Досье — только чтение
 результатов роя, зондов и профиля.
@@ -10,9 +11,8 @@
 
 from __future__ import annotations
 
+import logging
 import re
-
-from pydantic import ConfigDict, model_validator
 
 from .. import config
 from ..schemas import (
@@ -34,6 +34,8 @@ from ..schemas import (
     utc_now,
 )
 from . import dossier_plan, llm_client, prompts
+
+logger = logging.getLogger("razbor.dossier")
 
 CONTENT_LIMIT = 4000
 REPLY_LIMIT = 4000
@@ -59,31 +61,13 @@ class Agent4ContractError(RuntimeError):
 
 
 def _model_for(plan: list[str]) -> type[Agent4DossierOutput]:
-    """Схема с планом блоков этой сессии: ошибка валится в call_structured и уходит на ремонт-ретрай."""
-    expected = list(plan)
+    """Схема ответа Агента 4 без смыслового валидатора набора блоков.
 
-    class _DossierOutput(Agent4DossierOutput):
-        model_config = ConfigDict(extra="ignore")
-
-        @model_validator(mode="after")
-        def _check_blocks(self) -> "_DossierOutput":
-            ids = [block.id for block in self.blocks]
-            if len(ids) != len(expected):
-                raise ValueError(f"нужно ровно {len(expected)} блоков, пришло {len(ids)}")
-            if len(set(ids)) != len(ids):
-                raise ValueError("блоки дублируются по id")
-            missing = [block_id for block_id in expected if block_id not in ids]
-            if missing:
-                raise ValueError("не хватает блоков: " + ", ".join(missing))
-            extra = [block_id for block_id in ids if block_id not in expected]
-            if extra:
-                raise ValueError(
-                    "лишние блоки без сигнала Радара: " + ", ".join(extra) + " (не выдумывай психологию на пустом месте)"
-                )
-            return self
-
-    _DossierOutput.__name__ = "Agent4DossierOutput"
-    return _DossierOutput
+    План остаётся подсказкой промпта. Лишние блоки игнорируются, недостающие
+    пропускаются с предупреждением в логе, а не превращаются в ретрай/502.
+    """
+    _ = plan
+    return Agent4DossierOutput
 
 
 def _clean_text(raw: str, limit: int) -> str:
@@ -129,8 +113,14 @@ LEVERAGE_REQUIRED = (
 )
 
 
-def _validate_leverage(title: str, content: str) -> None:
-    """Заголовок обязан быть выполнен: обещанные ходы и обязательные блоки не обрезаны."""
+def _validate_leverage(title: str, content: str) -> list[str]:
+    """Возвращает замечания к дорожной карте, никогда не отменяя готовый блок.
+
+    Маркеры «Стоп-лист → Фаза 0 → Порог → Фаза 1 → первый шаг» — правило промпта.
+    Если модель их пропустила, блок сохраняется как есть; замечание уходит в лог
+    (и может быть показано в warnings вызывающего кода).
+    """
+    issues: list[str] = []
     promised = {
         match.lower().replace(" ", ""): re.sub(r"\s+", " ", match).title()
         for match in LEVERAGE_STEP_RE.findall(title)
@@ -138,22 +128,24 @@ def _validate_leverage(title: str, content: str) -> None:
     flat_content = content.lower().replace(" ", "")
     for step, label in sorted(promised.items()):
         if step not in flat_content:
-            raise Agent4ContractError(f"заголовок рычага обещает «{label}», но в content его нет — блок обрезан")
+            issues.append(f"заголовок рычага обещает «{label}», но в content его нет")
     positions: list[tuple[int, str]] = []
     for label, pattern in LEVERAGE_REQUIRED:
         match = pattern.search(content)
         if match is None:
-            raise Agent4ContractError(f"в leverage_action нет обязательной части «{label}»")
-        positions.append((match.start(), label))
+            issues.append(f"в leverage_action нет обязательной части «{label}»")
+        else:
+            positions.append((match.start(), label))
     ordered = [label for _, label in sorted(positions)]
     expected = [label for label, _ in LEVERAGE_REQUIRED]
-    if ordered != expected:
-        raise Agent4ContractError(
+    if len(positions) == len(LEVERAGE_REQUIRED) and ordered != expected:
+        issues.append(
             "в leverage_action нарушен порядок секций: нужно "
             + " → ".join(expected)
             + ", пришло "
             + " → ".join(ordered)
         )
+    return issues
 
 
 def _to_blocks(
@@ -170,13 +162,17 @@ def _to_blocks(
     blocks: list[DossierBlock] = []
     for block_id in plan:
         source = by_id.get(block_id)
-        if source is None:  # страховка: схема уже проверила наличие, но пусть будет явно
-            raise Agent4ContractError(f"в досье нет обязательного блока {block_id}")
+        if source is None:
+            logger.warning("agent 4: в ответе нет блока %s — пропускаем без падения", block_id)
+            continue
         content = _clean_text(source.content, CONTENT_LIMIT)
         if len(content) < 120:
-            raise Agent4ContractError(f"блок {block_id} слишком пустой ({len(content)} знаков)")
+            logger.warning("agent 4: блок %s короткий (%s знаков) — принимаем как есть", block_id, len(content))
+        if not content:
+            content = "Модель не раскрыла этот блок. Факты сессии остаются в силе; задай уточняющий вопрос."
         if block_id == "leverage_action":
-            _validate_leverage(source.title, content)
+            for issue in _validate_leverage(source.title, content):
+                logger.warning("agent 4 leverage soft issue: %s", issue)
         refs = dossier_plan.humanize_evidence_refs(
             _clean_refs(source.evidence_refs), context, profile, swarm, history
         )
@@ -344,7 +340,33 @@ def generate(
         max_tokens=config.agent4_max_tokens(),
     )
     output = Agent4DossierOutput.model_validate(result.data)
+    if not output.blocks:
+        # Пустой массив блоков — структурный сбой, единственный повод для ретрая.
+        logger.warning("agent 4: пустой массив блоков — один повтор")
+        result = llm_client.call_structured(
+            system_prompt=prompts.agent4_system_prompt("dossier"),
+            user_prompt=prompts.agent4_dossier_user_prompt(
+                context,
+                profile,
+                swarm,
+                history,
+                diagnosis,
+                swarm_note,
+                funnel,
+                strategy_space=strategy_space,
+            ),
+            json_schema=model.model_json_schema(),
+            schema_model=model,
+            settings=settings,
+            timeout_seconds=config.agent4_timeout_seconds(),
+            max_tokens=config.agent4_max_tokens(),
+        )
+        output = Agent4DossierOutput.model_validate(result.data)
+        if not output.blocks:
+            raise Agent4ContractError("Tough_Strategist вернул пустой массив блоков после повтора")
     blocks = _to_blocks(output, plan, context, profile, swarm, history)
+    if not blocks:
+        raise Agent4ContractError("в ответе нет ни одного блока из плана досье")
     blocks = _enforce_reframing(blocks, context, swarm)
     blocks = _enforce_feasibility(blocks, context)
     note = re.sub(r"\s+", " ", output.strategist_note.strip())[:300]
@@ -386,7 +408,9 @@ def deep_dive(
     output = Agent4DeepDiveOutput.model_validate(result.data)
     reply = _clean_text(output.strategist_reply, REPLY_LIMIT)
     if len(reply) < 120:
-        raise Agent4ContractError("углубление получилось пустым — стратег не сказал ничего по существу")
+        logger.warning("agent 4: короткое углубление (%s знаков) — принимаем как есть", len(reply))
+    if not reply:
+        reply = "Стратег не дал развёрнутого разбора. Блок остался без изменений."
     updated = _clean_text(output.updated_content, CONTENT_LIMIT) if output.updated_content else None
     if updated is not None and len(updated) < 120:
         updated = None
@@ -439,12 +463,15 @@ def challenge(
     output = Agent4CrossExamOutput.model_validate(result.data)
     reply = _clean_text(output.strategist_reply, REPLY_LIMIT)
     if len(reply) < 120:
-        raise Agent4ContractError("разбор возражения получился пустым")
+        logger.warning("agent 4: короткий разбор возражения (%s знаков) — принимаем как есть", len(reply))
+    if not reply:
+        reply = "Стратег не дал развёрнутого разбора возражения."
 
     updated = _clean_text(output.updated_content, CONTENT_LIMIT) if output.updated_content else None
     if output.verdict == "model_miss":
         if updated is None or len(updated) < 120:
-            raise Agent4ContractError("вердикт model_miss без полной новой редакции блока")
+            logger.warning("agent 4: model_miss без полной новой редакции — оставляем блок без изменений")
+            updated = None
     else:
         # сопротивление не переписывает блок: позиция не меняется
         updated = None

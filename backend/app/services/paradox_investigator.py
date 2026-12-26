@@ -1,12 +1,14 @@
 """Агент «Paradox_Investigator»: раунды воронки парадоксов и короткий финальный синтез.
 
 Контракт LLM прежний: только ``llm_client.call_structured`` с JSON Schema, поэтому
-``USE_MOCK_LLM=true`` подхватывается автоматически. Модуль отвечает за жёсткие размеры
-раундов (3×5 → 2×4 → 1×3), очистку формулировок и запрет пустых вариантов.
+``USE_MOCK_LLM=true`` подхватывается автоматически. Модуль очищает формулировки и
+нормализует раунд; рекомендованные размеры (3×5 → 2×4 → 1×3) остаются правилом промпта,
+а не поводом отклонить валидный ответ модели.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 
 from .. import config
@@ -27,6 +29,8 @@ from ..schemas import (
     utc_now,
 )
 from . import llm_client, prompts
+
+logger = logging.getLogger("razbor.paradox")
 
 TITLE_LIMIT = 110
 QUESTION_LIMIT = 380
@@ -65,36 +69,56 @@ def _run_info(result) -> LLMRunInfo:
 
 
 def _sanitize_round(output: ParadoxRoundDraft, round_number: int) -> ParadoxRound:
+    """Приводит раунд к рабочему виду без падений на смысловых расхождениях.
+
+    Количество парадоксов/опций, длина заголовка и вопрос — рекомендации промпта.
+    Модель может прислать на один парадокс меньше или собрать варианты короче:
+    раунд принимается, а расхождение остаётся только в логе.
+    """
     expected_paradoxes, expected_options = PARADOX_ROUND_SIZES[round_number]
     if len(output.paradoxes) != expected_paradoxes:
-        raise ParadoxContractError(
-            f"раунд {round_number}: нужно ровно {expected_paradoxes} парадоксов, пришло {len(output.paradoxes)}"
+        logger.warning(
+            "paradox round %s: ожидалось %s парадоксов, пришло %s — принимаем как есть",
+            round_number,
+            expected_paradoxes,
+            len(output.paradoxes),
         )
 
     items: list[ParadoxItem] = []
     seen_ids: set[str] = set()
-    for index, draft in enumerate(output.paradoxes, start=1):
+    raw_paradoxes = output.paradoxes
+    if len(raw_paradoxes) > 3:
+        logger.warning(
+            "paradox round %s: %s парадоксов не влезают в экран — показываем первые 3",
+            round_number,
+            len(raw_paradoxes),
+        )
+        raw_paradoxes = raw_paradoxes[:3]
+    for index, draft in enumerate(raw_paradoxes, start=1):
         options: list[str] = []
-        for raw in draft.options:
+        for raw in draft.options[:5]:
             option = _clean(raw, OPTION_LIMIT)
             if not option or option.lower() in {item.lower() for item in options}:
                 continue
             if option.lower().strip(" .") in {"другое", "затрудняюсь ответить", "иное"}:
                 continue
             options.append(option)
-        if len(options) != expected_options:
-            raise ParadoxContractError(
-                f"раунд {round_number}, парадокс {index}: нужно ровно {expected_options} уникальных "
-                f"конкретных механизмов, пришло {len(options)}"
+        if len(options) < expected_options:
+            logger.warning(
+                "paradox round %s, paradox %s: %s опций вместо рекомендованных %s",
+                round_number,
+                index,
+                len(options),
+                expected_options,
             )
         paradox_id = _slug(draft.id, f"p{round_number}_{index}")
         while paradox_id in seen_ids:
             paradox_id = f"{paradox_id}_x"
         seen_ids.add(paradox_id)
-        title = _clean(draft.title, TITLE_LIMIT)
-        question = _clean(draft.question, QUESTION_LIMIT)
-        if len(title) < 3 or len(question) < 8:
-            raise ParadoxContractError(f"раунд {round_number}, парадокс {index}: пустой заголовок или вопрос")
+        title = _clean(draft.title, TITLE_LIMIT) or f"Парадокс {index}"
+        question = _clean(draft.question, QUESTION_LIMIT) or "Что здесь на самом деле удерживает ситуацию?"
+        if len(_clean(draft.title, TITLE_LIMIT)) < 3 or len(_clean(draft.question, QUESTION_LIMIT)) < 8:
+            logger.warning("paradox round %s, paradox %s: короткий заголовок/вопрос — принят", round_number, index)
         items.append(
             ParadoxItem(id=paradox_id, title=title, question=question, options=options)
         )
@@ -129,9 +153,29 @@ def generate_round(
         max_tokens=config.agent4_max_tokens(),
     )
     output = ParadoxRoundDraft.model_validate(result.data)
+    if not output.paradoxes:
+        # Пустой массив — структурный сбой: один повтор запрашивает раунд заново.
+        logger.warning("paradox round %s: пустой массив — один повтор", round_number)
+        result = llm_client.call_structured(
+            system_prompt=prompts._with_schema(
+                config.PARADOX_ROUNDS_FILE.read_text(encoding="utf-8").strip(),  # type: ignore[arg-type]
+                ParadoxRoundDraft.model_json_schema(),
+            ),
+            user_prompt=prompts.paradox_round_user_prompt(context, profile, round_number, history, utc_now()),
+            json_schema=ParadoxRoundDraft.model_json_schema(),
+            schema_model=ParadoxRoundDraft,
+            settings=settings,
+            timeout_seconds=config.agent4_timeout_seconds(),
+            max_tokens=config.agent4_max_tokens(),
+        )
+        output = ParadoxRoundDraft.model_validate(result.data)
+        if not output.paradoxes:
+            raise ParadoxContractError("модель вернула пустой раунд парадоксов после повтора")
     if int(output.round_number) != round_number:
-        raise ParadoxContractError(
-            f"модель вернула раунд {output.round_number}, ожидался {round_number}"
+        logger.warning(
+            "paradox: модель вернула раунд %s, ожидался %s — номер выставляет бэкенд",
+            output.round_number,
+            round_number,
         )
     return _sanitize_round(output, round_number), _run_info(result)
 
@@ -164,7 +208,7 @@ def synthesize(
         if truth and truth not in truths:
             truths.append(truth)
     if not truths:
-        raise ParadoxContractError("синтез не дал ни одного вскрытого объяснения")
+        logger.warning("paradox synthesis: модель не дала вскрытых объяснений — принимаем пустой список")
 
     facts: list[ParadoxFactDraft] = []
     for raw in output.new_verified_constraints:
@@ -218,7 +262,7 @@ def synthesize(
         ParadoxSynthesisResult(
             synthesized_truths=truths[:5],
             new_verified_constraints=facts[:4],
-            resolved_anomalies=resolved,
+            resolved_anomalies=resolved[:6],
             new_open_anomalies=new_open[:3],
         ),
         _run_info(result),

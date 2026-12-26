@@ -2,18 +2,16 @@
 
 Модуль отвечает за контракт, а не за «творчество»: он строит промпт, вызывает LLM через
 ``llm_client.call_structured`` (тот же путь, что у Агента 1 — mock-режим подхватывается сам),
-проверяет только общее число гипотез, чистит формулировки и переводит
+проверяет только структуру ответа, чистит формулировки и переводит
 ``initial_priority`` в стартовые веса. Распределение по шести категориям свободное:
-никаких квот «по N на срез» здесь нет.
+никаких квот «по N на срез» здесь нет. Смысловые замечания (пересказ факта, длина,
+дубли, корневая атака) — soft warnings: они не отменяют ответ и не запускают ретрай.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
-
-from pydantic import ConfigDict, Field, model_validator
 
 from .. import config
 from ..schemas import (
@@ -147,29 +145,16 @@ def _attacks_anomaly(draft: SwarmHypothesisDraft, context: FinalContextPayload) 
 
 
 def _model_for(total: int) -> type[Agent2Output]:
-    """Схема с жёстким общим числом гипотез, но без квот по категориям.
+    """Схема ответа Агента 2 без квот и без жёсткого числа гипотез.
 
-    Расхождение по ``total`` валится внутри ``call_structured`` и уходит на ремонт-ретрай.
-    Распределение по шести категориям проверяется только на допустимость значений схемой:
-    любая категория может быть пустой, если в ней нет реальной неопределённости.
+    ``total`` остаётся подсказкой для промпта, а не контрактом валидации: если модель
+    вернула на 1–2 гипотезы больше или меньше, рой принимается целиком. Дубли заголовков
+    разводит ``_normalize_drafts``, неизвестный срез уже заменён безопасным значением
+    на уровне ``SwarmHypothesisDraft``. Ретрай остаётся только для невалидного JSON,
+    нарушения схемы и пустого массива.
     """
-
-    class _SwarmOutput(Agent2Output):
-        model_config = ConfigDict(extra="ignore")
-        hypotheses: list[SwarmHypothesisDraft] = Field(min_length=total, max_length=total)
-
-        @model_validator(mode="after")
-        def _check_swarm(self) -> "_SwarmOutput":
-            if len(self.hypotheses) != total:
-                raise ValueError(f"нужно ровно {total} гипотез, пришло {len(self.hypotheses)}")
-            titles = [re.sub(r"\s+", " ", h.title.strip().lower()) for h in self.hypotheses]
-            duplicates = [title for title, count in Counter(titles).items() if count > 1]
-            if duplicates:
-                raise ValueError("гипотезы дублируются по смыслу заголовка: " + "; ".join(duplicates[:3]))
-            return self
-
-    _SwarmOutput.__name__ = "Agent2Output"
-    return _SwarmOutput
+    _ = total
+    return Agent2Output
 
 
 def _words(text: str) -> list[str]:
@@ -180,14 +165,14 @@ def _normalize_title(title: str, description: str = "") -> str:
     """10–30 слов: механизм → почему он блокирует выход.
 
     Модель может дать короткую телеграмму («Ставка на рывок») — разворачиваем её
-    описанием, но не добавляем шаблонный хвост. Если и описание не помогло,
-    ``_draft_issues`` отправит рой на один LLM-retry.
+    описанием, но не добавляем шаблонный хвост. Короткая формулировка остаётся
+    валидной: ``_draft_issues`` только логирует замечание.
     """
     words = _words(title)
     if len(words) < TITLE_MIN_WORDS and description:
         words.extend(_words(description))
     text = " ".join(words[:TITLE_MAX_WORDS]).strip(" ,;:—-")
-    return text[:TITLE_LIMIT].strip()
+    return (text[:TITLE_LIMIT].strip() or "Гипотеза без формулировки")
 
 
 def _unique_title(title: str, used: set[str]) -> str:
@@ -197,7 +182,7 @@ def _unique_title(title: str, used: set[str]) -> str:
     while candidate.lower() in used:
         suffix += 1
         words = _words(base)[: TITLE_MAX_WORDS - 2]
-        candidate = f"{' '.join(words)} · {suffix}"
+        candidate = f"{' '.join(words)} · {suffix}"[:TITLE_LIMIT].strip()
     used.add(candidate.lower())
     return candidate
 
@@ -232,7 +217,7 @@ def _draft_issues(
     context: FinalContextPayload,
     per_slice: int | None = None,
 ) -> list[str]:
-    """Возвращает замечания к рою. Любое замечание — повод на один LLM-retry, не повод для шаблона.
+    """Возвращает soft-замечания к рою: только лог, без ретрая и без шаблонов.
 
     ``per_slice`` принимается только для совместимости со старыми вызовами и не влияет
     на проверку: квоты по категориям удалены.
@@ -306,11 +291,22 @@ def _call_agent2(
                 }
             )
         )
+    if not drafts:
+        # Пустой массив — единственная смысловая причина, по которой ещё имеет смысл
+        # попросить модель ответить снова: без гипотез проверять нечего.
+        raise llm_client.LLMContractError("модель вернула пустой массив гипотез")
+
     if len(drafts) != count:
-        raise Agent2ContractError(f"рой собран неверно: {len(drafts)} гипотез вместо {count}")
+        logger.warning(
+            "agent 2: получено %s гипотез вместо запрошенных %s — принимаем рой как есть",
+            len(drafts),
+            count,
+        )
 
     drafts = _normalize_drafts(drafts)
     issues = _draft_issues(drafts, context)
+    if issues:
+        logger.warning("agent 2 soft issues (без ретрая): %s", "; ".join(issues[:8]))
     return drafts, output, result, issues
 
 
@@ -323,19 +319,21 @@ def generate(
 ) -> tuple[list[SwarmHypothesis], LLMRunInfo, str]:
     """Возвращает (рой, метаданные вызова, заметку модели).
 
-    Никаких захардкоженных гипотез: при нарушении смысловых инвариантов — ровно один
-    повторный вызов LLM с перечнем замечаний. Если и он не прошёл, сессия падает
-    контрактной ошибкой, а не подмешивает шаблоны в живой рой.
+    Fail-open: смысловые замечания (пересказ факта, длина, дубли, корневая атака)
+    только логируются и никогда не запускают повторный вызов. Один ретрай остаётся
+    для структурного сбоя — невалидный JSON/схема или пустой массив гипотез.
     """
     model = _model_for(count)
 
+    retry_used = False
     try:
         drafts, output, result, issues = _call_agent2(
             context, profile, count, model, settings, funnel
         )
     except llm_client.LLMContractError as exc:
-        # Формат/число гипотез не прошли схему: один автоматический повтор через LLM,
+        # Структурный сбой (JSON/схема/пустой массив): ровно один повтор через LLM,
         # без детерминированной «догенерации» и без шаблонов.
+        retry_used = True
         logger.warning("agent 2 schema retry: %s", str(exc)[:240])
         drafts, output, result, issues = _call_agent2(
             context,
@@ -346,22 +344,8 @@ def generate(
             funnel,
             repair_notes=[f"предыдущий ответ не прошёл контракт схемы: {str(exc)[:200]}"],
         )
-    retry_used = False
-    if issues:
-        retry_used = True
-        logger.warning("agent 2 semantic retry: %s", "; ".join(issues[:6]))
-        drafts, output, result, retry_issues = _call_agent2(
-            context, profile, count, model, settings, funnel, repair_notes=issues
-        )
-        if retry_issues:
-            raise Agent2ContractError(
-                "рой не прошёл смысловой контракт после одного повтора: " + "; ".join(retry_issues[:4])
-            )
 
-    if len(drafts) != count:
-        raise Agent2ContractError(f"рой собран неверно: {len(drafts)} гипотез вместо {count}")
-
-    swarm = weight_engine.build_swarm(drafts, count)
+    swarm = weight_engine.build_swarm(drafts, len(drafts))
     run_info = LLMRunInfo(
         mode=result.mode,
         provider=result.provider,
@@ -373,5 +357,5 @@ def generate(
     )
     note = output.swarm_note.strip()
     if retry_used:
-        note = (note + " [контракт: 1 повтор после смысловых замечаний]").strip()[:400]
+        note = (note + " [контракт: 1 повтор после структурного сбоя]").strip()[:400]
     return swarm, run_info, note

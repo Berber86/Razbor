@@ -1,13 +1,14 @@
 """Strategy_Architect: пространство решений из проверенных фактов, без терапевтических клише.
 
 Модуль отвечает за контракт, а не за «творчество»: строит промпт, вызывает тот же
-``llm_client.call_structured``, проверяет 2–3 ортогональных маршрута и один раз повторяет
-вызов при смысловом нарушении. Шаблонных маршрутов здесь нет: если модель не дала
-пространство решений, сессия падает контрактной ошибкой, а не подменяет его заглушкой.
+``llm_client.call_structured``, очищает 2–3 маршрута и логирует смысловые расхождения.
+Ретрай остаётся только для структурного сбоя (невалидный JSON/схема или пустой массив
+маршрутов); контентные замечания не отменяют валидный ответ.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 
 from .. import config
@@ -24,6 +25,8 @@ from ..schemas import (
     UserProfile,
 )
 from . import dossier_plan, llm_client, prompts
+
+logger = logging.getLogger("razbor.strategy")
 
 TITLE_LIMIT = 240
 MECHANISM_LIMIT = 1200
@@ -106,9 +109,12 @@ def _call_agent6(
         timeout_seconds=config.agent6_timeout_seconds(),
     )
     output = StrategyArchitectOutput.model_validate(result.data)
+    if not output.routes:
+        # Пустой массив — структурный сбой: просим модель ответить ещё раз.
+        raise llm_client.LLMContractError("Strategy_Architect вернул пустой массив маршрутов")
     issues = _semantic_issues(output, context)
     if issues:
-        raise StrategyContractError("; ".join(issues))
+        logger.warning("agent 6 soft issues (без ретрая): %s", "; ".join(issues[:8]))
     return output, result
 
 
@@ -125,25 +131,50 @@ def generate(
         raise StrategyContractError("маршруты строятся после остановки воронки: нет итога диагностики")
     try:
         output, result = _call_agent6(context, profile, swarm, diagnosis, settings, funnel)
-    except (StrategyContractError, llm_client.LLMContractError):
+    except llm_client.LLMContractError as exc:
+        # Ретрай только для структурного сбоя: невалидный JSON/схема или пустые маршруты.
+        logger.warning("agent 6 schema retry: %s", str(exc)[:240])
         try:
             output, result = _call_agent6(context, profile, swarm, diagnosis, settings, funnel)
-        except (StrategyContractError, llm_client.LLMContractError) as retry_exc:
+        except llm_client.LLMContractError as retry_exc:
             raise StrategyContractError(
                 "Strategy_Architect не дал пространство решений после повтора: "
                 f"{retry_exc}"
             ) from retry_exc
     routes = [_clean_route(route) for route in output.routes]
-    summary = [_clean(line, SUMMARY_LIMIT) for line in output.hard_constraints_summary if _clean(line, SUMMARY_LIMIT)]
-    if len(routes) < 2:
-        raise StrategyContractError("нужно минимум два принципиально разных маршрута")
-    if not summary:
-        raise StrategyContractError("сводка жёстких ограничений пустая после очистки")
+    # В интерфейсе ровно три слота R1–R3. Лишние маршруты не роняют ответ —
+    # просто не показываются; id дублей разводим по свободным слотам.
+    if len(routes) > 3:
+        logger.warning("agent 6: маршрутов %s — показываем первые три", len(routes))
+        routes = routes[:3]
+    used_ids: set[str] = set()
+    free_ids = ["R1", "R2", "R3"]
     for route in routes:
-        if len(route.title) < 8 or len(route.core_mechanism) < 20:
-            raise StrategyContractError(f"маршрут {route.id} пустой после очистки")
-        if len(route.honest_cost_and_risks) < 20 or len(route.first_condition) < 5:
-            raise StrategyContractError(f"маршрут {route.id}: не названа честная цена или условие старта")
+        if route.id not in free_ids or route.id in used_ids:
+            replacement = next((rid for rid in free_ids if rid not in used_ids), "R3")
+            logger.warning("agent 6: неизвестный/дублирующий id маршрута %s — заменён на %s", route.id, replacement)
+            route.id = replacement
+        used_ids.add(route.id)
+    summary = [_clean(line, SUMMARY_LIMIT) for line in output.hard_constraints_summary if _clean(line, SUMMARY_LIMIT)]
+    # Длина, «пустота» и число маршрутов — стилистические правила промпта. Они попадают
+    # в лог, но не отменяют валидный JSON и не запускают повторный вызов.
+    if len(routes) < 2:
+        logger.warning("agent 6: маршрутов меньше двух (%s) — принимаем как есть", len(routes))
+    if not summary:
+        logger.warning("agent 6: сводка жёстких ограничений пустая — принимаем как есть")
+    for route in routes:
+        short = [
+            name
+            for name, ok in (
+                ("title", len(route.title) >= 8),
+                ("core_mechanism", len(route.core_mechanism) >= 20),
+                ("honest_cost_and_risks", len(route.honest_cost_and_risks) >= 20),
+                ("first_condition", len(route.first_condition) >= 5),
+            )
+            if not ok
+        ]
+        if short:
+            logger.warning("agent 6: маршрут %s короче рекомендаций в полях %s", route.id, ", ".join(short))
     space = StrategySpace(
         status="ready",
         hard_constraints_summary=summary[:6],

@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-from pydantic import ValidationError
-
 from backend.app import store
 from backend.app.schemas import (
     DOSSIER_BLOCK_IDS,
@@ -231,19 +228,18 @@ def _block(block_id: str) -> dict:
     }
 
 
-def test_dossier_schema_requires_exact_plan():
+def test_dossier_schema_accepts_extra_and_missing_blocks_without_contract_error():
+    """Fail-open: план блоков — правило промпта, а не повод отклонить валидный JSON."""
     plan = ["verdict", "reality_vs_strategy", "failure_modes", "leverage_action"]
     model = dossier_generator._model_for(plan)
     payload = {"strategist_note": "заметка", "blocks": [_block(block_id) for block_id in plan]}
     assert [block.id for block in model.model_validate(payload).blocks] == plan
 
     extra = dict(payload, blocks=[*payload["blocks"], _block("hidden_context")])
-    with pytest.raises(ValidationError):
-        model.model_validate(extra)
+    assert len(model.model_validate(extra).blocks) == len(plan) + 1
 
     missing = dict(payload, blocks=payload["blocks"][:-1])
-    with pytest.raises(ValidationError):
-        model.model_validate(missing)
+    assert len(model.model_validate(missing).blocks) == len(plan) - 1
 
 
 def test_dossier_schema_accepts_three_blocks_without_psychology():

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime
 
@@ -22,6 +23,8 @@ from ..schemas import (
     utc_now,
 )
 from . import llm_client, prompts, structural_detector
+
+logger = logging.getLogger("razbor.context")
 
 # Какие параметры калибровки считаются покрытыми категорией профиля.
 # Покрытый факт не выкидывается: профиль — APPROXIMATE_UI_CHIP, его нужно подтвердить или поправить.
@@ -170,6 +173,8 @@ def _sanitize(output: Agent1Output) -> Agent1Output:
                 oid = f"{oid}_x"
             seen_option_ids.add(oid)
             label = option.label.strip().rstrip(".!").strip()
+            if not label:
+                continue
             options.append(option.model_copy(update={"id": oid, "label": label[:40]}))
 
         if len(options) < 2:
@@ -185,8 +190,11 @@ def _sanitize(output: Agent1Output) -> Agent1Output:
         )
 
     if len(groups) < 3:
-        raise AgentContractError(
-            f"after sanitizing there are only {len(groups)} usable chip groups, contract requires 3–5"
+        # 3–5 групп — правило промпта. Короткая калибровка не должна ронять сессию:
+        # показываем сколько есть, а недостающие параметры соберёт воронка парадоксов.
+        logger.warning(
+            "agent 1: после очистки осталось %s групп чипсов вместо рекомендованных 3–5 — принимаем как есть",
+            len(groups),
         )
 
     # Открытые вопросы переехали в «Воронку парадоксов»: калибровка — только быстрые чипсы.
