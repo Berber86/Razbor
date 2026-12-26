@@ -295,7 +295,9 @@ def test_guard_fixes_sloppy_model_verdicts():
     fixed, notes = info_gain_selector.apply_answer_guards(probe, ProbeAnswer(option_ids=["card_1"]), swarm, {})
     assert fixed["H01"] == "support_soft"
     assert fixed["H02"] == "refute_soft" and fixed["H03"] == "refute_soft"
-    assert len(notes) == 3
+    # широкий круг: четвёртая живая версия тоже задевается, иначе нет отсечения
+    assert fixed["H04"] == "refute_soft"
+    assert len(notes) == 4
 
     # текст пользователя сильнее выбранной карточки: не перебиваем refute модели
     fixed_text, _ = info_gain_selector.apply_answer_guards(
@@ -333,11 +335,11 @@ def test_guard_fixes_sloppy_model_verdicts():
 
 def test_multipliers_match_fix_spec():
     assert weight_engine.VERDICT_MULTIPLIERS == {
-        "refute_hard": 0.05,
-        "refute_soft": 0.25,
+        "refute_hard": 0.04,
+        "refute_soft": 0.22,
         "neutral": 1.0,
-        "support_soft": 2.6,
-        "support_hard": 5.5,
+        "support_soft": 2.8,
+        "support_hard": 6.0,
     }
     assert info_gain_selector.VERDICT_WEIGHT == weight_engine.VERDICT_MULTIPLIERS
     # отсечение больше не зависит от размера роя: порог абсолютный

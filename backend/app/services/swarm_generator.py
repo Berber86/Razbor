@@ -21,6 +21,7 @@ from ..schemas import (
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
+    ParadoxFunnel,
     SwarmHypothesis,
     SwarmHypothesisDraft,
     SwarmSlice,
@@ -50,7 +51,10 @@ PARROT_GUARDED_SLICES: tuple[SwarmSlice, ...] = ("attribution_and_illusions", "h
 FACT_OVERLAP_LIMIT = 3
 ANOMALY_OVERLAP_LIMIT = 2
 
-TITLE_LIMIT = 90
+TITLE_LIMIT = 360
+TITLE_MIN_WORDS = 10
+TITLE_MAX_WORDS = 30
+TITLE_TAIL = "и это удерживает текущий тупик, пока механизм приносит скрытую выгоду"
 
 
 class Agent2ContractError(RuntimeError):
@@ -248,13 +252,33 @@ DEFAULT_ANOMALY_TEXT = (
 )
 
 
+def _words(text: str) -> list[str]:
+    return [word for word in re.sub(r"\s+", " ", text).strip().split(" ") if word]
+
+
+def _normalize_title(title: str, description: str = "") -> str:
+    """10–30 слов: механизм → почему он блокирует выход.
+
+    Модель может дать короткую телеграмму («Ставка на рывок») — разворачиваем её
+    описанием и хвостом причины, чтобы карточка радара читалась без клика.
+    """
+    words = _words(title)
+    if len(words) < TITLE_MIN_WORDS and description:
+        words.extend(_words(description))
+    if len(words) < TITLE_MIN_WORDS:
+        words.extend(_words(TITLE_TAIL))
+    text = " ".join(words[:TITLE_MAX_WORDS]).strip(" ,;:—-")
+    return text[:TITLE_LIMIT].strip() or "Без названия"
+
+
 def _unique_title(title: str, used: set[str]) -> str:
-    base = title[:TITLE_LIMIT]
+    base = _normalize_title(title)
     candidate = base
     suffix = 1
     while candidate.lower() in used:
         suffix += 1
-        candidate = f"{base[: TITLE_LIMIT - 4]} · {suffix}"
+        words = _words(base)[: TITLE_MAX_WORDS - 2]
+        candidate = f"{' '.join(words)} · {suffix}"
     used.add(candidate.lower())
     return candidate
 
@@ -272,19 +296,21 @@ def _fallback_draft(
         anomaly_text = anomaly.anomaly if anomaly else DEFAULT_ANOMALY_TEXT
         why = anomaly.why_it_matters if anomaly else "Корень может лежать выше по течению, чем заявленная тема."
         title, template = ROOT_ANGLES[seed % len(ROOT_ANGLES)]
+        description = template.format(anomaly=anomaly_text, why=why)[:600]
         return SwarmHypothesisDraft(
             slice=slice_name,
-            title=_unique_title(title, used),
-            description=template.format(anomaly=anomaly_text, why=why)[:600],
+            title=_unique_title(_normalize_title(title, description), used),
+            description=description,
             initial_priority=6 + seed % 3,
         )
 
     templates = DEPTH_TEMPLATES.get(slice_name) or DEPTH_TEMPLATES["strategy_and_mechanics"]
     title, description = templates[seed % len(templates)]
+    description = description[:600]
     return SwarmHypothesisDraft(
         slice=slice_name,
-        title=_unique_title(title, used),
-        description=description[:600],
+        title=_unique_title(_normalize_title(title, description), used),
+        description=description,
         initial_priority=5 + seed % 3,
     )
 
@@ -329,7 +355,17 @@ def _repair_drafts(
             notes.append(f"корневой срез усилен: {repaired[index].title}")
             repaired[index] = _fallback_draft(ROOT_SLICE, context, seed, used)
             seed += 1
-    return repaired, notes
+
+    normalized: list[SwarmHypothesisDraft] = []
+    used_titles: set[str] = set()
+    for draft in repaired:
+        title = _normalize_title(draft.title, draft.description)
+        if title.lower() in used_titles:
+            title = _unique_title(title, used_titles)
+        else:
+            used_titles.add(title.lower())
+        normalized.append(draft.model_copy(update={"title": title}))
+    return normalized, notes
 
 
 def _clean_title(raw: str) -> str:
@@ -349,6 +385,7 @@ def generate(
     profile: UserProfile,
     count: int,
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[list[SwarmHypothesis], LLMRunInfo, str]:
     """Возвращает (рой, метаданные вызова, заметку модели)."""
     per_slice = weight_engine.per_slice(count)
@@ -356,7 +393,7 @@ def generate(
 
     result = llm_client.call_structured(
         system_prompt=prompts.agent2_system_prompt(),
-        user_prompt=prompts.agent2_user_prompt(context, profile, count, per_slice),
+        user_prompt=prompts.agent2_user_prompt(context, profile, count, per_slice, funnel),
         json_schema=model.model_json_schema(),
         schema_model=model,
         settings=settings,

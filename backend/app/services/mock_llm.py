@@ -1414,6 +1414,25 @@ def _json_block(pattern: re.Pattern[str], text: str, fallback):
         return fallback
 
 
+def _clip_text(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit + 1].rsplit(" ", 1)[0].rstrip(" ,;:—-") or text[:limit]
+
+
+def _mock_long_hypothesis_title(short: str, description: str) -> str:
+    """Мок-заголовок в том же формате, что требует промпт: 10–30 слов, механизм → тупик."""
+    words = f"{short}. {description}".replace("\n", " ").split()
+    words = [word for word in words if word]
+    if len(words) > 30:
+        words = words[:30]
+    if len(words) < 10:
+        words.extend("и это удерживает текущий тупик, пока механизм приносит скрытую выгоду".split())
+    text = " ".join(words[:30]).strip(" ,;:—-")
+    return text[:360].strip()
+
+
 def _swarm_payload(user_prompt: str) -> dict[str, Any]:
     total_match = SWARM_TOTAL_RE.search(user_prompt)
     per_match = SWARM_PER_RE.search(user_prompt)
@@ -1478,6 +1497,9 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
                 )
                 break
 
+    for hypothesis in hypotheses:
+        hypothesis["title"] = _mock_long_hypothesis_title(hypothesis["title"], hypothesis["description"])
+
     domain = str(context.get("domain") or "решение")
     return {
         "swarm_note": (
@@ -1500,12 +1522,9 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     asked = {str(item.get("question", "")).strip() for item in history if isinstance(item, dict)}
     context = _json_block(CONTEXT_JSON_RE, user_prompt, {})
 
-    # direct_fork двигает 1–2 гипотезы и бессмыслен, когда у лидера нет живых конкурентов
-    # в его срезе: такая развилка оставит остальной рой с дельтой 0.0%. Тогда — карточки.
-    top_slice = str(living[0].get("slice"))
-    top_slice_alive = sum(1 for item in living if item.get("slice") == top_slice)
-    fork_is_narrow = top_slice_alive < 2 and len(living) >= 3
-    cards_probe = len(living) >= 3 and (step % 2 == 1 or fork_is_narrow)
+    # Короткая воронка: Зонд 1 — карточки на широкий механизм, Зонд 2 — прямая развилка
+    # по верхней версии. Широту второму зонду даёт sweep в вердиктах, а не тип карточки.
+    cards_probe = len(living) >= 3 and step % 2 == 1
     if cards_probe:
         # Анти-фасадный зонд: пока в контексте есть структурные аномалии или живые версии
         # корневого среза, один из первых двух зондов обязан проверять именно корень,
@@ -1583,9 +1602,10 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
         }
 
     target = living[0]
-    question = f"Проверяем дерзкую версию: {str(target.get('title', '')).lower()}. Это про тебя?"
+    target_title = _clip_text(str(target.get("title", "")), 170).lower().rstrip(" .")
+    question = f"Проверяем дерзкую версию: {target_title}. Это про тебя?"
     if question in asked:
-        question = f"Ставим на то, что главное — «{str(target.get('title', '')).lower()}». Попал?"
+        question = f"Ставим на то, что главное — «{target_title}». Попал?"
     return {
         "probe_type": "direct_fork",
         "question": question,
@@ -1829,11 +1849,62 @@ def _verdicts_core(user_prompt: str) -> dict[str, Any]:
         if hypothesis_id and all(item["hypothesis_id"] != hypothesis_id for item in verdicts):
             verdicts.append({"hypothesis_id": hypothesis_id, "verdict": verdict, "note": note})
 
+    def sweep() -> None:
+        """Широкий круг: за один зонд задевается ~50% активных версий по всем срезам.
+
+        Верхний вес каждого среза защищён, чтобы срез не исчезал из досье целиком;
+        остальные получают refute_soft — иначе десятки версий остаются с дельтой 0.0%.
+        """
+        # первый ответ задевает половину роя; второй зонд — точечная развилка, а широту
+        # ему добавляет детерминированный guard, чтобы итог не превысил 40–60%.
+        if int(probe.get("step") or 1) > 1:
+            return
+        target = (
+            max(1, (len(active) + 1) // 2)
+            if len(active) <= 8
+            else max(1, (len(active) * 3 + 9) // 7)
+        )
+        touched = {str(item["hypothesis_id"]) for item in verdicts if item["verdict"] != "neutral"}
+        need = max(0, target - len(touched))
+        if need == 0:
+            return
+        protected: set[str] = set()
+        by_slice: dict[str, list[dict[str, Any]]] = {}
+        for item in active:
+            by_slice.setdefault(str(item.get("slice")), []).append(item)
+        keep_per_slice = 2 if len(active) >= 16 else 1
+        for items in by_slice.values():
+            ranked = sorted(
+                items,
+                key=lambda item: float(item.get("weight") or item.get("confidence") or 0),
+                reverse=True,
+            )
+            protected.update(str(item.get("id")) for item in ranked[:keep_per_slice])
+        candidates = [
+            item
+            for item in active
+            if str(item.get("id")) not in protected and str(item.get("id")) not in touched
+        ]
+        candidates.sort(key=lambda item: float(item.get("weight") or item.get("confidence") or 0))
+        for item in candidates:
+            if need == 0:
+                break
+            before = len(verdicts)
+            weight = float(item.get("weight") or item.get("confidence") or 0)
+            add(
+                str(item.get("id")),
+                "refute_hard" if weight >= 0.35 else "refute_soft",
+                "Зонд проверял другую ось: этот механизм ответом не подтверждён",
+            )
+            if len(verdicts) > before:
+                need -= 1
+
     if nothing_fits:
         if probe_type == "provocation_cards":
             for option in options:
                 for hid in _card_links(option):
                     add(hid, "refute_hard", "Ни одна карточка не подошла: предложенные механизмы отвергнуты")
+            sweep()
             return {
                 "read": "Ни одна карточка не подошла: все предложенные механизмы отвергнуты, ось раскола нужно менять.",
                 "verdicts": verdicts,
@@ -1841,6 +1912,7 @@ def _verdicts_core(user_prompt: str) -> dict[str, Any]:
             }
         for hid in targets:
             add(hid, "refute_hard", "Развилка промахнулась: проверяемая версия отвергнута")
+        sweep()
         return {
             "read": "Ни один вариант не подошёл: развилка промахнулась мимо реальной причины.",
             "verdicts": verdicts,
@@ -1864,6 +1936,7 @@ def _verdicts_core(user_prompt: str) -> dict[str, Any]:
             for hid in matched:
                 if hid not in chosen_links:
                     add(hid, "support_soft", "Свой текст пользователя совпал с этим механизмом")
+            sweep()
             read = "Пользователь отверг все карточки и сформулировал свой вариант"
             if free_text:
                 read += f": «{free_text[:80]}»"
@@ -1881,7 +1954,17 @@ def _verdicts_core(user_prompt: str) -> dict[str, Any]:
             if hid in chosen_links:
                 add(hid, "support_hard", "Выбранная карточка прямо указывает на этот механизм")
             else:
-                add(hid, "refute_soft", "Карточку не выбрали — механизм отклонён в пользу другого")
+                linked = next(
+                    (item for item in active if str(item.get("id")) == hid),
+                    {},
+                )
+                weight = float(linked.get("weight") or linked.get("confidence") or 0)
+                add(
+                    hid,
+                    "refute_hard" if weight >= 0.35 else "refute_soft",
+                    "Карточку не выбрали — механизм отклонён в пользу другого",
+                )
+        sweep()
         labels = "; ".join(chosen_labels)[:160]
         read = f"Выбрано: «{labels}». Карточки-конкуренты ослабли, выбранный механизм подтверждён."
         if free_text:
@@ -1917,6 +2000,7 @@ def _verdicts_core(user_prompt: str) -> dict[str, Any]:
     if free_text and matched:
         for hid in matched:
             add(hid, "support_soft", "Свободный текст совпал с этим механизмом")
+    sweep()
     return {"read": read, "verdicts": verdicts, "next_focus": "уточнить, какой механизм подтвердил текст"}
 
 
@@ -2457,14 +2541,17 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
 
     by_id: dict[str, dict[str, Any]] = {
         "verdict": {
-            "title": (
-                f"Вердикт: держит «{confirmed_first.get('title')}»"
-                if confirmed_first
-                else (
-                    f"Вердикт: верхняя версия «{first.get('title')}»"
-                    if first
-                    else "Вердикт: радар не дал лидера"
-                )
+            "title": _clip_text(
+                (
+                    f"Вердикт: держит «{confirmed_first.get('title')}»"
+                    if confirmed_first
+                    else (
+                        f"Вердикт: верхняя версия «{first.get('title')}»"
+                        if first
+                        else "Вердикт: радар не дал лидера"
+                    )
+                ),
+                120,
             ),
             "content": verdict_content,
             "evidence_refs": refs_verdict,

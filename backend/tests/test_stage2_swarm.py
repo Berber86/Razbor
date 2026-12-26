@@ -60,11 +60,11 @@ def test_swarm_init_builds_exactly_n_hypotheses(client, count):
         assert len([h for h in swarm if h["slice"] == slice_name]) == per_slice, slice_name
 
     assert all(h["status"] == "active" for h in swarm)
-    # независимые вероятности: старт 25–60%, сумма к 1.0 не нормируется
-    assert all(0.25 <= h["weight"] <= 0.60 for h in swarm)
+    # независимые вероятности: старт 25.5–57%, сумма к 1.0 не нормируется
+    assert all(0.255 <= h["weight"] <= 0.57 for h in swarm)
     assert sum(h["weight"] for h in swarm) > 1.0
-    assert payload["min_probes"] == (1 if count == 8 else 2)
-    assert payload["max_probes"] == (3 if count == 8 else 4)
+    assert payload["min_probes"] == 1
+    assert payload["max_probes"] == (1 if count == 8 else 2)
 
     probe = payload["probe"]
     assert probe["step"] == 1
@@ -234,8 +234,8 @@ def test_probe_limits_are_exposed_in_health(client):
     payload = client.get("/api/health").json()
     assert payload["hypotheses_counts"] == [8, 16, 32]
     assert payload["default_hypotheses_count"] == 16
-    assert payload["probe_limits"]["8"] == [1, 3]
-    assert payload["probe_limits"]["32"] == [2, 4]
+    assert payload["probe_limits"]["8"] == [1, 1]
+    assert payload["probe_limits"]["32"] == [1, 2]
 
 
 def test_weight_engine_eliminates_below_threshold():
@@ -247,7 +247,7 @@ def test_weight_engine_eliminates_below_threshold():
     from backend.app.schemas import SwarmHypothesisDraft
 
     swarm = weight_engine.build_swarm([SwarmHypothesisDraft(**d) for d in drafts], 8)
-    # три жёстких опровержения опускают эти факторы ниже абсолютного порога 0.15 — их отсекает
+    # три жёстких опровержения опускают эти факторы ниже абсолютного порога 0.18 — их отсекает
     verdicts = {h.id: "refute_hard" for h in swarm[:3]}
     swarm, updates = weight_engine.apply_verdicts(swarm, verdicts, 8)
     eliminated = [h for h in swarm if h.status == "eliminated"]
@@ -260,7 +260,7 @@ def test_weight_engine_eliminates_below_threshold():
 def test_weight_engine_stop_rules_by_count():
     from backend.app.schemas import SwarmHypothesisDraft
 
-    for count, (min_probes, max_probes) in ((8, (1, 3)), (16, (2, 4)), (32, (2, 4))):
+    for count, (min_probes, max_probes) in ((8, (1, 1)), (16, (1, 2)), (32, (1, 2))):
         per_slice = count // 4
         drafts = []
         for slice_name in SLICES:
@@ -285,13 +285,16 @@ def test_weight_engine_stop_rules_by_count():
         stop, _, _ = weight_engine.stop_decision(count, min_probes - 1, swarm)
         assert stop is False, "до минимума зондов воронка не останавливается"
         stop, status, reason = weight_engine.stop_decision(count, min_probes, swarm)
-        assert stop is True and status == "completed_early" and reason
+        if min_probes == max_probes:
+            assert stop is True and status == "max_probes_reached" and reason
+        else:
+            assert stop is True and status == "completed_early" and reason
+            # без подтверждённого фактора радар не считается сошедшимся
+            swarm[0].weight, swarm[0].status = 0.6, "active"
+            assert weight_engine.stop_decision(count, min_probes, swarm)[0] is False
+            swarm[0].weight, swarm[0].status = 0.9, "confirmed"
         stop, status, _ = weight_engine.stop_decision(count, max_probes, swarm)
         assert stop is True and status == "max_probes_reached"
-
-        # без подтверждённого фактора радар не считается сошедшимся
-        swarm[0].weight, swarm[0].status = 0.6, "active"
-        assert weight_engine.stop_decision(count, min_probes, swarm)[0] is False
 
 
 def test_agent_time_budgets_fit_function_limit():

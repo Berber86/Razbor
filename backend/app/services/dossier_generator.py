@@ -26,6 +26,7 @@ from ..schemas import (
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
+    ParadoxFunnel,
     ProbeStep,
     SwarmHypothesis,
     UserProfile,
@@ -240,13 +241,16 @@ def generate(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[list[DossierBlock], LLMRunInfo, str]:
     """Собирает досье по плану блоков (3–5). Возвращает (блоки, метаданные вызова, заметку стратега)."""
     plan = dossier_plan.block_plan(swarm, profile, context)
     model = _model_for(plan)
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("dossier"),
-        user_prompt=prompts.agent4_dossier_user_prompt(context, profile, swarm, history, diagnosis, swarm_note),
+        user_prompt=prompts.agent4_dossier_user_prompt(
+            context, profile, swarm, history, diagnosis, swarm_note, funnel
+        ),
         json_schema=model.model_json_schema(),
         schema_model=model,
         settings=settings,
@@ -270,12 +274,13 @@ def deep_dive(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Режим углубления: разворачивает один блок, текст блока не переписывает."""
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("deep_dive"),
         user_prompt=prompts.agent4_deep_dive_user_prompt(
-            block, context, profile, swarm, history, diagnosis, swarm_note
+            block, context, profile, swarm, history, diagnosis, swarm_note, funnel
         ),
         json_schema=Agent4DeepDiveOutput.model_json_schema(),
         schema_model=Agent4DeepDiveOutput,
@@ -311,13 +316,14 @@ def challenge(
     diagnosis: DiagnosisSummary | None,
     swarm_note: str = "",
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[DossierInteraction, LLMRunInfo]:
     """Cross-Examination: сопротивление или промах модели, без автоматического согласия."""
     note = user_note.strip()
     result = llm_client.call_structured(
         system_prompt=prompts.agent4_system_prompt("challenge"),
         user_prompt=prompts.agent4_challenge_user_prompt(
-            block, note, context, profile, swarm, history, diagnosis, swarm_note
+            block, note, context, profile, swarm, history, diagnosis, swarm_note, funnel
         ),
         json_schema=Agent4CrossExamOutput.model_json_schema(),
         schema_model=Agent4CrossExamOutput,

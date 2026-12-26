@@ -91,12 +91,14 @@ def _consolidate(client, session_id: str, force: bool = False) -> dict:
 def _ready_session(client) -> str:
     """Сессия с досье и двумя реакциями: подтверждение вердикта + оспаривание самообмана."""
     session_id, _ = _diagnose(client)
-    _dossier(client, session_id)
+    payload = _dossier(client, session_id)
     _react(client, session_id, "verdict", "hit")
+    blocks = [block["id"] for block in payload["dossier"]["blocks"]]
+    block_id = next((bid for bid in blocks if bid == "self_deception"), blocks[-1])
     _react(
         client,
         session_id,
-        "self_deception",
+        block_id,
         "challenge",
         "Мне кажется, дело не в этом: просто сейчас не мой этап",
     )
@@ -283,7 +285,8 @@ def test_deleted_item_is_not_resurrected(client):
     )
     assert client.delete(f"/api/profile/traits_and_cognitive/{added_id}").status_code == 200
 
-    _react(client, session_id, "self_deception", "hit")
+    blocks = [block["id"] for block in _dossier(client, session_id)["dossier"]["blocks"]]
+    _react(client, session_id, next(bid for bid in blocks if bid != "verdict"), "hit")
     second = _consolidate(client, session_id, force=True)
     assert added_id not in {item["id"] for item in second["profile"]["traits_and_cognitive"]}
 

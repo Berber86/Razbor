@@ -19,11 +19,11 @@ from ..schemas import MutatedHypothesisDraft, SwarmHypothesis, SwarmHypothesisDr
 # Вердикт → множитель шансов (odds). Контраст усилен: нейтральный ответ ничего не двигает,
 # жёсткое подтверждение реально выводит фактор в confirmed.
 VERDICT_MULTIPLIERS: dict[Verdict, float] = {
-    "refute_hard": 0.05,
-    "refute_soft": 0.25,
+    "refute_hard": 0.04,
+    "refute_soft": 0.22,
     "neutral": 1.0,
-    "support_soft": 2.6,
-    "support_hard": 5.5,
+    "support_soft": 2.8,
+    "support_hard": 6.0,
 }
 
 SUPPORT_VERDICTS: tuple[Verdict, ...] = ("support_soft", "support_hard")
@@ -46,12 +46,13 @@ MAX_UNCERTAIN_TO_STOP = 2
 # Досрочная остановка требует, чтобы воронка реально сработала: минимум 30% роя отсечено.
 ELIMINATED_SHARE_TO_STOP = 0.30
 
-# Стартовая уверенность: initial_priority 1..10 → 0.18..0.45.
-# Гипотеза не должна быть подтверждена авансом: старт заведомо ниже порога confirmed.
-PRIORITY_BASE = 0.15
-PRIORITY_STEP = 0.03
-INITIAL_CONFIDENCE_LOW = 0.18
-INITIAL_CONFIDENCE_HIGH = 0.45
+# Стартовая уверенность: initial_priority 1..10 → 0.255..0.57.
+# Короткая воронка зондов (1–2 шага) требует более высокого старта, чтобы один сильный
+# ответ мог вывести фактор в confirmed, а один жёсткий отказ — в eliminated.
+PRIORITY_BASE = 0.22
+PRIORITY_STEP = 0.035
+INITIAL_CONFIDENCE_LOW = 0.255
+INITIAL_CONFIDENCE_HIGH = 0.57
 
 # Мутации роя: 0–2 гипотезы за шаг, стартовая уверенность 0.65..0.75, не больше 6 за сессию.
 MUTATION_START_CONFIDENCE = 0.65
@@ -67,8 +68,12 @@ def per_slice(count: int) -> int:
 
 
 def probe_limits(count: int) -> tuple[int, int]:
-    """(минимум зондов, максимум зондов) для выбранного размера роя."""
-    return (1, 3) if count == 8 else (2, 4)
+    """(минимум зондов, максимум зондов) для выбранного размера роя.
+
+    Парадоксы уже сняли основную неясность реальности, поэтому зонды — короткое
+    контрольное добивание: один зонд для роя из 8, один-два для 16 и 32.
+    """
+    return (1, 1) if count == 8 else (1, 2)
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -76,7 +81,7 @@ def clamp(value: float, low: float, high: float) -> float:
 
 
 def initial_confidence(priority: int) -> float:
-    """Приоритет Агента 2 (1..10) → стартовая уверенность 0.18..0.45. Без нормировки."""
+    """Приоритет Агента 2 (1..10) → стартовая уверенность 0.255..0.57. Без нормировки."""
     clean = max(1, min(10, priority))
     return round(clamp(PRIORITY_BASE + clean * PRIORITY_STEP, INITIAL_CONFIDENCE_LOW, INITIAL_CONFIDENCE_HIGH), 6)
 
@@ -172,7 +177,7 @@ def apply_verdicts(
             continue
         if was_eliminated:
             # Новый факт в пользу вычеркнутой версии — это свежее свидетельство, а не продолжение
-            # старого приговора: возвращаем её хотя бы на стартовый prior, иначе ×0.05 не отыграть.
+            # старого приговора: возвращаем её хотя бы на стартовый prior, иначе ×0.04 не отыграть.
             hypothesis.weight = max(hypothesis.weight, INITIAL_CONFIDENCE_LOW)
         hypothesis.weight = update_confidence(hypothesis.weight, VERDICT_MULTIPLIERS[verdict])
         new_status = status_for_confidence(hypothesis.weight)
@@ -218,6 +223,16 @@ def _title_stems(title: str) -> set[str]:
     return {word[:5] for word in _TITLE_NOISE_RE.sub(" ", title.lower()).split() if len(word) > 2}
 
 
+def _expanded_title(title: str, description: str) -> str:
+    """Мутация тоже читается без клика: 10–30 слов, механизм → следствие."""
+    words = f"{title}. {description}".split()
+    if len(words) > 30:
+        words = words[:30]
+    if len(words) < 10:
+        words.extend("и это удерживает текущий тупик, пока механизм приносит скрытую выгоду".split())
+    return " ".join(words[:30]).strip(" ,;:—-")[:360] or title[:360]
+
+
 def add_mutations(
     swarm: list[SwarmHypothesis],
     drafts: list[MutatedHypothesisDraft],
@@ -246,11 +261,12 @@ def add_mutations(
         if any(len(stems & other) >= 3 for other in taken):
             notes.append(f"мутация «{draft.title[:40]}» отброшена: дублирует уже существующую версию")
             continue
+        title = _expanded_title(draft.title, draft.description)
         confidence = round(MUTATION_START_CONFIDENCE + MUTATION_CONFIDENCE_STEP * added, 6)
         hypothesis = SwarmHypothesis(
             id=next_hypothesis_id(swarm),
             slice=draft.slice,
-            title=draft.title.strip()[:120],
+            title=title,
             description=draft.description.strip()[:600],
             weight=confidence,
             previous_weight=confidence,

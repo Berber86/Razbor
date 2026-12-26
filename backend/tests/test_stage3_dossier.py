@@ -163,22 +163,24 @@ def test_hit_marks_feedback_without_llm_call(client):
 def test_deep_dive_appends_interaction_and_keeps_content(client):
     session_id, _ = _diagnose(client)
     before = _generate(client, session_id)
-    original = _block(before, "self_deception")["content"]
+    # набор блоков адаптивный: углубляем первый содержательный блок этой сессии
+    block_id = next(block["id"] for block in before["dossier"]["blocks"] if block["id"] != "verdict")
+    original = _block(before, block_id)["content"]
 
-    payload = _react(client, session_id, "self_deception", "deep_dive")
+    payload = _react(client, session_id, block_id, "deep_dive")
 
     interaction = payload["interaction"]
     assert interaction["type"] == "deep_dive"
     assert interaction["mode"] is None
     assert len(interaction["strategist_reply"]) >= 120
     assert interaction["updated_content"] is None
-    assert _block(payload, "self_deception")["content"] == original
+    assert _block(payload, block_id)["content"] == original
     assert payload["block"]["feedback"] is None
     assert payload["llm"] and payload["llm"][0]["mode"] == "mock"
 
     stored = SessionFile.model_validate_json((client.sessions_dir / f"{session_id}.json").read_text(encoding="utf-8"))
     assert stored.dossier is not None
-    assert len(stored.dossier.block("self_deception").interactions) == 1
+    assert len(stored.dossier.block(block_id).interactions) == 1
 
 
 def test_challenge_without_new_fact_holds_position(client):

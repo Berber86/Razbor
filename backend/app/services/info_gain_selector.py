@@ -23,6 +23,7 @@ from ..schemas import (
     LLMRunInfo,
     LLMSettings,
     MutatedHypothesisDraft,
+    ParadoxFunnel,
     Probe,
     ProbeAnswer,
     ProbeOption,
@@ -73,6 +74,8 @@ MUTATION_MIN_TEXT = 15
 # оставляя остальные с дельтой 0.0% — воронка тогда не отсекает никого. Правило добивает
 # покрытие конкурентами внутри тех же срезов: сигнал остаётся привязан к ответу.
 BREADTH_MIN = 4
+# При 1–2 зондах один ответ обязан накрыть широкий кусок роя: иначе 40–60% не отсеются.
+BREADTH_SHARE = 0.55
 FACT_MARKERS: tuple[str, ...] = (
     "показ",
     "показал",
@@ -303,11 +306,14 @@ def next_probe(
     step: int,
     count: int,
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[Probe, LLMRunInfo]:
     min_probes, max_probes = weight_engine.probe_limits(count)
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
-        user_prompt=prompts.agent3_probe_user_prompt(context, swarm, history, step, min_probes, max_probes),
+        user_prompt=prompts.agent3_probe_user_prompt(
+            context, swarm, history, step, min_probes, max_probes, funnel
+        ),
         json_schema=Agent3ProbeOutput.model_json_schema(),
         schema_model=Agent3ProbeOutput,
         settings=settings,
@@ -330,7 +336,8 @@ def apply_answer_guards(
     бустить цель при «Частично». Здесь это исправляется без доверия к LLM — сигнал воронки
     не должен зависеть от аккуратности модели.
     """
-    known = {h.id for h in swarm if h.status != "eliminated"}
+    # Подтверждённый фактор не разжаловывается невыбранной карточкой: двигаем только active.
+    known = {h.id for h in swarm if h.status == "active"}
     all_ids = {h.id for h in swarm}
     # вердикты по вычеркнутым сохраняем: support реабилитирует гипотезу, refute/neutral ничего не меняют
     result: dict[str, Verdict] = {hid: v for hid, v in verdicts.items() if hid in all_ids}
@@ -397,10 +404,14 @@ def _enforce_breadth(
     реально проверял: выбранная карточка/«попал в точку» вытесняет конкурентов своего
     среза, отвергнутые карточки и «всё мимо» ослабляют версии отвергнутого механизма.
     """
-    living = [h for h in swarm if h.status != "eliminated"]
+    living = [h for h in swarm if h.status == "active"]
     living_ids = {h.id for h in living}
+    # Воронка уже в целевой зоне 40–60% отсечения: не раздуваем её вторым зондом.
+    eliminated_share = 1 - len([h for h in swarm if h.status != "eliminated"]) / len(swarm) if swarm else 0.0
+    if eliminated_share >= 0.45:
+        return []
     touched = {hid for hid, verdict in result.items() if verdict != "neutral" and hid in living_ids}
-    need = min(BREADTH_MIN, len(living))
+    need = min(len(living), max(BREADTH_MIN, math.ceil(len(living) * BREADTH_SHARE)))
     if len(touched) >= need:
         return []
 
@@ -424,8 +435,10 @@ def _enforce_breadth(
     if not watch_slices:
         return []
 
-    candidates = [h for h in living if h.slice in watch_slices and h.id not in touched]
-    candidates.sort(key=lambda h: h.weight)
+    # Сначала конкуренты в проверенных срезах, затем смежные версии по всему рою:
+    # при одном зонде именно широта создаёт видимый сдвиг и отсечение.
+    candidates = [h for h in living if h.id not in touched]
+    candidates.sort(key=lambda h: (h.slice not in watch_slices, h.weight))
     notes: list[str] = []
     for hypothesis in candidates:
         if len(touched) >= need:
@@ -444,6 +457,7 @@ def evaluate_answer(
     answer: ProbeAnswer,
     swarm: list[SwarmHypothesis],
     settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
 ) -> tuple[Agent3VerdictsOutput, LLMRunInfo, dict[str, Verdict]]:
     """Возвращает (сырой разбор, метаданные, карта вердиктов, заметки детерминированных правок)."""
     answer_payload = {
@@ -454,7 +468,7 @@ def evaluate_answer(
     }
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
-        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm),
+        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm, funnel),
         json_schema=Agent3VerdictsOutput.model_json_schema(),
         schema_model=Agent3VerdictsOutput,
         settings=settings,

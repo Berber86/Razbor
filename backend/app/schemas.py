@@ -646,7 +646,14 @@ class SwarmHypothesisDraft(BaseModel):
     def _legacy_slice(cls, value: object) -> object:
         return LEGACY_SWARM_SLICES.get(str(value), value)
 
-    title: str = Field(min_length=3, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    title: str = Field(
+        min_length=3,
+        max_length=360,
+        description=(
+            "Причинно-следственная гипотеза 10–30 слов: [скрытый механизм] → [почему он блокирует выход]. "
+            "Короткие заголовки генератор разворачивает по description."
+        ),
+    )
     description: str = Field(min_length=10, max_length=600, description="Суть гипотезы, 1–2 предложения")
     initial_priority: int = Field(ge=1, le=10, description="Стартовый приоритет: 10 — самая правдоподобная версия")
     profile_anchor: str | None = Field(
@@ -671,7 +678,7 @@ class SwarmHypothesis(BaseModel):
     def _legacy_slice(cls, value: object) -> object:
         return LEGACY_SWARM_SLICES.get(str(value), value)
 
-    title: str
+    title: str = Field(min_length=3, max_length=360)
     description: str
     weight: float = Field(ge=0.0, le=1.0)
     previous_weight: float = Field(ge=0.0, le=1.0)
@@ -766,7 +773,11 @@ class MutatedHypothesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     slice: SwarmSlice
-    title: str = Field(min_length=6, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
+    title: str = Field(
+        min_length=6,
+        max_length=360,
+        description="10–30 слов: скрытый механизм → почему он удерживает тупик",
+    )
     description: str = Field(min_length=10, max_length=600, description="Что объясняет новый факт, 1–2 предложения")
     replaces_hypothesis_id: str | None = Field(
         default=None,

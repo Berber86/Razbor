@@ -2711,11 +2711,11 @@ kbd {
 
 .radar__head {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas:
-    'id title weight'
-    'id delta delta';
-  gap: 0 8px;
+    'id . weight delta'
+    'title title title title';
+  gap: 3px 8px;
   width: 100%;
   padding: 0;
   border: none;
@@ -2730,18 +2730,14 @@ kbd {
   font-size: 10.5px;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
-  padding-top: 1px;
 }
 
 .radar__title {
   grid-area: title;
   font-size: 12px;
-  line-height: 1.38;
+  line-height: 1.42;
   color: var(--dim);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .radar__head:hover .radar__title {
@@ -2787,6 +2783,7 @@ kbd {
 
 .radar__delta {
   grid-area: delta;
+  justify-self: end;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   margin-top: 1px;
@@ -4462,10 +4459,7 @@ kbd {
 
 .radar__frame-value {
   color: var(--text);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
 }
 
 .radar__frame-note {

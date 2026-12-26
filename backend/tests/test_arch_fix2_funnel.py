@@ -82,15 +82,15 @@ def _context() -> FinalContextPayload:
 
 
 def test_prior_is_strict_and_below_confirmed():
-    assert weight_engine.INITIAL_CONFIDENCE_LOW == pytest.approx(0.18)
-    assert weight_engine.INITIAL_CONFIDENCE_HIGH == pytest.approx(0.45)
-    assert weight_engine.initial_confidence(9) == pytest.approx(0.42)
+    assert weight_engine.INITIAL_CONFIDENCE_LOW == pytest.approx(0.255)
+    assert weight_engine.INITIAL_CONFIDENCE_HIGH == pytest.approx(0.57)
+    assert weight_engine.initial_confidence(9) == pytest.approx(0.535)
     assert weight_engine.initial_confidence(10) < weight_engine.CONFIRMED_THRESHOLD
     assert all(h.status == "active" for h in _swarm(16, priority=10))
 
 
 def test_one_soft_refute_eliminates_and_hard_support_confirms():
-    swarm = _swarm(8, priority=9)
+    swarm = _swarm(8, priority=6)
     target, other = swarm[0], swarm[1]
     both, _ = weight_engine.apply_verdicts(swarm, {target.id: "refute_soft", other.id: "support_hard"})
     weak = next(h for h in both if h.id == target.id)
@@ -100,7 +100,7 @@ def test_one_soft_refute_eliminates_and_hard_support_confirms():
 
 
 def test_second_soft_refute_finishes_a_supported_hypothesis():
-    swarm = _swarm(8, priority=9)
+    swarm = _swarm(8, priority=6)
     target = swarm[0]
     swarm, _ = weight_engine.apply_verdicts(swarm, {target.id: "support_soft"})
     assert target.status == "active"
@@ -111,45 +111,44 @@ def test_second_soft_refute_finishes_a_supported_hypothesis():
 
 
 def test_stop_requires_eliminated_share_and_narrow_grey_zone():
-    swarm = _swarm(16, priority=4)
+    # 32 гипотезы: min=1, max=2 — есть место для содержательного стопа после первого зонда
+    swarm = _swarm(32, priority=4)
     for hypothesis in swarm:
         hypothesis.weight, hypothesis.status = 0.1, "eliminated"
     swarm[0].weight, swarm[0].status = 0.9, "confirmed"
     swarm[1].weight, swarm[1].status = 0.5, "active"
 
-    stop, status, reason = weight_engine.stop_decision(16, 1, swarm)
-    assert stop is False, "минимум зондов не пройден"
-    stop, status, reason = weight_engine.stop_decision(16, 2, swarm)
+    stop, status, reason = weight_engine.stop_decision(32, 1, swarm)
     assert stop is True and status == "completed_early"
     assert "отсечено" in reason and "серой зоне" in reason
 
-    # серая зона узкая (2 шт.), но отсечено лишь 4/16 = 25% — воронка ещё не доказала, что работает
-    fresh = _swarm(16, priority=4)
+    # серая зона узкая, но отсечено лишь 4/32 = 12.5% — воронка ещё не доказала, что работает
+    fresh = _swarm(32, priority=4)
     for hypothesis in fresh[2:6]:
         hypothesis.weight, hypothesis.status = 0.1, "eliminated"
     for hypothesis in fresh[6:]:
         hypothesis.weight, hypothesis.status = 0.9, "active"  # вне серой зоны
     fresh[0].weight, fresh[0].status = 0.5, "active"
     fresh[1].weight, fresh[1].status = 0.3, "active"
-    assert weight_engine.stop_decision(16, 2, fresh)[0] is False
+    assert weight_engine.stop_decision(32, 1, fresh)[0] is False
 
-    # отсечено 6/16 = 37% — порог пройден, серая зона та же
-    barely = _swarm(16, priority=4)
-    for hypothesis in barely[2:8]:
+    # отсечено 10/32 = 31% — порог 30% пройден, серая зона та же
+    barely = _swarm(32, priority=4)
+    for hypothesis in barely[2:12]:
         hypothesis.weight, hypothesis.status = 0.1, "eliminated"
-    for hypothesis in barely[8:]:
+    for hypothesis in barely[12:]:
         hypothesis.weight, hypothesis.status = 0.9, "active"
     barely[0].weight, barely[0].status = 0.5, "active"
     barely[1].weight, barely[1].status = 0.3, "active"
-    assert weight_engine.stop_decision(16, 2, barely)[0] is True
+    assert weight_engine.stop_decision(32, 1, barely)[0] is True
 
 
 def test_stop_does_not_fire_without_eliminations():
     swarm = _swarm(16, priority=4)
     swarm[0].weight, swarm[0].status = 0.9, "confirmed"
     swarm[1].weight, swarm[1].status = 0.5, "active"
-    assert weight_engine.stop_decision(16, 2, swarm)[0] is False
-    assert weight_engine.stop_decision(16, 4, swarm)[1] == "max_probes_reached"
+    assert weight_engine.stop_decision(16, 1, swarm)[0] is False
+    assert weight_engine.stop_decision(16, 2, swarm)[1] == "max_probes_reached"
 
 
 # ───────────────────────── 2. Широкое обновление весов ─────────────────────────
@@ -308,7 +307,7 @@ def test_agent3_system_prompt_forbids_common_sense_and_parroting():
     assert "подушка" in text  # пример запрещённого зонда назван явно
     assert "не пережёвывай" in text
     assert "self_reported_admissions" in text
-    assert "4–8" in text or "4-8" in text
+    assert "1–2" in text and "40–60%" in text
 
 
 def test_agent3_verdicts_prompt_demands_breadth():
@@ -318,9 +317,9 @@ def test_agent3_verdicts_prompt_demands_breadth():
     text = prompts.agent3_verdicts_user_prompt(context, probe, {"option_ids": ["card_1"]}, swarm)
     assert "СТРУКТУРНЫЕ АНОМАЛИИ" in text
     assert "РАМКА РЕАЛЬНОСТИ" in text
-    assert "4–8" in text
+    assert "1–2" in text and "40–60%" in text
     assert "Штрафы только внутри этого зонда" not in text or "не" in text.split("Штрафы только внутри этого зонда")[1][:6]
-    assert "ширина" in text.lower()
+    assert "ширина" in text.lower() or "широкий" in text.lower()
 
 
 def test_agent3_probe_prompt_carries_anomalies_and_admissions():

@@ -199,7 +199,7 @@ def test_confirmed_factor_is_not_filtered(client):
         if h.status in ("confirmed", "winner") or h.weight >= 0.55
     ]
     assert confirmed, "в сессии должен быть подтверждённый фактор"
-    label = f"Склонен удерживать напряжение вокруг темы: {confirmed[0].title}"
+    label = f"Склонен удерживать напряжение вокруг темы: {confirmed[0].title}"[:200].rstrip()
     patch = MemoryPatch.model_validate({"trait_ops": [{"op": "add", "label": label, "reason": "подтверждено"}]})
     cleaned, warnings = memory_flow.sanitize_patch(patch, session, base)
     assert cleaned.trait_ops, warnings
@@ -301,7 +301,10 @@ def test_rational_dilemma_does_not_force_contradiction(client):
 
 def test_resistance_keeps_contradiction(client):
     session = _quiet_session(client)
-    block = next(block for block in session.dossier.blocks if block.id == "self_deception")
+    block = next(
+        (block for block in session.dossier.blocks if block.id == "self_deception"),
+        next(block for block in session.dossier.blocks if block.id != "verdict"),
+    )
     challenge = profiles_challenge(block)
     session = session.model_copy(
         update={
@@ -361,7 +364,7 @@ def test_end_to_end_skip_and_chip_refinement_keeps_memory_clean(client):
         json={"selected_chips": {"deadline": ["no_deadline"]}, "optional_answers": {}, "skipped": False},
     )
     assert calibrated.status_code == 200, calibrated.text
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
     probe, step = initial["probe"], 1
     while True:
         payload = {"option_ids": [probe["options"][0]["id"]], "free_text": "", "nothing_fits": False}
@@ -421,7 +424,7 @@ def test_live_patch_goes_through_backend_filters(client, monkeypatch):
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {"deadline": ["no_deadline"]}, "optional_answers": {}, "skipped": False},
     )
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
     probe, step = initial["probe"], 1
     while True:
         payload = {"option_ids": [probe["options"][0]["id"]], "free_text": "", "nothing_fits": False}
