@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from . import structural_detector
+
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 QUERY_RE = re.compile(r'##\s*ЗАПРОС ПОЛЬЗОВАТЕЛЯ\s*\n"""\s*\n?(.*?)\n?"""', re.DOTALL)
 # Профиль в промптах Агентов 1–5 идёт компактным JSON и не содержит переводов строк внутри,
@@ -909,6 +911,11 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
     gaps_for_prompt = [GAPS_BY_ID[g["id"]] for g in groups_payload]
 
     seed = hashlib.sha256(query.encode("utf-8")).hexdigest()[:6]
+    detected_anomalies = structural_detector.detect_anomalies(
+        query,
+        extra_text=" ".join(_explicit_facts(query)),
+    )
+    detected_admissions = structural_detector.detect_admissions(query)
     extraction = {
         "domain": domain.label,
         "domain_tags": list(domain.tags),
@@ -923,6 +930,9 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
         "contradictions": contradictions,
         "context_gaps": gaps_payload,
         "known_from_profile": known,
+        # структурные аномалии и уже названное вслух: материал первого среза и анти-попугая
+        "structural_anomalies": [item.model_dump(mode="json") for item in detected_anomalies],
+        "self_reported_admissions": [item.model_dump(mode="json") for item in detected_admissions],
     }
 
     schema = {
@@ -941,7 +951,7 @@ def generate(system_prompt: str, user_prompt: str) -> str:  # noqa: ARG001 — �
 # ─────────────────────────────────────────────────────────────────────────────
 
 SWARM_SLICES: tuple[str, ...] = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
@@ -949,38 +959,38 @@ SWARM_SLICES: tuple[str, ...] = (
 
 # Заготовки гипотез: первые — самые характерные, поэтому для per_slice=2 берётся префикс.
 SWARM_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
-    "reality_and_resources": (
+    "root_anomaly_and_reframing": (
         (
-            "Денег ровно на один заход",
-            "Подушка меньше стоимости ошибки: провал означает возврат в найм на любых условиях. Решение откладывается не из-за лени, а из-за цены входа.",
+            "Запрос — фасад, а не задача",
+            "Формулировка может описывать следствие, а не корень: сначала проверяется, не решается ли совсем другая проблема под удобным названием.",
         ),
         (
-            "Календарь уже переполнен",
-            "Свободного времени на новое нет: всё занято обязательствами, и любой старт вытесняет то, за что придётся отвечать.",
+            "Корень выше по течению",
+            "Поломка может начинаться раньше заявленной темы — в ресурсе, доходах или здоровье; тогда любой план по фасаду не выполняется.",
         ),
         (
-            "Ключевой компетенции нет",
-            "Не хватает не мотивации, а конкретного навыка, за который платят: без него любой старт упирается в потолок через несколько недель.",
+            "Симптом выбран вместо причины",
+            "Человек называет тему, которую готов обсуждать, а не ту, что реально держит ситуацию. Это способ не начинать с базы.",
         ),
         (
-            "Внешний контракт задаёт потолок",
-            "Договор, виза, кредит или срок контракта формально запрещают манёвр. Это ограничение не психологическое, его нельзя переубедить.",
+            "Что держит выживание прямо сейчас",
+            "Корень может быть в текущем обеспечении: пока неясно, за счёт чего всё держится, решение про будущее строится на неизвестном ресурсе.",
         ),
         (
-            "Ресурс съедает восстановление",
-            "Физический ресурс уходит на восстановление после дней: любое решение, требующее энергии, проигрывает ещё до старта.",
+            "Абстрактный план как способ не начинать",
+            "Обещание будущего действия заменяет конструкцию: нет механизма, срока и цены, поэтому проверять нечего.",
         ),
         (
-            "Нет доступа к тому, кто решает",
-            "Решение принимается не тобой: без выхода на реального держателя решения любые действия — имитация контроля.",
+            "Цена смены рамки",
+            "Признать корень не в теме запроса — значит отказаться от привычного объяснения и заново договориться о том, кто за что отвечает.",
         ),
         (
-            "Обязательства жёстче, чем озвучено",
-            "На тебе висят люди и договорённости, о которых в запросе нет ни слова: они держат выбор сильнее, чем страх.",
+            "Иллюзорный рычаг",
+            "Выбранный способ решения может не влиять на причину: усилия уходят в то, что уже не держит ситуацию.",
         ),
         (
-            "Цена бездействия ниже цены ошибки",
-            "Пока терпеть дешевле, чем рисковать, движение будет откладываться. Это арифметика, а не характер.",
+            "Фундамент обрушен раньше решения",
+            "Истощение или ресурсный дефицит объясняют остановку лучше, чем характер и мотивация: сначала восстанавливается база.",
         ),
     ),
     "strategy_and_mechanics": (
@@ -1138,6 +1148,22 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
                 }
             )
 
+    # Первый срез обязан атаковать структурные аномалии, а не пересказывать факты рамки.
+    anomalies = [
+        item
+        for item in (context.get("structural_anomalies") or [])
+        if isinstance(item, dict) and item.get("anomaly")
+    ]
+    if anomalies:
+        root = [h for h in hypotheses if h["slice"] == "root_anomaly_and_reframing"]
+        # минимум половина среза обязана атаковать аномалии: остальные держат тему рамки
+        attacking = max(1, (len(root) + 1) // 2)
+        for index, hypothesis in enumerate(root[:attacking]):
+            anomaly = anomalies[index % len(anomalies)]
+            hypothesis["description"] = (
+                f"{hypothesis['description']} Проверяется аномалия: {anomaly['anomaly']}"
+            )[:600]
+
     # Пропуски калибровки — неизвестность, а не ноль: не утверждаем «денег нет».
     not_provided = context.get("not_provided") or []
     np_text = " ".join(
@@ -1147,7 +1173,7 @@ def _swarm_payload(user_prompt: str) -> dict[str, Any]:
     ).lower()
     if any(key in np_text for key in ("подушк", "runway", "финанс", "деньг", "plan_b", "downside", "план б")):
         for hypothesis in hypotheses:
-            if hypothesis["slice"] == "reality_and_resources" and hypothesis["title"].startswith("Денег ровно"):
+            if hypothesis["slice"] == "root_anomaly_and_reframing" and hypothesis["title"].startswith("Денег ровно"):
                 hypothesis["title"] = "Запас может быть меньше цены ошибки"
                 hypothesis["description"] = (
                     "Ты не указал финансовую подушку (NOT_PROVIDED_BY_USER): это неизвестность, а не ноль. "
@@ -1177,11 +1203,42 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     asked = {str(item.get("question", "")).strip() for item in history if isinstance(item, dict)}
     context = _json_block(CONTEXT_JSON_RE, user_prompt, {})
 
-    cards_probe = len(living) >= 3 and step % 2 == 1
+    # direct_fork двигает 1–2 гипотезы и бессмыслен, когда у лидера нет живых конкурентов
+    # в его срезе: такая развилка оставит остальной рой с дельтой 0.0%. Тогда — карточки.
+    top_slice = str(living[0].get("slice"))
+    top_slice_alive = sum(1 for item in living if item.get("slice") == top_slice)
+    fork_is_narrow = top_slice_alive < 2 and len(living) >= 3
+    cards_probe = len(living) >= 3 and (step % 2 == 1 or fork_is_narrow)
     if cards_probe:
-        # Эмпирика прежде метафор: первый зонд обязан проверить твёрдые факты — шаги и цифры,
+        # Анти-фасадный зонд: пока в контексте есть структурные аномалии или живые версии
+        # корневого среза, один из первых двух зондов обязан проверять именно корень,
+        # а не тему запроса. Карточки — про механизм, а не про житейскую осторожность.
+        facade_cards = _anti_facade_cards(context, living)
+        if step <= 2 and not asked and facade_cards:
+            question = "Что из этого объясняет, почему ситуация держится именно так — без варианта «всё понемногу»?"
+            return {
+                "probe_type": "provocation_cards",
+                "question": question,
+                "why_this_split": (
+                    "Проверяется корень и ложный фасад: сначала выясняется механизм аномалии "
+                    "(откуда деньги, что за «рывок», где поломка выше по течению), а уже потом тема запроса."
+                ),
+                "target_hypothesis_ids": [hid for _, hid in facade_cards],
+                "options": [
+                    {
+                        "id": f"root_{index + 1}",
+                        "label": label,
+                        "target_hypothesis_ids": [hid],
+                        "linked_hypothesis_ids": [hid],
+                    }
+                    for index, (label, hid) in enumerate(facade_cards)
+                ],
+            }
+
+        # Эмпирика прежде метафор: зонд обязан проверить твёрдые факты — шаги и цифры,
         # а не психологические образы. Карточки жёсткие и проверяемые, без трюизмов.
-        empirical = step == 1 and not asked and _empirical_relevant(context)
+        empirical_asked = any("реальные шаги" in question for question in asked)
+        empirical = step <= 3 and not empirical_asked and _empirical_relevant(context)
         if empirical:
             targets = _empirical_targets(living)
             question = "Что из этого — правда про реальные шаги и цифры, без самооценок и планов?"
@@ -1249,7 +1306,46 @@ def _probe_payload(user_prompt: str) -> dict[str, Any]:
     }
 
 
-# Твёрдые факты вместо метафор: зонд 1 проверяет реальные шаги и цифры.
+# Карточки анти-фасадного зонда: проверяют механизм аномалии, а не житейскую очевидность.
+ANTI_FACADE_CARDS: tuple[str, ...] = (
+    "Доход ноль только на бумаге: деньги приходят из источника, который не назван",
+    "Сначала обрушилась база — деньги, здоровье или семья, — а не выбор темы",
+    "«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего",
+)
+
+
+def _anti_facade_cards(context: dict[str, Any], living: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Корневые карточки: привязка к аномалиям и срезу «корень», а не к теме запроса."""
+    anomalies = context.get("structural_anomalies") or []
+    root = [item for item in living if item.get("slice") == "root_anomaly_and_reframing"]
+    pool = root or living
+    if not anomalies and not root:
+        return []
+    labels: list[str] = []
+    for anomaly in anomalies:
+        text = str(anomaly.get("anomaly") or "").lower()
+        if "доход" in text and "нулев" in text:
+            labels.append("Доход ноль только на бумаге: деньги приходят из источника, который не назван")
+        elif "абстракт" in text or "рывок" in text:
+            labels.append("«Рывок» — это способ не начинать: механизма нет, есть только обещание будущего")
+        elif "фундамент" in text or "истощ" in text:
+            labels.append("Сначала обрушилась база — деньги, здоровье или семья, — а не выбор темы")
+    for label in ANTI_FACADE_CARDS:
+        if len(labels) >= 3:
+            break
+        if label not in labels:
+            labels.append(label)
+    ordered: list[str] = []
+    for item in pool + [item for item in living if item not in pool]:
+        hid = str(item.get("id"))
+        if hid and hid not in ordered:
+            ordered.append(hid)
+    if len(ordered) < 3:
+        return []
+    return list(zip(labels[:3], ordered[:3]))
+
+
+# Твёрдые факты вместо метафор: зонд проверяет реальные шаги и цифры.
 EMPIRICAL_CARDS: tuple[str, ...] = (
     "Никому не показывал результат: проверки на реальных людях не было",
     "Показывал единицам, твёрдых цифр и отказов нет",
@@ -1288,7 +1384,7 @@ def _empirical_relevant(context: dict[str, Any]) -> bool:
 
 def _empirical_targets(living: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Три живые гипотезы для эмпирических карточек: сначала реальность и механика."""
-    preferred = [h for h in living if h.get("slice") in ("reality_and_resources", "strategy_and_mechanics")]
+    preferred = [h for h in living if h.get("slice") in ("root_anomaly_and_reframing", "strategy_and_mechanics")]
     ordered = preferred + [h for h in living if h not in preferred]
     return ordered[:3]
 
@@ -1368,7 +1464,7 @@ def _mutated_hypotheses(user_prompt: str) -> list[dict[str, Any]]:
     if any(word in lowered for word in ("кредит", "долг", "доход", "зарплат", "платёж", "платеж", "руб", "₽")):
         return [
             {
-                "slice": "reality_and_resources",
+                "slice": "strategy_and_mechanics",
                 "title": "Цифры из ответа меняют цену ошибки",
                 "description": (
                     "Названные суммы сдвигают допустимый риск: запас и обязательства надо считать "
@@ -1552,10 +1648,10 @@ STUCK_RU: dict[str, str] = {
 }
 
 SLICE_RU: dict[str, str] = {
-    "reality_and_resources": "реальность и ресурсы",
-    "strategy_and_mechanics": "стратегия и механика",
-    "attribution_and_illusions": "атрибуция и иллюзии",
-    "hidden_context_and_payoff": "скрытый контекст и выгода",
+    "root_anomaly_and_reframing": "корневой узел / ложный фасад",
+    "strategy_and_mechanics": "механика и стратегия",
+    "attribution_and_illusions": "искажения оценки",
+    "hidden_context_and_payoff": "скрытая выгода и перенос",
 }
 
 NEW_FACT_MARKERS: tuple[str, ...] = (
@@ -1636,7 +1732,15 @@ def _nuance_lines(profile: dict[str, Any], limit: int = 3) -> list[str]:
 
 
 PLAN_LINE_RE = re.compile(r"^\d{2}\. `([a-z_]+)`", re.MULTILINE)
-KNOWN_BLOCK_IDS = {"verdict", "reality_vs_strategy", "self_deception", "hidden_context", "failure_modes", "leverage_action"}
+KNOWN_BLOCK_IDS = {
+    "verdict",
+    "reality_vs_strategy",
+    "self_deception",
+    "hidden_context",
+    "root_reframing",
+    "failure_modes",
+    "leverage_action",
+}
 
 
 def _plan_from_prompt(user_prompt: str) -> list[str]:
@@ -1647,7 +1751,81 @@ def _plan_from_prompt(user_prompt: str) -> list[str]:
     return [block_id for block_id in PLAN_LINE_RE.findall(chunk) if block_id in KNOWN_BLOCK_IDS]
 
 
-def _mock_dossier_plan(swarm: dict[str, Any], profile: dict[str, Any]) -> list[str]:
+MOCK_ROOT_ANOMALY_KINDS = {"unexplained_survival", "abstract_plan", "broken_foundation", "missing_root"}
+MOCK_RUNWAY_LOW_RE = re.compile(
+    r"(?:подушк|запас|резерв|накоплен)\w*[^.;]{0,30}?\b(?:0|ноль)\s*(?:месяц|мес)\w*"
+    r"|(?:подушк|запас|резерв|накоплен)\w*[^.;]{0,30}(?:\bнет\b|отсутству|меньше\s+месяц|<\s*1|до\s+месяц)"
+    r"|\b(?:0|ноль)\s*(?:месяц|мес)\w*[^.;]{0,25}(?:подушк|запас|резерв)",
+    re.IGNORECASE,
+)
+MOCK_ROOT_SLICE = "root_anomaly_and_reframing"
+MOCK_INCOME_ZERO_RE = re.compile(
+    r"доход\w*\s*(?:=|—|-|:)?\s*(?:ноль|нулев|0\b)|без\s+дохода|нет\s+дохода|дохода\s+нет|не\s+работаю",
+    re.IGNORECASE,
+)
+MOCK_OBLIGATIONS_RE = re.compile(
+    r"аренд|ипотек|кредит|платеж|платёж|иждивен|на\s+мне\s+(?:семья|дети|жена|муж)|жена|дети|ребен|ребён|семья",
+    re.IGNORECASE,
+)
+
+
+def _mock_root_anomaly(context: dict[str, Any]) -> dict[str, Any] | None:
+    items = [item for item in (context.get("structural_anomalies") or []) if isinstance(item, dict)]
+    ranked = sorted(
+        (item for item in items if str(item.get("kind")) in MOCK_ROOT_ANOMALY_KINDS),
+        key=lambda item: ({"high": 0, "medium": 1, "low": 2}.get(str(item.get("severity")), 3), str(item.get("id"))),
+    )
+    return ranked[0] if ranked else None
+
+
+def _mock_root_confirmed(swarm: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in (swarm.get("CONFIRMED_FACTORS") or [])
+        if isinstance(item, dict) and str(item.get("slice")) == MOCK_ROOT_SLICE
+    ]
+
+
+def _mock_reframing_required(swarm: dict[str, Any], context: dict[str, Any]) -> bool:
+    strength = (swarm.get("SLICE_STRENGTH") or {}).get(MOCK_ROOT_SLICE) or {}
+    root_peak = float(strength.get("max_confidence") or 0.0)
+    return bool(_mock_root_confirmed(swarm)) or root_peak >= 0.55 or _mock_root_anomaly(context) is not None
+
+
+def _mock_feasibility(context: dict[str, Any]) -> dict[str, str] | None:
+    texts = [
+        " ".join(str(a) for a in (item.get("answers") or []))
+        for item in (context.get("verified_constraints") or context.get("confirmed_constraints") or [])
+        if isinstance(item, dict)
+    ]
+    facts = " ".join(texts)
+    anomaly = _mock_root_anomaly(context)
+    income_zero = bool(MOCK_INCOME_ZERO_RE.search(facts)) or (
+        anomaly is not None and anomaly.get("id") == "income_zero_with_obligations"
+    )
+    obligations = bool(MOCK_OBLIGATIONS_RE.search(facts)) or (
+        anomaly is not None and anomaly.get("id") == "income_zero_with_obligations"
+    )
+    runway_low = bool(MOCK_RUNWAY_LOW_RE.search(facts))
+    if not ((income_zero and obligations) or runway_low or (income_zero and MOCK_OBLIGATIONS_RE.search(facts))):
+        return None
+    blocker = anomaly.get("anomaly") if anomaly is not None else (
+        next((text for text in texts if MOCK_INCOME_ZERO_RE.search(text)), "Доход нулевой при жилье и иждивенцах")
+    )
+    return {
+        "blocker": str(blocker)[:180].rstrip(" ,;:—."),
+        "weeks": "6",
+        "return_threshold": "когда появится подтверждённый доход, покрывающий базовые расходы, и запас хотя бы на 1 месяц",
+    }
+
+
+def _mock_topic(context: dict[str, Any]) -> str:
+    framing = str(context.get("situation_framing") or "").strip()
+    first = re.split(r"(?<=[.!?])\s+", framing)[0] if framing else ""
+    return re.sub(r"\s+", " ", first).strip(" .;:—-")[:120] or "исходная задача"
+
+
+def _mock_dossier_plan(swarm: dict[str, Any], profile: dict[str, Any], context: dict[str, Any] | None = None) -> list[str]:
     """Тот же план блоков, что и на бэкенде: психология только при сигнале среза."""
     attribution = float(swarm.get("attribution_max_confidence") or 0.0)
     hidden = float(swarm.get("hidden_context_max_confidence") or 0.0)
@@ -1659,7 +1837,12 @@ def _mock_dossier_plan(swarm: dict[str, Any], profile: dict[str, Any]) -> list[s
     plan = ["verdict", "reality_vs_strategy"]
     if attribution >= 0.55 or contradiction_evidence:
         plan.append("self_deception")
-    plan.append("hidden_context" if hidden >= 0.55 else "failure_modes")
+    if hidden >= 0.55:
+        plan.append("hidden_context")
+    elif context is not None and _mock_reframing_required(swarm, context):
+        plan.append("root_reframing")
+    else:
+        plan.append("failure_modes")
     plan.append("leverage_action")
     return plan
 
@@ -1686,7 +1869,11 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     flags = [f for f in (context.get("linguistic_flags") or []) if isinstance(f, dict)]
     hidden_share = float(swarm.get("hidden_context_max_confidence") or swarm.get("hidden_context_weight_share") or 0.0)
     # план блоков приходит в промпте от бэкенда; свой расчёт — только запасной путь
-    plan = _plan_from_prompt(user_prompt) or _mock_dossier_plan(swarm, profile)
+    plan = _plan_from_prompt(user_prompt) or _mock_dossier_plan(swarm, profile, context)
+    root_anomaly = _mock_root_anomaly(context)
+    reframing_required = _mock_reframing_required(swarm, context)
+    blocker = _mock_feasibility(context)
+    topic = _mock_topic(context)
     probes_used = int(diagnosis.get("probes_used") or len(history) or 0)
     not_provided = [item for item in (context.get("not_provided") or []) if isinstance(item, dict)]
 
@@ -1728,7 +1915,20 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         f"{STUCK_RU.get(str(context.get('stuck_type')), 'не определён')}, "
         f"зондов пройдено: {probes_used}."
     )
-    verdict_content = "\n\n".join([top_line, second_line, structural_line])
+    verdict_parts: list[str] = []
+    if reframing_required:
+        if root_anomaly is not None:
+            target = str(root_anomaly.get("anomaly") or "").rstrip(". ")
+            why = str(root_anomaly.get("why_it_matters") or "").rstrip(". ")
+        else:
+            root_led = (_mock_root_confirmed(swarm) or [first or {}])[0]
+            target = f"«{root_led.get('title', '')}»"
+            why = _first_sentence(str(root_led.get("description") or ""))
+        verdict_parts.append(
+            f"**Ты пришёл решать задачу «{topic}», но это ложный фасад.** Реальная авария находится "
+            f"на уровень выше: {target}. {why}. Пока этот узел не решён, разговор про исходный вопрос бессмыслен."
+        )
+    verdict_content = "\n\n".join([*verdict_parts, top_line, second_line, structural_line])
 
     # ── 02 reality_vs_strategy: только математика ресурсов и ограничения, без психологии ──
     reality_lines = constraints or nuances or [
@@ -1741,8 +1941,15 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         else "Точка разрыва: план требует запаса, которого нет ни в календаре, ни в деньгах, а решение "
         "отложено до момента, когда запас появится сам. Сам запас не появится."
     )
+    reality_parts: list[str] = []
+    if blocker is not None:
+        reality_parts.append(
+            f"**Расчёт не создаёт денег.** {blocker['blocker']} — при таком ресурсе любой подсчёт дефицита "
+            "даст нехватку; бумажная математика не снимает физический блокер."
+        )
     reality_content = "\n\n".join(
         [
+            *reality_parts,
             "**Ресурсная математика: план требует запаса, которого в твоих числах нет.**",
             "\n".join(f"- {line}" for line in reality_lines[:3]),
             missing_line,
@@ -1792,9 +1999,11 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         [self_deception_head] + ([single_quote] if single_quote else []) + [loop]
     )
 
-    # ── 04 hidden_context / failure_modes: психология только при сигнале среза ──
+    # ── 04 hidden_context / root_reframing / failure_modes: психология только при сигнале среза ──
     hidden_confirmed = "hidden_context" in plan
     failure_content = ""
+    root_content = ""
+    refs_root = refs_verdict
     if hidden_confirmed:
         blind = blind_spots[0] if blind_spots else None
         blind_note = str(blind.get("hypothesis") or blind.get("note") or "") if blind else ""
@@ -1849,6 +2058,37 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
         unknown_refs = [f"Неизвестно: {str(item.get('parameter'))[:48]}" for item in not_provided[:2]]
         refs_hidden = constraint_refs_preview(context) or unknown_refs or refs_verdict
 
+    if "root_reframing" in plan:
+        if root_anomaly is not None:
+            root_target = str(root_anomaly.get("anomaly") or "").rstrip(". ")
+            proof = next(
+                (str(item) for item in (root_anomaly.get("evidence") or []) if str(item).strip()),
+                "",
+            )
+            refs_root = [f"Аномалия: {root_target[:64]}"]
+        else:
+            root_led = (_mock_root_confirmed(swarm) or [first or {}])[0]
+            root_target = f"«{root_led.get('title', '')}»"
+            proof = _first_sentence(str(root_led.get("description") or ""))
+            refs_root = [f"Фактор: {str(root_led.get('title', ''))[:70]}"]
+        proof_line = f"Чем это подтверждается: {proof}" if proof else (
+            "Подтверждение — структурная аномалия в калибровке, а не формулировка запроса."
+        )
+        root_content = "\n\n".join(
+            [
+                (
+                    f"**Фасад:** «{topic}» — задача уровня симптома. Она описывает, где болит, "
+                    "но не механизм, который эту боль производит."
+                ),
+                f"**Истинный узел:** {root_target}. {proof_line}",
+                (
+                    "Практический вывод: пока этот узел не закрыт, любые ходы по исходному вопросу "
+                    "упираются в тот же ресурс — меняется декорация, а не механика. Поэтому сначала "
+                    "стабилизируется база, и только потом возвращается тема, с которой ты пришёл."
+                ),
+            ]
+        )
+
     # ── 05 leverage_action: только ходы и проверка, без пересказа диагноза ──
     deadline = ""
     for item in context.get("confirmed_constraints") or []:
@@ -1856,9 +2096,27 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
             deadline = str(item["answers"][0])
             break
     horizon = deadline or "ближайшие 6 недель"
-    leverage_content = "\n\n".join(
-        [
-            "**Ход 1. Закрыть одну опцию письменно.**",
+    if blocker is not None:
+        leverage_content = "\n\n".join(
+            [
+                (
+                    f"**Блокер 0 — условие допуска.** Основной вопрос «{topic}» снят с повестки на "
+                    f"{blocker['weeks']} недель как физически неисполнимый, пока не снят блокер: "
+                    f"{blocker['blocker']}. Ближайшие 48 часов уходят только на него: один разговор о доходе "
+                    "с конкретной суммой и датой, одна заявка или оффер, один отказ от расходной опции — "
+                    "с числом к дедлайну. Ходы по основному вопросу в этот горизонт запрещены."
+                ),
+                f"**Порог возврата:** основной вопрос возвращается, {blocker['return_threshold']}.",
+                (
+                    "**Цена бездействия:** через 3–6 месяцев нулевой доход при тех же обязательствах "
+                    "съест остатки запаса, и разговор придётся вести уже из долговой ямы."
+                ),
+            ]
+        )
+    else:
+        leverage_content = "\n\n".join(
+            [
+                "**Ход 1. Закрыть одну опцию письменно.**",
             (
                 "Выбери то, что держит ситуацию открытой (резервный вариант, разговоры «на всякий случай», "
                 "право передумать), и закрой это с конкретной датой в календаре. После этой даты пути назад нет."
@@ -1900,9 +2158,8 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
     if not_provided:
         note += f" Пропусков калибровки: {len(not_provided)} — это неизвестность, не ноль."
 
-    blocks: list[dict[str, Any]] = [
-        {
-            "id": "verdict",
+    by_id: dict[str, dict[str, Any]] = {
+        "verdict": {
             "title": (
                 f"Вердикт: держит «{confirmed_first.get('title')}»"
                 if confirmed_first
@@ -1915,48 +2172,38 @@ def _dossier_payload(user_prompt: str) -> dict[str, Any]:
             "content": verdict_content,
             "evidence_refs": refs_verdict,
         },
-        {
-            "id": "reality_vs_strategy",
+        "reality_vs_strategy": {
             "title": "Реальность против стратегии",
             "content": reality_content,
             "evidence_refs": refs_reality,
         },
-    ]
-    if "self_deception" in plan:
-        blocks.append(
-            {
-                "id": "self_deception",
-                "title": "Анатомия ловушки",
-                "content": self_deception_content,
-                "evidence_refs": refs_self,
-            }
-        )
-    if "hidden_context" in plan:
-        blocks.append(
-            {
-                "id": "hidden_context",
-                "title": "Скрытый контекст и вторичная выгода",
-                "content": hidden_content,
-                "evidence_refs": refs_hidden,
-            }
-        )
-    else:
-        blocks.append(
-            {
-                "id": "failure_modes",
-                "title": "Где сломается рычаг",
-                "content": failure_content,
-                "evidence_refs": refs_hidden,
-            }
-        )
-    blocks.append(
-        {
-            "id": "leverage_action",
+        "self_deception": {
+            "title": "Анатомия ловушки",
+            "content": self_deception_content,
+            "evidence_refs": refs_self,
+        },
+        "hidden_context": {
+            "title": "Скрытый контекст и вторичная выгода",
+            "content": hidden_content if hidden_confirmed else "",
+            "evidence_refs": refs_hidden,
+        },
+        "root_reframing": {
+            "title": "Смена рамки: истинный узел",
+            "content": root_content,
+            "evidence_refs": refs_root,
+        },
+        "failure_modes": {
+            "title": "Где сломается рычаг",
+            "content": failure_content,
+            "evidence_refs": refs_hidden,
+        },
+        "leverage_action": {
             "title": "Рычаг: что отрезать за 48 часов",
             "content": leverage_content,
             "evidence_refs": refs_leverage,
-        }
-    )
+        },
+    }
+    blocks = [{"id": block_id, **by_id[block_id]} for block_id in plan if by_id.get(block_id, {}).get("content")]
     return {"strategist_note": note, "blocks": blocks}
 
 

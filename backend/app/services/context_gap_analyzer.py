@@ -21,7 +21,7 @@ from ..schemas import (
     UserProfile,
     utc_now,
 )
-from . import llm_client, prompts
+from . import llm_client, prompts, structural_detector
 
 # Какие параметры калибровки считаются уже закрытыми категорией профиля.
 # Если факт актуален — вопрос пользователю не задаётся (см. ТЗ, п.3.3).
@@ -165,6 +165,28 @@ def analyze(
     output = _sanitize(Agent1Output.model_validate(result.data))
     guarded_schema, dropped = _guard_against_profile(output.calibration_schema, profile)
     output = output.model_copy(update={"calibration_schema": guarded_schema})
+
+    # Модель могла пропустить самое неудобное: аномалии и уже названное собираем ещё и правилами.
+    extraction = output.initial_extraction
+    facts_text = " ".join(extraction.explicit_facts)
+    detected_anomalies = structural_detector.detect_anomalies(
+        query,
+        extra_text=f"{facts_text} {extraction.stakes_guess}",
+        domain=extraction.domain,
+        stuck_note=extraction.stuck_type_note,
+    )
+    detected_admissions = structural_detector.detect_admissions(query, facts_text)
+    extraction = extraction.model_copy(
+        update={
+            "structural_anomalies": structural_detector.merge_anomalies(
+                extraction.structural_anomalies, detected_anomalies
+            ),
+            "self_reported_admissions": structural_detector.merge_admissions(
+                extraction.self_reported_admissions, detected_admissions
+            ),
+        }
+    )
+    output = output.model_copy(update={"initial_extraction": extraction})
 
     run_info = LLMRunInfo(
         mode=result.mode,

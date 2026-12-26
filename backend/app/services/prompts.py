@@ -155,6 +155,42 @@ def not_provided_payload(context: FinalContextPayload) -> str:
     )
 
 
+def verified_frame_payload(context: FinalContextPayload) -> str:
+    """Жёсткая рамка реальности: 100%-факты, которые в рой не попадают."""
+    frame = [
+        {
+            "parameter": entry.parameter,
+            "fact": entry.answers,
+            "source": entry.source,
+            "signal_source": entry.signal_source,
+        }
+        for entry in context.verified_constraints
+    ]
+    if not frame:
+        return "[]  # подтверждённых фактов нет: рамка пуста, но и выдумывать её нельзя"
+    return json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+
+
+def admissions_payload(context: FinalContextPayload) -> str:
+    if not context.self_reported_admissions:
+        return "[]  # пользователь ничего не признал вслух: правило анти-попугая не срабатывает"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.self_reported_admissions],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def anomalies_payload(context: FinalContextPayload) -> str:
+    if not context.structural_anomalies:
+        return "[]  # аномалий не найдено: тогда первый срез проверяет саму рамку запроса"
+    return json.dumps(
+        [item.model_dump(mode="json") for item in context.structural_anomalies],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def agent2_user_prompt(
     context: FinalContextPayload,
     profile: UserProfile,
@@ -166,6 +202,15 @@ def agent2_user_prompt(
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — НЕ ГИПОТЕЗЫ)\n"
+        "Пересказывать эти факты как гипотезы запрещено: они уже установлены и не проверяются роем.\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ПОЛЬЗОВАТЕЛЕМ (self_reported_admissions) — АНТИ-ПОПУГАЙ\n"
+        "Эти тезисы человек произнёс сам. Гипотезой-открытием они быть не могут: спрашивай глубже.\n"
+        f"{admissions_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (structural_anomalies) — ОБЯЗАТЕЛЬНАЯ ЦЕЛЬ ПЕРВОГО СРЕЗА\n"
+        "Минимум половина гипотез среза root_anomaly_and_reframing обязана атаковать эти аномалии.\n"
+        f"{anomalies_payload(context)}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
@@ -179,6 +224,13 @@ def agent2_user_prompt(
         f"{today.date().isoformat()}\n\n"
         "## НАПОМИНАНИЕ\n"
         f"Нужно ровно {total_count} гипотез: по {per_slice} на каждый из 4 срезов, без дублей и без банальностей. "
+        "Все четыре среза заняты ТОЛЬКО неизвестными причинами: известные факты живут в рамке реальности. "
+        "Запрещено писать гипотезы вида «у тебя нулевой доход», «жена против», «нет подушки» — это факты, а не версии. "
+        "Срез root_anomaly_and_reframing проверяет, не является ли сам запрос фасадом более базовой поломки; "
+        "минимум половина его гипотез обязана бить в structural_anomalies. "
+        "АНТИ-ПОПУГАЙ: тезисы из self_reported_admissions нельзя выдавать за гипотезы attribution и hidden_context — "
+        "если человек уже сам это сказал, спрашивай, почему он в этом оказался и что удерживает поведение. "
+        "Скрытая выгода и перенос — только те, которые пользователь НЕ называл. "
         "Атрибуция и скрытая выгода должны опираться на contradictions_and_defenses и blind_spots профиля. "
         "NOT_PROVIDED_BY_USER — это неизвестность: запрещено превращать пропуск в «подушки нет», "
         "«денег ноль», «срока нет». Тишина не имеет знака и не повышает приоритет версии. "
@@ -277,6 +329,12 @@ def agent3_probe_user_prompt(
         "## РЕЖИМ\n\nprobe\n\n"
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — не тема для зонда)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (обязательная цель Зонда 1 или Зонда 2)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ВСЛУХ (self_reported_admissions — не пережёвывать в карточках)\n"
+        f"{admissions_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
         f"{_swarm_as_prompt_json(living)}\n\n"
         "## СИЛА СРЕЗОВ (JSON): уверенность независима, срезы могут сработать одновременно\n"
@@ -294,8 +352,14 @@ def agent3_probe_user_prompt(
         "## НАПОМИНАНИЕ\n"
         "Пропуск в калибровке — неизвестность: проверяй параметр, а не утверждай, что его нет. "
         "Уверенности независимы: сумма к 100% не нормируется, гипотезы из разных срезов могут быть сильны одновременно. "
+        "АНТИ-ФАСАД: если в блоке структурных аномалий есть хоть одна запись или в рое живы версии среза "
+        "root_anomaly_and_reframing, Зонд 1 или Зонд 2 ОБЯЗАН проверять механизм аномалии (почему доход ноль, "
+        "за счёт чего человек живёт сейчас, в чём реальный «рывок», где поломка выше по течению), а не тему запроса. "
+        "ЗАПРЕЩЕНЫ зонды здравого смысла: «нельзя начинать при нуле дохода», «сначала нужна подушка», «рискованно при ребёнке» — "
+        "на такое отвечают инстинктом выживания, Information Gain нулевой. "
+        "НЕ ПЕРЕЖЁВЫВАЙ признания: выбор собственных слов пользователя из self_reported_admissions запрещён — копай глубже. "
         "Эмпирика прежде метафор: если не хватает твёрдых фактов (сколько людей видели продукт, какие шаги сделаны, "
-        "какие цифры на кону) — зонд 1 или 2 обязан проверить именно их, а не психологические образы. "
+        "какие цифры на кону) — зонд обязан проверить именно их, а не психологические образы. "
         "Карточки без трюизмов: каждая обязана проверять конкретную причину или механизм, а не банальность. "
         "Если активных много и они в зоне неопределённости — провокационные карточки на 3–4 разных механизма. "
         "Если верх очевиден — дерзкая развилка прямой проверки (direct_fork). "
@@ -331,6 +395,12 @@ def agent3_verdicts_user_prompt(
         f"{json.dumps(not_chosen, ensure_ascii=False)}\n\n"
         "## ПРОПУЩЕННЫЕ ПАРАМЕТРЫ (NOT_PROVIDED_BY_USER = неизвестность, НЕ ноль)\n"
         f"{not_provided_payload(context)}\n\n"
+        "## РАМКА РЕАЛЬНОСТИ (verified_constraints, 100% ФАКТЫ — не гипотезы)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## СТРУКТУРНЫЕ АНОМАЛИИ (что обязано быть затронуто вердиктами)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## УЖЕ НАЗВАНО ВСЛУХ (self_reported_admissions — не подтверждать как «открытие»)\n"
+        f"{admissions_payload(context)}\n\n"
         "## ИСТОЧНИКИ СИГНАЛА (JSON): чипс — грубый тег, свободный текст — факт и уточнение\n"
         f"{signal_sources_payload(context)}\n\n"
         "## АКТИВНЫЕ ГИПОТЕЗЫ (JSON)\n"
@@ -340,14 +410,17 @@ def agent3_verdicts_user_prompt(
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
         "## НАПОМИНАНИЕ\n"
-        "Оцени только те гипотезы, которые действительно затронуты ответом, дискретными вердиктами. "
+        "Оцени минимум 4–8 логически затронутых активных гипотез по всему рою, дискретными вердиктами. "
         "Дробей не считай, их посчитает бэкенд. support_hard — максимум двум гипотезам. "
         "Свободный текст читай по смыслу: что человек отрицает и что невольно подтверждает. "
         "Правила жёсткие: гипотезы выбранных карточек — support_soft/support_hard; гипотезы невыбранных "
         "карточек — refute_soft/refute_hard, никогда neutral; при `partial` с текстом, отрицающим причину "
         "вопроса, цель получает neutral/refute_soft, а буст уходит гипотезам, которые подтверждает текст. "
+        "Для direct_fork: hit подтверждает цели и снижает их конкурентов в том же срезе; miss — refute целей. "
+        "Ширина важнее осторожности: одна цель в ответе — нарушение контракта, потому что тогда 15 гипотез "
+        "остаются с дельтой 0.0% и отсечение не работает. "
         "Пропущенный параметр (NOT_PROVIDED_BY_USER) — неизвестность, не ноль. "
-        "Штрафы только внутри этого зонда: гипотезы, которые в зонде не участвовали, получают neutral. "
+        "Штрафуй только то, что следует из ответа: привязка к выбранным/невыбранным механизмам или к тексту. "
         f"{SIGNAL_SOURCE_RULE} "
         "Если свободный ответ содержит существенно новый эмпирический факт (числа, реальные шаги, реакция рынка) — "
         "переоцени ВСЕ живые гипотезы строго относительно этого факта и верни `mutated_hypotheses`: 0–2 новые версии "
@@ -393,7 +466,7 @@ def _dossier_swarm_payload(
     winners = (facts + others)[:3]
     slices = {}
     for slice_name in (
-        "reality_and_resources",
+        "root_anomaly_and_reframing",
         "strategy_and_mechanics",
         "attribution_and_illusions",
         "hidden_context_and_payoff",
@@ -495,9 +568,43 @@ def _dossier_inputs(
         if diagnosis is not None
         else {"status": "unknown", "reason": "воронка не остановлена", "winner_ids": [], "probes_used": len(history)}
     )
+    root_facts = dossier_plan.root_causes(swarm)
+    root_payload = json.dumps(
+        [
+            {
+                "id": h.id,
+                "title": h.title,
+                "description": h.description,
+                "confidence": round(h.weight, 4),
+                "status": h.status,
+            }
+            for h in root_facts
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if not root_facts:
+        root_payload += "  # подтверждённого корня нет: рамку задают structural_anomalies"
+    blocker = dossier_plan.feasibility_blocker(context)
+    feasibility_payload = (
+        json.dumps(blocker, ensure_ascii=False, separators=(",", ":"))
+        if blocker
+        else '{"blocker": null}  # базовый ресурс не пробит: физический блокер не срабатывает'
+    )
     return (
         "## ФИНАЛЬНЫЙ КОНТЕКСТ (JSON)\n"
         f"{json.dumps(context.model_dump(mode='json'), ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "## VERIFIED_CONSTRAINTS (100% ФАКТЫ — рамка реальности, не обсуждается)\n"
+        f"{verified_frame_payload(context)}\n\n"
+        "## SELF_REPORTED_ADMISSIONS (ALREADY KNOWN TO USER — НЕ ИНСАЙТ И НЕ НАХОДКА)\n"
+        f"{admissions_payload(context)}\n\n"
+        "## STRUCTURAL_ANOMALIES (неразрешённые корневые пробелы)\n"
+        f"{anomalies_payload(context)}\n\n"
+        "## CONFIRMED_ROOT_CAUSES (подтверждённые гипотезы среза root_anomaly_and_reframing)\n"
+        f"{root_payload}\n\n"
+        f"## ROOT_REFRAMING_REQUIRED: {'true' if dossier_plan.reframing_required(swarm, context) else 'false'}\n\n"
+        "## FEASIBILITY GATE (JSON): физический блокер, если базовый ресурс пробит\n"
+        f"{feasibility_payload}\n\n"
         "## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)\n"
         f"{profile_as_prompt_json(profile)}\n\n"
         "## РАДАР: ИЕРАРХИЯ ПРАВДЫ (JSON)\n"
@@ -522,6 +629,7 @@ BLOCK_GOALS: dict[str, str] = {
     "reality_vs_strategy": "твёрдые числа, ограничения, экономика/воронка, проверка допущений",
     "self_deception": "искажения и петля «действия против цели» — только при сигнале среза",
     "hidden_context": "вторичная выгода и скрытый перенос — только при подтверждённом срезе",
+    "root_reframing": "смена рамки: почему чинится не та поломка и какой узел настоящий",
     "failure_modes": "2–3 реальных узких места, где сломается план из leverage_action, и подстраховка",
     "leverage_action": "1–2 конкретных хода, 48-часовой тест и цена бездействия",
 }
@@ -537,7 +645,7 @@ def agent4_dossier_user_prompt(
     today: datetime | None = None,
 ) -> str:
     today = today or datetime.now()
-    plan = dossier_plan.block_plan(swarm, profile)
+    plan = dossier_plan.block_plan(swarm, profile, context)
     plan_lines = "\n".join(
         f"{index:02d}. `{block_id}` — {BLOCK_GOALS.get(block_id, block_id)}"
         for index, block_id in enumerate(plan, start=1)
@@ -561,6 +669,17 @@ def agent4_dossier_user_prompt(
         "в каком виде и никогда не становятся центральной идеей досье, даже если похожая формулировка мелькала "
         "в сырых ответах зондов. Пропуск из NOT_PROVIDED_BY_USER — неизвестность, не ноль. "
         "Карточки и чипсы калибровки — огрублённые теги: свободный текст их уточняет, и это не самообман. "
+        "ТРИ ЖЕЛЕЗНЫХ ПРАВИЛА. "
+        "1) Анти-Попугай: всё из SELF_REPORTED_ADMISSIONS уже известно пользователю — это не «находка», "
+        "не «скрытый контекст» и не диагноз ИИ. Ссылайся только как на точку отсчёта: «ты сам видишь X — "
+        "но пропустил Y за ним». "
+        "2) Смена рамки: если ROOT_REFRAMING_REQUIRED=true, verdict обязан перевернуть постановку вопроса "
+        "(«ты пришёл решать X, но это ложный фасад; настоящая авария на уровень выше: корень»), а не "
+        "пересказывать исходный запрос. "
+        "3) Feasibility Gate: если в FEASIBILITY GATE есть блокер, в reality_vs_strategy нельзя писать, что "
+        "«нет денег — катастрофизация без расчёта», и нельзя советовать за 48 часов просто посчитать дефицит; "
+        "в leverage_action сначала Блокер 0 (условие допуска), основной вопрос прямо снимается с повестки на "
+        "указанный срок как физически неисполнимый, а рычаг направлен на пробитие блокера с измеримым порогом возврата. "
         "В leverage_action нужен проверочный эксперимент на 48 часов с числом или датой. "
         "evidence_refs — короткие человеческие ярлыки на русском («Фактор: нет даты решения», "
         "«Обязательства: ипотека 41 000 ₽», «Зонд 4: воронка 30/15/3»): технические ключи вида "

@@ -20,7 +20,7 @@ def _assert_adaptive_blocks(ids: list[str]) -> None:
     assert ids[-1] == "leverage_action", ids
     assert [block_id for block_id in ids if block_id in MANDATORY_IDS] == MANDATORY_IDS
     assert all(block_id in DOSSIER_BLOCK_IDS for block_id in ids), ids
-    assert ("hidden_context" in ids) != ("failure_modes" in ids), ids
+    assert sum(block_id in ids for block_id in ("hidden_context", "root_reframing", "failure_modes")) == 1, ids
 
 
 def _prepare(client, query: str = CAREER_QUERY) -> dict:

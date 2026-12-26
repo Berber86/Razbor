@@ -48,11 +48,13 @@ Urgency = Literal["low", "medium", "high", "critical"]
 
 # ── Итерация 2: рой гипотез, зонды, веса ─────────────────────────────────────
 SwarmSlice = Literal[
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
 ]
+# Старое имя первого среза: сессии, записанные до фикс-итерации, читаются без миграции файлов.
+LEGACY_SWARM_SLICES: dict[str, str] = {"reality_and_resources": "root_anomaly_and_reframing"}
 HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
 HypothesesCount = Literal[8, 16, 32]
 ProbeType = Literal["provocation_cards", "direct_fork"]
@@ -65,6 +67,7 @@ DossierBlockId = Literal[
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 ]
@@ -84,6 +87,7 @@ DOSSIER_BLOCK_IDS: tuple[str, ...] = (
     "reality_vs_strategy",
     "self_deception",
     "hidden_context",
+    "root_reframing",
     "failure_modes",
     "leverage_action",
 )
@@ -93,6 +97,7 @@ DOSSIER_BLOCK_TITLES: dict[str, str] = {
     "reality_vs_strategy": "Конфликт реальности и стратегии",
     "self_deception": "Анатомия ловушки и самообмана",
     "hidden_context": "Скрытый контекст и вторичная выгода",
+    "root_reframing": "Смена рамки / Истинный узел",
     "failure_modes": "Риски срыва рычага",
     "leverage_action": "Стратегический рычаг",
 }
@@ -382,6 +387,60 @@ class InitialExtraction(BaseModel):
     contradictions: list[ProfileContradiction] = Field(default_factory=list)
     context_gaps: list[ContextGap] = Field(default_factory=list)
     known_from_profile: list[KnownFact] = Field(default_factory=list)
+    self_reported_admissions: list["SelfReportedAdmission"] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Тезисы, которые пользователь уже сам назвал вслух: их запрещено подавать как открытие",
+    )
+    structural_anomalies: list["StructuralAnomaly"] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Кричащие нестыковки и пропущенные корневые причины: обязательный материал первого среза",
+    )
+
+
+class SelfReportedAdmission(BaseModel):
+    """Тезис, который человек уже сам осознал и произнёс.
+
+    Такое нельзя продавать обратно как «инсайт»: правило «Анти-Попугай» запрещает
+    делать из этого гипотезу срезов атрибуции и скрытой выгоды.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    thesis: str = Field(min_length=5, max_length=300, description="Что человек уже сам признал, одной фразой")
+    evidence: str = Field(
+        default="",
+        max_length=400,
+        description="Дословная цитата из запроса, открытого ответа или профиля — не пересказ",
+    )
+    source: Literal["query", "calibration", "profile"] = "query"
+
+
+class StructuralAnomaly(BaseModel):
+    """Нестыковка в данных пользователя или пропущенная корневая причина.
+
+    Именно эти аномалии обязан атаковать первый срез роя: запрос может быть
+    фасадом, а не задачей.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=2, max_length=40, description="snake_case, латиница")
+    anomaly: str = Field(min_length=8, max_length=400, description="Что не сходится или чего нет в данных")
+    why_it_matters: str = Field(
+        min_length=5,
+        max_length=400,
+        description="Почему это фундамент, а не деталь: что рушится, если аномалия верна",
+    )
+    severity: Severity = "high"
+    kind: Literal[
+        "unexplained_survival",
+        "abstract_plan",
+        "broken_foundation",
+        "missing_root",
+        "other",
+    ] = "other"
 
 
 class ChipOption(BaseModel):
@@ -451,7 +510,7 @@ class ConstraintEntry(BaseModel):
     parameter: str
     parameter_id: str
     answers: list[str] = Field(default_factory=list, description="Выбранные формулировки, человеческим языком")
-    source: Literal["calibration", "profile"]
+    source: Literal["calibration", "profile", "query"]
     signal_source: SignalSource = Field(
         default="APPROXIMATE_UI_CHIP",
         description=(
@@ -522,6 +581,21 @@ class FinalContextPayload(BaseModel):
     stuck_type: StuckType
     urgency: Urgency
     confirmed_constraints: list[ConstraintEntry] = Field(default_factory=list)
+    verified_constraints: list[ConstraintEntry] = Field(
+        default_factory=list,
+        description=(
+            "Жёсткая рамка реальности: 100%-факты из запроса, калибровки и профиля. "
+            "В рой гипотез они не попадают и пересказу не подлежат."
+        ),
+    )
+    self_reported_admissions: list[SelfReportedAdmission] = Field(
+        default_factory=list,
+        description="Что пользователь уже сам назвал: гипотезой-открытием это быть не может",
+    )
+    structural_anomalies: list[StructuralAnomaly] = Field(
+        default_factory=list,
+        description="Структурные аномалии и ложный фасад запроса: обязательная цель первого среза роя",
+    )
     profile_facts_in_play: list[ProfileFactInPlay] = Field(default_factory=list)
     linguistic_flags: list[LinguisticMarker] = Field(default_factory=list)
     contradictions_in_play: list[ProfileContradiction] = Field(default_factory=list)
@@ -546,6 +620,12 @@ class SwarmHypothesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     slice: SwarmSlice
+
+    @field_validator("slice", mode="before")
+    @classmethod
+    def _legacy_slice(cls, value: object) -> object:
+        return LEGACY_SWARM_SLICES.get(str(value), value)
+
     title: str = Field(min_length=3, max_length=120, description="Короткий жёсткий заголовок, до 8 слов")
     description: str = Field(min_length=10, max_length=600, description="Суть гипотезы, 1–2 предложения")
     initial_priority: int = Field(ge=1, le=10, description="Стартовый приоритет: 10 — самая правдоподобная версия")
@@ -565,6 +645,12 @@ class SwarmHypothesis(BaseModel):
 
     id: str = Field(pattern=r"^H\d{2}$")
     slice: SwarmSlice
+
+    @field_validator("slice", mode="before")
+    @classmethod
+    def _legacy_slice(cls, value: object) -> object:
+        return LEGACY_SWARM_SLICES.get(str(value), value)
+
     title: str
     description: str
     weight: float = Field(ge=0.0, le=1.0)

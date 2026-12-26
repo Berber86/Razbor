@@ -192,6 +192,8 @@ def health() -> dict:
             "elimination_threshold": weight_engine.ELIMINATION_THRESHOLD,
             "confirmed_threshold": weight_engine.CONFIRMED_THRESHOLD,
             "uncertain_range": [weight_engine.UNCERTAIN_LOW, weight_engine.UNCERTAIN_HIGH],
+            "eliminated_share_to_stop": weight_engine.ELIMINATED_SHARE_TO_STOP,
+            "verdict_multipliers": weight_engine.VERDICT_MULTIPLIERS,
             "max_mutations_per_session": weight_engine.MUTATIONS_PER_SESSION,
         },
         "stage": "04_memory",

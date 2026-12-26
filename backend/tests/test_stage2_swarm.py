@@ -9,7 +9,7 @@ from backend.app.services import weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
 SLICES = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",

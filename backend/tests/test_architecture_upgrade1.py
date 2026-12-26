@@ -21,7 +21,7 @@ from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
 SLICES = (
-    "reality_and_resources",
+    "root_anomaly_and_reframing",
     "strategy_and_mechanics",
     "attribution_and_illusions",
     "hidden_context_and_payoff",
@@ -59,7 +59,7 @@ def _swarm(count: int = 8) -> list:
             slice=slice_name,
             title=f"{slice_name} версия {index}",
             description="Проверяемая гипотеза для теста независимого радара.",
-            initial_priority=5 + (index % 5),
+            initial_priority=6 + (index % 4),
         )
         for slice_name in SLICES
         for index in range(per_slice)
@@ -71,50 +71,51 @@ def _swarm(count: int = 8) -> list:
 
 
 def test_initial_confidence_maps_priority_without_normalization():
-    assert weight_engine.initial_confidence(1) == pytest.approx(0.25)
-    assert weight_engine.initial_confidence(5) == pytest.approx(0.40)
-    assert weight_engine.initial_confidence(10) == pytest.approx(0.60)
-    assert weight_engine.initial_confidence(0) == pytest.approx(0.25)  # обрезка снизу
-    assert weight_engine.initial_confidence(99) == pytest.approx(0.60)  # обрезка сверху
+    # старт заведомо ниже порога confirmed: гипотеза обязана заслужить подтверждение
+    assert weight_engine.initial_confidence(1) == pytest.approx(0.18)
+    assert weight_engine.initial_confidence(5) == pytest.approx(0.30)
+    assert weight_engine.initial_confidence(10) == pytest.approx(0.45)
+    assert weight_engine.initial_confidence(0) == pytest.approx(0.18)  # обрезка снизу
+    assert weight_engine.initial_confidence(99) == pytest.approx(0.45)  # обрезка сверху
 
     swarm = _swarm(16)
-    assert all(0.25 <= h.weight <= 0.60 for h in swarm)
+    assert all(0.18 <= h.weight <= 0.45 for h in swarm)
     assert all(h.status == "active" for h in swarm)
     # сумма больше 1.0 — это нормально: уверенности независимы
     assert sum(h.weight for h in swarm) > 1.0
 
 
 def test_log_odds_update_matches_formula_and_clamps():
-    # 0.5 → odds 1.0 → ×5.0 = 5.0 → 5/6
-    assert weight_engine.update_confidence(0.5, 5.0) == pytest.approx(5 / 6, abs=1e-6)
-    assert weight_engine.update_confidence(0.5, 0.08) == pytest.approx(0.08 / 1.08, abs=1e-6)
+    # 0.5 → odds 1.0 → ×5.5 = 5.5 → 5.5/6.5
+    assert weight_engine.update_confidence(0.5, 5.5) == pytest.approx(5.5 / 6.5, abs=1e-6)
+    assert weight_engine.update_confidence(0.5, 0.05) == pytest.approx(0.05 / 1.05, abs=1e-6)
     assert weight_engine.update_confidence(0.5, 1.0) == pytest.approx(0.5)
     # clamp: уверенность не залипает в 0 и 1
-    assert weight_engine.update_confidence(0.99, 5.0) <= 0.99
-    assert weight_engine.update_confidence(0.01, 0.08) >= 0.01
+    assert weight_engine.update_confidence(0.99, 5.5) <= 0.99
+    assert weight_engine.update_confidence(0.01, 0.05) >= 0.01
     for verdict, multiplier in weight_engine.VERDICT_MULTIPLIERS.items():
         assert multiplier == {
-            "refute_hard": 0.08,
-            "refute_soft": 0.35,
+            "refute_hard": 0.05,
+            "refute_soft": 0.25,
             "neutral": 1.0,
-            "support_soft": 2.4,
-            "support_hard": 5.0,
+            "support_soft": 2.6,
+            "support_hard": 5.5,
         }[verdict]
 
 
 def test_status_thresholds_are_absolute():
-    assert weight_engine.status_for_confidence(0.149) == "eliminated"
-    assert weight_engine.status_for_confidence(0.15) == "active"
-    assert weight_engine.status_for_confidence(0.679) == "active"
-    assert weight_engine.status_for_confidence(0.68) == "confirmed"
-    assert weight_engine.ELIMINATION_THRESHOLD == 0.15
-    assert weight_engine.CONFIRMED_THRESHOLD == 0.68
+    assert weight_engine.status_for_confidence(0.179) == "eliminated"
+    assert weight_engine.status_for_confidence(0.18) == "active"
+    assert weight_engine.status_for_confidence(0.719) == "active"
+    assert weight_engine.status_for_confidence(0.72) == "confirmed"
+    assert weight_engine.ELIMINATION_THRESHOLD == 0.18
+    assert weight_engine.CONFIRMED_THRESHOLD == 0.72
 
 
 def test_slices_do_not_eat_each_other():
     """Гипотеза из «Стратегии» не обнуляет объективные факты из «Реальности»."""
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "reality_and_resources")
+    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
 
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
@@ -123,7 +124,8 @@ def test_slices_do_not_eat_each_other():
     reality_now = next(h for h in swarm if h.id == reality.id)
     strategy_now = next(h for h in swarm if h.id == strategy.id)
     assert reality_now.status == "confirmed" and strategy_now.status == "confirmed"
-    assert reality_now.weight > 0.68 and strategy_now.weight > 0.68
+    assert reality_now.weight > weight_engine.CONFIRMED_THRESHOLD
+    assert strategy_now.weight > weight_engine.CONFIRMED_THRESHOLD
     # раньше сумма активных весов была 1.0, и второй факт обесценивал первый
     assert reality_now.weight + strategy_now.weight > 1.0
 
@@ -141,7 +143,7 @@ def test_unrelated_hypotheses_gets_neutral_and_keep_confidence():
     assert [u.hypothesis_id for u in updates] == [swarm[0].id]
 
 
-def test_card_guards_refute_only_cards_of_this_probe():
+def test_card_guards_refute_cards_and_nearby_competitors():
     swarm = _swarm(8)
     options = [
         ProbeOption(id="card_1", label="Первый механизм", target_hypothesis_ids=[swarm[0].id],
@@ -165,8 +167,11 @@ def test_card_guards_refute_only_cards_of_this_probe():
     assert verdicts[swarm[0].id] == "support_soft"
     assert verdicts[swarm[1].id] == "refute_soft"
     assert verdicts[swarm[2].id] == "refute_soft"
-    # гипотезы из других срезов, не участвовавшие в зонде, остаются вне штрафов
-    for hypothesis in swarm[3:]:
+    # широкое обновление: конкурент в срезе проверенного механизма тоже ослабляется
+    assert verdicts[swarm[3].id] == "refute_soft"
+    assert len([v for v in verdicts.values() if v != "neutral"]) >= 4
+    # срезы, которых зонд не касался, остаются нетронутыми
+    for hypothesis in swarm[4:]:
         assert hypothesis.id not in verdicts
 
 
@@ -184,7 +189,7 @@ def test_funnel_stops_when_radar_converges():
 
     assert weight_engine.stop_decision(16, 1, swarm)[0] is False, "минимум зондов не пройден"
     stop, status, reason = weight_engine.stop_decision(16, 2, swarm)
-    assert stop is True and status == "completed_early" and "подтверждено" in reason
+    assert stop is True and status == "completed_early" and "отсечено" in reason
 
     # третий факт в зоне неопределённости — радар ещё не сошёлся
     swarm[3].weight, swarm[3].status = 0.45, "active"
@@ -194,15 +199,22 @@ def test_funnel_stops_when_radar_converges():
     assert stop is True and status == "max_probes_reached"
 
 
-def test_funnel_does_not_stop_without_confirmed_factor():
+def test_funnel_does_not_stop_while_nothing_is_eliminated():
     swarm = _swarm(8)
     for hypothesis in swarm:
-        hypothesis.weight = 0.1
-        hypothesis.status = "eliminated"
+        hypothesis.weight, hypothesis.status = 0.1, "eliminated"
     swarm[0].weight, swarm[0].status = 0.6, "active"
     swarm[1].weight, swarm[1].status = 0.5, "active"
-    assert weight_engine.stop_decision(8, 1, swarm)[0] is False
-    assert weight_engine.stop_decision(8, 3, swarm)[1] == "max_probes_reached"
+    # серая зона узкая, но отсечено 75% роя — воронка сработала, стоп законен
+    stop, status, reason = weight_engine.stop_decision(8, 1, swarm)
+    assert stop is True and status == "completed_early" and "отсечено" in reason
+
+    # а вот если ничего не отсечено, узкая серая зона — ещё не повод останавливаться
+    fresh = _swarm(8)
+    fresh[0].weight, fresh[0].status = 0.6, "active"
+    fresh[1].weight, fresh[1].status = 0.5, "active"
+    assert weight_engine.stop_decision(8, 1, fresh)[0] is False
+    assert weight_engine.stop_decision(8, 3, fresh)[1] == "max_probes_reached"
 
 
 # ───────────────────────── 3. Мутация роя ─────────────────────────
@@ -254,7 +266,7 @@ def test_mutation_drops_duplicates_and_respects_session_limit():
     swarm = _swarm(8)
     answer = ProbeAnswer(free_text="Показал 30 людям, 3 юзера, 0 платящих")
     duplicate = MutatedHypothesisDraft(
-        slice="reality_and_resources",
+        slice="root_anomaly_and_reframing",
         title=swarm[0].title,
         description="Пересказ уже существующей гипотезы под видом новой.",
     )
@@ -286,12 +298,12 @@ def test_resurrection_of_eliminated_hypothesis():
     swarm, _ = weight_engine.apply_verdicts(swarm, {h.id: "refute_hard" for h in swarm[:3]}, 8)
     dead = [h for h in swarm if h.status == "eliminated"]
     assert len(dead) == 3
-    assert all(0 < h.weight < 0.15 for h in dead)
+    assert all(0 < h.weight < weight_engine.ELIMINATION_THRESHOLD for h in dead)
 
     swarm, updates = weight_engine.apply_verdicts(swarm, {dead[0].id: "support_hard"}, 8)
     restored = next(h for h in swarm if h.id == dead[0].id)
     assert restored.status in {"active", "confirmed"}
-    assert restored.weight > 0.15
+    assert restored.weight > weight_engine.ELIMINATION_THRESHOLD
     assert next(u for u in updates if u.hypothesis_id == restored.id).eliminated is False
 
 
@@ -359,19 +371,19 @@ def test_verdicts_prompt_carries_eliminated_and_mutation_contract(client):
     assert "ВЫЧЕРКНУТЫЕ ГИПОТЕЗЫ" in prompt
     assert swarm[0].id in prompt
     assert "mutated_hypotheses" in prompt
-    assert "Штрафы только внутри этого зонда" in prompt
+    assert "4–8" in prompt and "Ширина важнее осторожности" in prompt
     assert context["session_id"] == session["session_id"]
 
 
 def test_slice_strength_counts_confirmed_across_slices():
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "reality_and_resources")
+    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
     swarm, _ = weight_engine.apply_verdicts(swarm, {strategy.id: "support_hard"}, 8)
 
     strength = prompts.slice_strength(swarm)
-    assert strength["reality_and_resources"]["confirmed"] == 1
+    assert strength["root_anomaly_and_reframing"]["confirmed"] == 1
     assert strength["strategy_and_mechanics"]["confirmed"] == 1
     assert strength["attribution_and_illusions"]["confirmed"] == 0
 
@@ -379,13 +391,17 @@ def test_slice_strength_counts_confirmed_across_slices():
 # ───────────────────────── 5. Сквозной прогон ─────────────────────────
 
 
-def test_first_probe_is_empirical_not_metaphorical(client):
+def test_first_probe_targets_root_anomaly_not_just_topic(client):
     session = _prepare(client)
     payload = _init_swarm(client, session["session_id"], 8)
     probe = payload["probe"]
     assert probe["probe_type"] == "provocation_cards"
+    root_ids = {h["id"] for h in payload["hypotheses_swarm"] if h["slice"] == "root_anomaly_and_reframing"}
+    assert set(probe["target_hypothesis_ids"]) & root_ids, "первый зонд обязан бить в корень, а не в тему"
     labels = " ".join(option["label"].lower() for option in probe["options"])
-    assert "показывал" in labels or "показ" in labels
+    assert any(word in labels for word in ("база", "деньг", "рывок", "корен", "аномал"))
+    # никакой житейской очевидности, с которой согласится кто угодно
+    assert "нельзя" not in labels and "имеет смысл" not in labels
     # карточки привязаны к живым гипотезам, а не к абстракциям
     known = {h["id"] for h in payload["hypotheses_swarm"]}
     for option in probe["options"]:
