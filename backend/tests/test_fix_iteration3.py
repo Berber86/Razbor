@@ -19,11 +19,11 @@ def _diagnose(client) -> tuple[str, dict]:
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {}, "optional_answers": {}, "skipped": True},
     ).json()
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6}).json()
     probe = initial["probe"]
     snapshot = {
         **calibrated,
-        "hypotheses_count": 8,
+        "hypotheses_count": 6,
         "hypotheses_swarm": initial["hypotheses_swarm"],
         "stage": initial["stage"],
         "current_probe": probe,
@@ -136,13 +136,16 @@ def test_contradiction_reinforce_does_not_inflate_without_new_events():
     assert c1.resistance_level == pytest.approx(0.40)
 
 
-def test_resistance_evidence_reads_probe_denials_and_challenges(client):
+def test_resistance_evidence_ignores_miss_all_and_probe_disagreement(client):
     session = _session_for_filters(client)
     evidence = memory_flow.resistance_evidence(session)
     assert evidence.challenges == 0 and evidence.denials == 0 and not evidence.acknowledged
 
+    # «всё мимо» и спор в свободном тексте — промах модели/несогласие с карточкой,
+    # а не сопротивление: счётчик denials остаётся нулевым.
+    session.probes_history[0].answer.nothing_fits = True
     session.probes_history[0].answer.free_text = "Нет, это не про это"
-    assert memory_flow.resistance_evidence(session).denials == 1
+    assert memory_flow.resistance_evidence(session).denials == 0
 
     # «признание» привязано к блоку самообмана: в адаптивном наборе его может не быть
     self_deception = next((block for block in session.dossier.blocks if block.id == "self_deception"), None)

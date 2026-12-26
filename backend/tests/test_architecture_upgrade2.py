@@ -108,8 +108,8 @@ def test_mandatory_blocks_are_always_present_and_ordered():
 
 
 def test_psychological_block_appears_only_with_slice_signal():
-    weak = [_hypothesis("H01", "attribution_and_illusions", 0.54)]
-    strong = [_hypothesis("H01", "attribution_and_illusions", 0.55)]
+    weak = [_hypothesis("H01", "cognitive_trap", 0.54)]
+    strong = [_hypothesis("H01", "cognitive_trap", 0.55)]
     assert "self_deception" not in dossier_plan.block_plan(weak)
     assert "self_deception" in dossier_plan.block_plan(strong)
 
@@ -129,24 +129,24 @@ def test_action_goal_contradiction_opens_self_deception_block():
 
 
 def test_unconfirmed_hidden_context_is_replaced_by_failure_modes():
-    plan = dossier_plan.block_plan([_hypothesis("H02", "hidden_context_and_payoff", 0.54)])
+    plan = dossier_plan.block_plan([_hypothesis("H02", "hidden_payoff", 0.54)])
     assert "hidden_context" not in plan
     assert "failure_modes" in plan
 
     # 0.64 — ниже нового порога 0.65 даже при статусе confirmed
-    below = dossier_plan.block_plan([_hypothesis("H02", "hidden_context_and_payoff", 0.64, "confirmed")])
+    below = dossier_plan.block_plan([_hypothesis("H02", "hidden_payoff", 0.64, "confirmed")])
     assert "hidden_context" not in below
     assert "failure_modes" in below
 
-    confirmed = dossier_plan.block_plan([_hypothesis("H02", "hidden_context_and_payoff", 0.72, "confirmed")])
+    confirmed = dossier_plan.block_plan([_hypothesis("H02", "hidden_payoff", 0.72, "confirmed")])
     assert "hidden_context" in confirmed
     assert "failure_modes" not in confirmed
 
 
 def test_plan_never_exceeds_five_blocks_and_uses_known_ids():
     swarm = [
-        _hypothesis("H01", "attribution_and_illusions", 0.71, "confirmed"),
-        _hypothesis("H02", "hidden_context_and_payoff", 0.66, "confirmed"),
+        _hypothesis("H01", "cognitive_trap", 0.71, "confirmed"),
+        _hypothesis("H02", "hidden_payoff", 0.66, "confirmed"),
     ]
     plan = dossier_plan.block_plan(swarm, store.load_profile())
     assert len(plan) == 5
@@ -158,9 +158,9 @@ def test_plan_never_exceeds_five_blocks_and_uses_known_ids():
 
 def test_confirmed_factors_prefer_confirmed_and_ignore_eliminated():
     swarm = [
-        _hypothesis("H01", "root_anomaly_and_reframing", 0.81, "confirmed"),
-        _hypothesis("H02", "root_anomaly_and_reframing", 0.70, "active"),
-        _hypothesis("H09", "attribution_and_illusions", 0.05, "eliminated"),
+        _hypothesis("H01", "root_reframing", 0.81, "confirmed"),
+        _hypothesis("H02", "root_reframing", 0.70, "active"),
+        _hypothesis("H09", "cognitive_trap", 0.05, "eliminated"),
     ]
     facts = dossier_plan.confirmed_factors(swarm)
     assert [item.id for item in facts] == ["H01"]
@@ -168,9 +168,9 @@ def test_confirmed_factors_prefer_confirmed_and_ignore_eliminated():
 
 def test_confirmed_factors_fall_back_to_strong_living_versions():
     swarm = [
-        _hypothesis("H01", "root_anomaly_and_reframing", 0.62, "active"),
-        _hypothesis("H02", "root_anomaly_and_reframing", 0.40, "active"),
-        _hypothesis("H03", "root_anomaly_and_reframing", 0.90, "eliminated"),
+        _hypothesis("H01", "root_reframing", 0.62, "active"),
+        _hypothesis("H02", "root_reframing", 0.40, "active"),
+        _hypothesis("H03", "root_reframing", 0.90, "eliminated"),
     ]
     facts = dossier_plan.confirmed_factors(swarm)
     assert [item.id for item in facts] == ["H01"]
@@ -178,12 +178,12 @@ def test_confirmed_factors_fall_back_to_strong_living_versions():
 
 def test_swarm_payload_separates_confirmed_from_excluded():
     swarm = [
-        _hypothesis("H01", "root_anomaly_and_reframing", 0.74, "confirmed"),
-        _hypothesis("H09", "attribution_and_illusions", 0.04, "eliminated"),
+        _hypothesis("H01", "root_reframing", 0.74, "confirmed"),
+        _hypothesis("H09", "cognitive_trap", 0.04, "eliminated"),
     ]
     payload = json.loads(prompts._dossier_swarm_payload(swarm, "заметка"))
     assert [item["id"] for item in payload["CONFIRMED_FACTORS"]] == ["H01"]
-    assert payload["SLICE_STRENGTH"]["attribution_and_illusions"]["max_confidence"] == 0.0
+    assert payload["SLICE_STRENGTH"]["cognitive_trap"]["max_confidence"] == 0.0
     assert payload["CONFIRMED_FACTORS"][0]["status"] == "confirmed"
 
 
@@ -195,7 +195,7 @@ def test_technical_keys_are_translated_or_dropped():
         confirmed_constraints=[_constraint("deadline", "Срок решения", ["до 1 марта"])],
         open_answers=[_open_answer("Что мешает?", "Жду ясности")],
     )
-    swarm = [_hypothesis("H03", "root_anomaly_and_reframing", 0.72, "confirmed", "Нет даты решения")]
+    swarm = [_hypothesis("H03", "root_reframing", 0.72, "confirmed", "Нет даты решения")]
     refs = dossier_plan.humanize_evidence_refs(
         ["калибровка.deadline", "гипотеза.H03", "отсечено.H06", "профиль.blind_spots.B1", "свободный текст"],
         context,
@@ -212,7 +212,7 @@ def test_technical_keys_are_translated_or_dropped():
 
 def test_fallback_refs_never_empty_and_never_technical():
     context = _context()
-    swarm = [_hypothesis("H05", "root_anomaly_and_reframing", 0.66, "confirmed", "Обязательства съедают запас")]
+    swarm = [_hypothesis("H05", "root_reframing", 0.66, "confirmed", "Обязательства съедают запас")]
     refs = dossier_plan.fallback_evidence_refs(swarm, [])
     assert refs
     assert refs[0].startswith("Фактор: ")
@@ -280,7 +280,7 @@ def test_signal_sources_payload_splits_chips_and_verbatim():
 def test_refinement_rule_reaches_agents():
     context = _context()
     profile = store.load_profile()
-    swarm = [_hypothesis("H01", "root_anomaly_and_reframing", 0.71, "confirmed")]
+    swarm = [_hypothesis("H01", "root_reframing", 0.71, "confirmed")]
     for prompt in (
         prompts.agent2_user_prompt(context, profile, 8, 2),
         prompts.agent3_probe_user_prompt(context, swarm, [], 1, 1, 3),
@@ -295,7 +295,7 @@ def test_refinement_rule_reaches_agents():
 
 def test_dossier_prompt_lists_exact_plan_and_forbids_extra_blocks():
     profile = store.load_profile()
-    swarm = [_hypothesis("H01", "root_anomaly_and_reframing", 0.71, "confirmed")]
+    swarm = [_hypothesis("H01", "root_reframing", 0.71, "confirmed")]
     prompt = prompts.agent4_dossier_user_prompt(_context(), profile, swarm, [], None)
     assert "БЛОКИ ЭТОЙ СЕССИИ" in prompt
     assert "failure_modes" in prompt
@@ -329,7 +329,7 @@ def _prepare(client, query: str = CAREER_QUERY) -> str:
 
 def _diagnose(client) -> str:
     session_id = _prepare(client)
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8})
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6})
     assert initial.status_code == 200, initial.text
     probe = initial.json()["probe"]
     for _ in range(6):

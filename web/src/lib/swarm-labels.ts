@@ -1,25 +1,61 @@
-import type { SwarmHypothesis, SwarmSlice, Verdict } from '../types'
+import type { ProbeType, SwarmHypothesis, SwarmSlice, Verdict } from '../types'
 
-/** Человеческие подписи четырёх срезов — одни для радара, зондов и итога. */
+/** Человеческие подписи шести категорий — одни для радара, зондов и итога. */
 export const SLICE_ORDER: SwarmSlice[] = [
-  'root_anomaly_and_reframing',
+  'root_reframing',
+  'economics_and_resources',
   'strategy_and_mechanics',
-  'attribution_and_illusions',
-  'hidden_context_and_payoff',
+  'risk_and_constraints',
+  'cognitive_trap',
+  'hidden_payoff',
 ]
 
 export const SLICE_LABELS: Record<SwarmSlice, string> = {
-  root_anomaly_and_reframing: 'Корень / Смена рамки',
-  strategy_and_mechanics: 'Механика и стратегия',
-  attribution_and_illusions: 'Искажения оценки',
-  hidden_context_and_payoff: 'Скрытая выгода и перенос',
+  root_reframing: 'Корень / смена рамки',
+  economics_and_resources: 'Экономика и ресурсы',
+  strategy_and_mechanics: 'Стратегия и механика',
+  risk_and_constraints: 'Реальные риски и среда',
+  cognitive_trap: 'Когнитивная петля',
+  hidden_payoff: 'Скрытая выгода / перенос',
 }
 
 export const SLICE_SHORT: Record<SwarmSlice, string> = {
-  root_anomaly_and_reframing: 'корень',
-  strategy_and_mechanics: 'механика',
-  attribution_and_illusions: 'оценка',
-  hidden_context_and_payoff: 'скрытое',
+  root_reframing: 'корень',
+  economics_and_resources: 'экономика',
+  strategy_and_mechanics: 'стратегия',
+  risk_and_constraints: 'риски',
+  cognitive_trap: 'петля',
+  hidden_payoff: 'выгода',
+}
+
+/** Старые имена срезов из localStorage/старых сессий: читаем без падения. */
+export const LEGACY_SLICE_ALIASES: Record<string, SwarmSlice> = {
+  root_anomaly_and_reframing: 'root_reframing',
+  attribution_and_illusions: 'cognitive_trap',
+  hidden_context_and_payoff: 'hidden_payoff',
+  reality_and_resources: 'economics_and_resources',
+}
+
+export function normalizeSwarmSlice(value: unknown): SwarmSlice | null {
+  const raw = String(value ?? '')
+  if (raw in SLICE_LABELS) return raw as SwarmSlice
+  return LEGACY_SLICE_ALIASES[raw] ?? null
+}
+
+/** Гипотезы из старого снимка сессии: неизвестные категории не ломают рендер, а отбрасываются. */
+export function normalizeSwarmHypotheses<T extends { slice: string }>(
+  items: T[],
+): Array<Omit<T, 'slice'> & { slice: SwarmSlice }> {
+  return items.flatMap((item) => {
+    const slice = normalizeSwarmSlice(item.slice)
+    return slice ? [{ ...item, slice }] : []
+  })
+}
+
+export const PROBE_TYPE_LABELS: Record<ProbeType, string> = {
+  provocation_cards: 'карточки',
+  direct_fork: 'развилка',
+  clarify_miss: 'уточнение',
 }
 
 export const VERDICT_LABELS: Record<Verdict, string> = {

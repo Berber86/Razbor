@@ -244,6 +244,8 @@ def _hint_constraints(
             ConstraintEntry(
                 parameter=group.parameter,
                 parameter_id=f"profile_{nuance.id}",
+                chip_group_id=group.id,
+                chip_group_label=group.parameter,
                 answers=[nuance.fact],
                 source="profile",
                 signal_source="PROFILE_RECORD",
@@ -272,6 +274,8 @@ def _calibration_constraints(
                 ConstraintEntry(
                     parameter=group.parameter,
                     parameter_id=group.id,
+                    chip_group_id=group.id,
+                    chip_group_label=group.parameter,
                     answers=labels,
                     source="calibration",
                     signal_source="APPROXIMATE_UI_CHIP",
@@ -288,6 +292,8 @@ def _calibration_constraints(
                 ConstraintEntry(
                     parameter=group.parameter,
                     parameter_id=group.id,
+                    chip_group_id=group.id,
+                    chip_group_label=group.parameter,
                     answers=[],
                     source="calibration",
                     signal_source="APPROXIMATE_UI_CHIP",

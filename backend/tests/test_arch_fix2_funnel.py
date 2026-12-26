@@ -19,10 +19,10 @@ from backend.app.schemas import (
 from backend.app.services import info_gain_selector, prompts, weight_engine
 
 SLICES = (
-    "root_anomaly_and_reframing",
+    "root_reframing",
     "strategy_and_mechanics",
-    "attribution_and_illusions",
-    "hidden_context_and_payoff",
+    "cognitive_trap",
+    "hidden_payoff",
 )
 FACADE_QUERY = (
     "Хочу уйти из найма и делать свой продукт, но третий год не могу начать. Сам понимаю, что откладываю. "
@@ -30,7 +30,7 @@ FACADE_QUERY = (
 )
 
 
-def _swarm(count: int = 16, priority: int = 9):
+def _swarm(count: int = 12, priority: int = 9):
     per_slice = count // 4
     drafts = [
         SwarmHypothesisDraft(
@@ -192,7 +192,7 @@ def test_cards_guard_never_refutes_unrelated_slices():
     swarm = _swarm(16, priority=9)
     probe = _cards_probe(swarm, [[swarm[0].id], [swarm[1].id], [swarm[2].id]])
     verdicts, _ = info_gain_selector.apply_answer_guards(probe, ProbeAnswer(option_ids=["card_1"]), swarm, {})
-    hidden = "hidden_context_and_payoff"
+    hidden = "hidden_payoff"
     for hypothesis in swarm:
         if hypothesis.slice == hidden:
             assert hypothesis.id not in verdicts, "независимый срез не должен страдать от чужого зонда"
@@ -200,7 +200,7 @@ def test_cards_guard_never_refutes_unrelated_slices():
 
 def test_fork_hit_refutes_competitors_in_the_same_slice():
     swarm = _swarm(16, priority=9)
-    root = [h for h in swarm if h.slice == "root_anomaly_and_reframing"]
+    root = [h for h in swarm if h.slice == "root_reframing"]
     fork = Probe(
         step=2,
         probe_type="direct_fork",
@@ -249,7 +249,7 @@ def test_common_sense_fork_is_replaced_with_root_cards():
     probe = info_gain_selector._build_probe(output, swarm, 3, context, [])
     assert probe.probe_type == "provocation_cards"
     assert "нельзя" not in probe.question.lower()
-    root_ids = {h.id for h in swarm if h.slice == "root_anomaly_and_reframing"}
+    root_ids = {h.id for h in swarm if h.slice == "root_reframing"}
     assert set(probe.target_hypothesis_ids) & root_ids
     assert len(probe.options) == 3
 
@@ -260,7 +260,7 @@ def test_early_probe_that_misses_root_is_replaced():
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
     output = _fork_output("Главное — отсутствие первого шага?", strategy.id)
     probe = info_gain_selector._build_probe(output, swarm, 1, context, [])
-    root_ids = {h.id for h in swarm if h.slice == "root_anomaly_and_reframing"}
+    root_ids = {h.id for h in swarm if h.slice == "root_reframing"}
     assert probe.probe_type == "provocation_cards"
     assert set(probe.target_hypothesis_ids) & root_ids
 
@@ -269,7 +269,7 @@ def test_probe_stays_untouched_when_root_already_checked():
     context = _context()
     swarm = _swarm(16, priority=9)
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
-    root = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
+    root = next(h for h in swarm if h.slice == "root_reframing")
     output = _fork_output("Главное — отсутствие первого шага?", strategy.id)
     history_probe = Probe(
         step=1,
@@ -348,9 +348,9 @@ def _start(client):
 
 def test_first_probe_checks_anomaly_not_commonsense(client):
     session_id, _ = _start(client)
-    payload = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
+    payload = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 12}).json()
     probe = payload["probe"]
-    root_ids = {h["id"] for h in payload["hypotheses_swarm"] if h["slice"] == "root_anomaly_and_reframing"}
+    root_ids = {h["id"] for h in payload["hypotheses_swarm"] if h["slice"] == "root_reframing"}
     assert set(probe["target_hypothesis_ids"]) & root_ids
     labels = " ".join(option["label"].lower() for option in probe["options"])
     assert "доход" in labels or "база" in labels or "рывок" in labels
@@ -361,7 +361,7 @@ def test_first_probe_checks_anomaly_not_commonsense(client):
 
 def test_mock_funnel_really_eliminates_and_confirms(client):
     session_id, _ = _start(client)
-    payload = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
+    payload = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 12}).json()
     swarm = payload["hypotheses_swarm"]
     probe = payload["probe"]
     updates_per_step: list[int] = []

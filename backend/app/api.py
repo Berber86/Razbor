@@ -12,6 +12,7 @@ from . import config, store
 from .schemas import (
     DOSSIER_BLOCK_IDS,
     DOSSIER_MANDATORY_BLOCK_IDS,
+    AssetCreateRequest,
     CalibrateRequest,
     CalibrationAnswers,
     DossierGenerateRequest,
@@ -31,6 +32,9 @@ from .schemas import (
     ProfileItemResponse,
     ProfileModeResponse,
     ProfileView,
+    RoutesGenerateRequest,
+    RoutesResponse,
+    RoutesSelectRequest,
     SessionFile,
     StartSessionRequest,
     StartSessionResponse,
@@ -53,6 +57,8 @@ from .services import (
     paradox_investigator,
     profile_engine,
     providers,
+    strategy_flow,
+    strategy_generator,
     swarm_flow,
     swarm_generator,
     weight_engine,
@@ -108,6 +114,7 @@ def _llm_errors():
         paradox_investigator.ParadoxContractError,
         dossier_generator.Agent4ContractError,
         memory_consolidator.Agent5ContractError,
+        strategy_generator.StrategyContractError,
     ) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -155,6 +162,7 @@ def _profile_mode_brief(mode: str) -> dict:
         "traits_count": summary.traits_count,
         "current_facts_count": summary.current_facts_count,
         "blind_spots_count": summary.blind_spots_count,
+        "assets_count": summary.assets_count,
     }
 
 
@@ -546,6 +554,58 @@ def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
     )
 
 
+@router.post("/session/{session_id}/routes/generate", response_model=RoutesResponse, tags=["routes"])
+def routes_generate(session_id: str, payload: RoutesGenerateRequest) -> RoutesResponse:
+    """Strategy_Architect строит 2–3 ортогональных маршрута после остановки воронки."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    profile = _load_profile_or_500()
+
+    try:
+        with _llm_errors():
+            session, runs, cached = strategy_flow.generate_routes(session, profile, payload.llm)
+    except strategy_flow.RoutesNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if session.strategy_space is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Маршруты не собрались: пустой результат Strategy_Architect.",
+        )
+    store.save_session(session)
+    return RoutesResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        strategy_space=session.strategy_space,
+        cached=cached,
+        llm=runs,
+    )
+
+
+@router.post("/session/{session_id}/routes/select", response_model=RoutesResponse, tags=["routes"])
+def routes_select(session_id: str, payload: RoutesSelectRequest) -> RoutesResponse:
+    """Фиксирует выбранный маршрут: без него досье не строится."""
+    session = _session_or_snapshot(session_id, payload.session_snapshot)
+    try:
+        session = strategy_flow.select_route(session, payload.route_id, payload.user_note)
+    except strategy_flow.RoutesNotReady as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except strategy_flow.RouteNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if session.strategy_space is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Пространство решений исчезло из сессии."
+        )
+    store.save_session(session)
+    return RoutesResponse(
+        session_id=session.session_id,
+        stage=session.stage,
+        strategy_space=session.strategy_space,
+        cached=False,
+        llm=[],
+    )
+
+
 @router.post("/session/{session_id}/dossier/generate", response_model=DossierResponse, tags=["dossier"])
 def dossier_generate(session_id: str, payload: DossierGenerateRequest) -> DossierResponse:
     """Агент 4 собирает стратегическое досье из контекста, роя и истории зондов."""
@@ -630,7 +690,7 @@ def list_sessions(limit: int = 20) -> dict:
 
 @router.get("/profile", response_model=ProfileView)
 def get_profile() -> ProfileView:
-    """Все четыре слоя памяти для «Рентгена профиля». TTL считается на момент ответа."""
+    """Все пять слоёв памяти для «Рентгена профиля». TTL считается на момент ответа."""
     profile = _load_profile_or_500()
     return ProfileView.from_profile(profile, mode=store.current_profile_mode())
 
@@ -693,6 +753,38 @@ def create_profile_nuance(payload: NuanceCreateRequest) -> ProfileItemResponse:
         layer="life_nuances",
         message=f"Факт {nuance.id} добавлен, актуален до {nuance.expires_at.date().isoformat()}",
     )
+
+
+@router.post("/profile/assets", response_model=ProfileItemResponse, tags=["memory"])
+def create_profile_asset(payload: AssetCreateRequest) -> ProfileItemResponse:
+    """Ручное добавление актива: источник user_edited, доступно в «Рентгене профиля»."""
+    view, asset = memory_flow.create_asset(payload)
+    return ProfileItemResponse(
+        profile=view,
+        item_id=asset.id,
+        layer="assets_and_superpowers",
+        message=f"Актив {asset.id} добавлен: {asset.category}",
+    )
+
+
+@router.patch(
+    "/profile/assets_and_superpowers/{item_id}",
+    response_model=ProfileItemResponse,
+    tags=["memory"],
+)
+def patch_profile_asset(item_id: str, payload: ProfileItemPatch) -> ProfileItemResponse:
+    """Явный маршрут правки актива: тот же универсальный PATCH, но стабильный путь для UI."""
+    return patch_profile_item("assets_and_superpowers", item_id, payload)
+
+
+@router.delete(
+    "/profile/assets_and_superpowers/{item_id}",
+    response_model=ProfileItemResponse,
+    tags=["memory"],
+)
+def delete_profile_asset(item_id: str) -> ProfileItemResponse:
+    """Удаление актива с tombstone: повторная консолидация его не воскресит."""
+    return delete_profile_item("assets_and_superpowers", item_id)
 
 
 @router.patch("/profile/{layer}/{item_id}", response_model=ProfileItemResponse, tags=["memory"])

@@ -38,7 +38,7 @@ def _prepare(client) -> dict:
 def _diagnose(client) -> tuple[str, dict]:
     session = _prepare(client)
     session_id = session["session_id"]
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6}).json()
     snapshot = {
         **session,
         "hypotheses_count": initial["hypotheses_count"],
@@ -153,7 +153,7 @@ def test_agent_prompts_separate_expired_facts(client):
     profile_section = prompt.split("## ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ (JSON)")[1].split("## ДАТА")[0]
     assert '"is_expired":true' in profile_section.replace(" ", "")
     # профиль остаётся читаемым для мока после добавления секции
-    assert len(json.loads(profile_section.split("##")[0].strip())) == 7
+    assert len(json.loads(profile_section.split("##")[0].strip())) == 8
 
 
 def test_consolidate_requires_dossier(client):
@@ -457,6 +457,7 @@ def test_health_reports_memory_layer(client):
         "life_nuances",
         "contradictions_and_defenses",
         "blind_spots",
+        "assets_and_superpowers",
     ]
     assert health["profile_state_path"].endswith("user_profile.json")
     assert health["agent5_timeout_seconds"] * 2 <= 180

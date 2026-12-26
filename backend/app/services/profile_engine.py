@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from .. import store
 from ..schemas import (
     AppliedChange,
+    AssetAndSuperpower,
+    AssetOp,
     BlindSpot,
     BlindSpotOp,
     Contradiction,
@@ -51,6 +53,11 @@ RESISTANCE_STEP = 0.25
 RESISTANCE_CEILING = 0.95
 BLIND_SPOT_ADD_CONFIDENCE = 0.30
 BLIND_SPOT_CONFIRMED_CONFIDENCE = 0.85
+# Актив — доказанная сильная сторона. Новый факт стартует выше догадки, но не как факт:
+# 65% — первое проверяемое доказательство; повторное доказательство добавляет четверть остатка.
+ASSET_ADD_CONFIDENCE = 0.65
+ASSET_REINFORCE_FACTOR = 0.25
+ASSET_CEILING = 0.98
 
 
 @dataclass(frozen=True)
@@ -58,7 +65,7 @@ class ResistanceEvidence:
     """Реальные факты сопротивления из событий сессии.
 
     ``challenges`` — реакции досье, которые Агент 4 квалифицировал как ``resistance``;
-    ``denials`` — прямые реплики отрицания в зондах («всё мимо», «дело не в этом»);
+    ``denials`` — только явные противоречия, зафиксированные в досье; «всё мимо» в зондах сюда не входит;
     ``acknowledged`` — человек нажал «В точку» на блок ``self_deception``, то есть признал петлю.
     """
 
@@ -435,6 +442,102 @@ def _apply_blind_spot_op(
     )
 
 
+def _apply_asset_op(
+    profile: UserProfile, op: AssetOp, now: datetime, changes: list[AppliedChange], warnings: list[str]
+) -> None:
+    """Активы: add → 65%, reinforce → четверть остатка до 98%, update → формулировка, archive → tombstone."""
+    if op.op == "add":
+        asset = AssetAndSuperpower(
+            id=store.next_profile_id(profile, "assets_and_superpowers"),
+            category=op.category or "skill",
+            asset=" ".join((op.asset or "").split())[:500],
+            leverage_potential=" ".join((op.leverage_potential or "").split())[:800],
+            evidence=" ".join((op.evidence or "").split())[:800],
+            confidence=ASSET_ADD_CONFIDENCE,
+            source="inferred",
+            created_at=now,
+            last_updated=now,
+        )
+        profile.assets_and_superpowers.append(asset)
+        changes.append(
+            AppliedChange(
+                layer="assets_and_superpowers",
+                op="add",
+                item_id=asset.id,
+                kind="added",
+                text=(
+                    f"Новый актив {asset.id} ({asset.category}): {asset.asset} "
+                    f"({_pct(asset.confidence)}); доказательство: {asset.evidence}"
+                ),
+            )
+        )
+        return
+
+    asset = _find(profile.assets_and_superpowers, op.item_id)
+    if asset is None:
+        warnings.append(f"актив {op.item_id} не найден — операция {op.op} пропущена")
+        return
+    if _is_tombstoned(profile, "assets_and_superpowers", asset.id):
+        warnings.append(f"актив {asset.id} удалён пользователем — не трогаем")
+        return
+
+    if op.op == "archive":
+        profile.assets_and_superpowers = [
+            item for item in profile.assets_and_superpowers if item.id != asset.id
+        ]
+        _add_tombstone(profile, "assets_and_superpowers", asset.id, now)
+        changes.append(
+            AppliedChange(
+                layer="assets_and_superpowers",
+                op="archive",
+                item_id=asset.id,
+                kind="archived",
+                text=f"Актив {asset.id} снят как неактуальный: {asset.asset}",
+            )
+        )
+        return
+
+    if op.op == "reinforce":
+        before = asset.confidence
+        asset.confidence = min(ASSET_CEILING, round(before + (1.0 - before) * ASSET_REINFORCE_FACTOR, 4))
+        if op.evidence:
+            asset.evidence = " ".join(op.evidence.split())[:800]
+        asset.last_updated = now
+        changes.append(
+            AppliedChange(
+                layer="assets_and_superpowers",
+                op="reinforce",
+                item_id=asset.id,
+                kind="reinforced",
+                text=(
+                    f"Усилен актив {asset.id}: {asset.asset} — {_pct(before)} → {_pct(asset.confidence)}"
+                    + (f"; новое доказательство: {asset.evidence}" if op.evidence else "")
+                ),
+            )
+        )
+        return
+
+    # update: уточняем формулировку и доказательство, уверенность не пересчитываем.
+    if op.category:
+        asset.category = op.category
+    if op.asset:
+        asset.asset = " ".join(op.asset.split())[:500]
+    if op.leverage_potential:
+        asset.leverage_potential = " ".join(op.leverage_potential.split())[:800]
+    if op.evidence:
+        asset.evidence = " ".join(op.evidence.split())[:800]
+    asset.last_updated = now
+    changes.append(
+        AppliedChange(
+            layer="assets_and_superpowers",
+            op="update",
+            item_id=asset.id,
+            kind="updated",
+            text=f"Актив {asset.id} уточнён ({asset.category}): {asset.asset} ({_pct(asset.confidence)})",
+        )
+    )
+
+
 def _add_tombstone(profile: UserProfile, layer: str, item_id: str, now: datetime) -> None:
     from ..schemas import ProfileTombstone
 
@@ -466,6 +569,8 @@ def apply_patch(
         _apply_contradiction_op(profile, op, moment, changes, warnings, resistance)
     for op in patch.blind_spot_ops:
         _apply_blind_spot_op(profile, op, moment, changes, warnings)
+    for op in patch.asset_ops:
+        _apply_asset_op(profile, op, moment, changes, warnings)
 
     return changes, warnings
 
@@ -491,12 +596,14 @@ def merge_snapshot_for_reconsolidation(
         "life_nuances": set(),
         "contradictions_and_defenses": set(),
         "blind_spots": set(),
+        "assets_and_superpowers": set(),
     }
     if patch is not None:
         touched["traits_and_cognitive"] = {op.item_id for op in patch.trait_ops if op.item_id}
         touched["life_nuances"] = {op.item_id for op in patch.nuance_ops if op.item_id}
         touched["contradictions_and_defenses"] = {op.item_id for op in patch.contradiction_ops if op.item_id}
         touched["blind_spots"] = {op.item_id for op in patch.blind_spot_ops if op.item_id}
+        touched["assets_and_superpowers"] = {op.item_id for op in patch.asset_ops if op.item_id}
 
     # Новые id, созданные патчем, в снимке отсутствуют: их нельзя восстанавливать.
     created = set(created_items or [])

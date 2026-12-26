@@ -1,4 +1,5 @@
 import {
+  PROBE_TYPE_LABELS,
   SLICE_LABELS,
   SLICE_ORDER,
   VERDICT_LABELS,
@@ -40,7 +41,7 @@ export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onRes
     <section className="screen screen--diagnosis">
       <div className="screen__head">
         <div className="screen__title-row">
-          <span className="kicker">05 — итог диагностики</span>
+          <span className="kicker">04 — итог роя</span>
           <span className="badge badge--ghost">{STATUS_LABEL[summary.status]}</span>
         </div>
         <h1 className="screen__title">Отсечение завершено.</h1>
@@ -120,7 +121,8 @@ export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onRes
             <li key={step.step} className="diag__log-item">
               <div className="diag__log-head">
                 <span className="diag__log-step">зонд {step.step}</span>
-                <span className="tag tag--dim">{step.probe.probe_type === 'direct_fork' ? 'развилка' : 'карточки'}</span>
+                <span className="tag tag--dim">{PROBE_TYPE_LABELS[step.probe.probe_type]}</span>
+                {step.model_miss && <span className="tag tag--dim">промах модели</span>}
                 {step.mutated_ids && step.mutated_ids.length > 0 && (
                   <span className="tag tag--new">мутация роя: {step.mutated_ids.join(', ')}</span>
                 )}
@@ -161,7 +163,7 @@ export function DiagnosisScreen({ swarm, summary, probes, hypothesesCount, onRes
           новая сессия
         </button>
         <p className="screen__lede diag__note">
-          Стратегическое досье и обновление профиля — следующие шаги, здесь их нет.
+          Следующий шаг — пространство решений: 2–3 маршрута с честной ценой, затем досье под выбранный.
         </p>
       </div>
     </section>

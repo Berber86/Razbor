@@ -26,10 +26,12 @@ from ..schemas import (
     DossierBlockId,
     FinalContextPayload,
     ProbeStep,
+    StrategySpace,
     StructuralAnomaly,
     SwarmHypothesis,
     UserProfile,
 )
+from . import risk_boundary
 from .structural_detector import INCOME_ZERO_RE, OBLIGATIONS_RE
 
 # Порог «срез реально сработал»: ниже него психологический блок не генерируется.
@@ -39,7 +41,7 @@ FALLBACK_FACT_CONFIDENCE = 0.55
 
 MANDATORY_BLOCKS: tuple[DossierBlockId, ...] = ("verdict", "reality_vs_strategy", "leverage_action")
 
-ROOT_SLICE = "root_anomaly_and_reframing"
+ROOT_SLICE = "root_reframing"
 # Аномалии, которые переворачивают постановку вопроса, а не являются деталью.
 ROOT_ANOMALY_KINDS = {"unexplained_survival", "abstract_plan", "broken_foundation", "missing_root"}
 RUNWAY_LOW_RE = re.compile(
@@ -186,18 +188,30 @@ def confirmed_slice_factor(swarm: list[SwarmHypothesis], slice_name: str, thresh
 def block_plan(
     swarm: list[SwarmHypothesis],
     profile: UserProfile | None = None,
-    context: FinalContextPayload | None = None,  # noqa: ARG001 — совместимость с прежним API плана
+    context: FinalContextPayload | None = None,
+    strategy_space: StrategySpace | None = None,
 ) -> list[DossierBlockId]:
     """Какие блоки досье нужны именно этой сессии и в каком порядке.
 
     ``root_reframing`` больше не отдельный блок: он дублировал ``verdict`` и провоцировал
     два конкурирующих объяснения. Четвёртый блок — только подтверждённый скрытый перенос
     (``confidence >= 0.65``), иначе прикладные риски срыва.
+
+    На этапе 05 психологический блок включается только при подтверждённом искажении:
+    живой срез атрибуции сам по себе не доказательство, а рациональная защита от
+    асимметричного ущерба не становится «самообманом».
     """
     plan: list[DossierBlockId] = ["verdict", "reality_vs_strategy"]
-    if slice_peak(swarm, "attribution_and_illusions") >= SLICE_SIGNAL_THRESHOLD or has_action_goal_contradiction(profile):
+    risk_markers = risk_boundary.asymmetric_risk_markers(context, profile, strategy_space)
+    if strategy_space is not None and strategy_space.selected_route_id:
+        distortion_confirmed = confirmed_slice_factor(
+            swarm, "cognitive_trap", SLICE_SIGNAL_THRESHOLD
+        ) or has_action_goal_contradiction(profile)
+        if distortion_confirmed and not risk_markers:
+            plan.append("self_deception")
+    elif slice_peak(swarm, "cognitive_trap") >= SLICE_SIGNAL_THRESHOLD or has_action_goal_contradiction(profile):
         plan.append("self_deception")
-    if confirmed_slice_factor(swarm, "hidden_context_and_payoff", 0.65):
+    if confirmed_slice_factor(swarm, "hidden_payoff", 0.65):
         plan.append("hidden_context")
     else:
         # вместо пустого «скрытого переноса нет» — прикладные риски срыва рычага

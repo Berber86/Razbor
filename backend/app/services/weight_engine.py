@@ -63,17 +63,13 @@ MUTATIONS_PER_SESSION = 6
 WINNERS_LIMIT: int | None = None
 
 
-def per_slice(count: int) -> int:
-    return count // 4
-
-
 def probe_limits(count: int) -> tuple[int, int]:
     """(минимум зондов, максимум зондов) для выбранного размера роя.
 
-    Парадоксы сняли неясность реальности, но для 16/32 нужен запас на добивание серой зоны:
-    два обязательных зонда и до четырёх ходов. Для 8 хватает одного–двух.
+    Квоты по категориям больше нет: размер роя задаёт только глубину проверки.
+    6 гипотез — один–два зонда, 12 — два–три, 18 — два–четыре.
     """
-    return (1, 2) if count == 8 else (2, 4)
+    return {6: (1, 2), 12: (2, 3), 18: (2, 4)}.get(count, (2, 3))
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -237,9 +233,11 @@ def add_mutations(
     swarm: list[SwarmHypothesis],
     drafts: list[MutatedHypothesisDraft],
     count: int | None = None,
+    limit: int = MUTATIONS_PER_STEP,
 ) -> tuple[list[SwarmHypothesis], list[str]]:
-    """Добавляет 0–2 гипотезы, рождённые новым фактом. Возвращает рой и заметки для лога.
+    """Добавляет гипотезы, рождённые новым фактом. Возвращает рой и заметки для лога.
 
+    ``limit`` = 2 для обычной мутации Агента 3 и до 4 для восстановления после «всё мимо».
     Дубли отбрасываются: мутация обязана объяснять новую картину, а не пересказывать старую версию.
     """
     if not drafts:
@@ -253,7 +251,7 @@ def add_mutations(
     notes: list[str] = []
     taken = [_title_stems(h.title) for h in swarm]
     added = 0
-    for draft in drafts[: min(MUTATIONS_PER_STEP, room)]:
+    for draft in drafts[: min(max(1, limit), room)]:
         stems = _title_stems(draft.title)
         if len(stems) < 2:
             notes.append(f"мутация «{draft.title[:40]}» отброшена: формулировка слишком короткая")

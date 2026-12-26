@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from '../api'
 import type { ProfileMode } from '../types'
 import type {
+  AssetAndSuperpower,
+  AssetCategory,
   BlindSpot,
   BlindSpotStatus,
   Contradiction,
@@ -36,7 +38,32 @@ const TABS: { layer: MemoryLayer; label: string; hint: string }[] = [
   { layer: 'traits_and_cognitive', label: 'паттерны и черты', hint: 'уверенность и подтверждения' },
   { layer: 'contradictions_and_defenses', label: 'противоречия и защиты', hint: 'слова vs поведение' },
   { layer: 'blind_spots', label: 'слепые зоны', hint: 'догадки, не факты' },
+  { layer: 'assets_and_superpowers', label: 'Активы и суперсилы', hint: 'сильные стороны с доказательствами' },
 ]
+
+const ASSET_CATEGORY_LABEL: Record<AssetCategory, string> = {
+  skill: 'навык',
+  traction: 'трекшн',
+  resilience: 'резерв прочности',
+  resource: 'ресурс',
+  network: 'связи и сеть',
+}
+
+interface AssetDraft {
+  category: AssetCategory
+  asset: string
+  leverage_potential: string
+  evidence: string
+  confidence: number
+}
+
+const EMPTY_ASSET_DRAFT: AssetDraft = {
+  category: 'skill',
+  asset: '',
+  leverage_potential: '',
+  evidence: '',
+  confidence: 0.8,
+}
 
 const BLIND_STATUS_LABEL: Record<BlindSpotStatus, string> = {
   latent: 'латентная',
@@ -65,7 +92,7 @@ function errorText(unknown: unknown): string {
 }
 
 /**
- * «Рентген профиля»: прозрачный доступ ко всем четырём слоям памяти.
+ * «Рентген профиля»: прозрачный доступ ко всем пяти слоям памяти.
  * Любая правка сразу пишется в профиль (PATCH/DELETE/POST) и возвращается новым снимком.
  */
 export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
@@ -86,6 +113,10 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
   const [newImpact, setNewImpact] = useState<ImpactWeight>('high')
   const [newTtl, setNewTtl] = useState('')
   const [confirmReset, setConfirmReset] = useState(false)
+
+  const [addingAsset, setAddingAsset] = useState(false)
+  const [assetDraft, setAssetDraft] = useState<AssetDraft>(EMPTY_ASSET_DRAFT)
+  const [newAsset, setNewAsset] = useState<AssetDraft>(EMPTY_ASSET_DRAFT)
 
   const resetMemory = async () => {
     if (!confirmReset) {
@@ -125,6 +156,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
       setNotice(null)
       setEditingId(null)
       setAdding(false)
+      setAddingAsset(false)
       setConfirmReset(false)
       void load()
     }
@@ -189,6 +221,46 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
       return result
     })
 
+  const startAssetEdit = (item: AssetAndSuperpower) => {
+    setEditingId(item.id)
+    setAssetDraft({
+      category: item.category,
+      asset: item.asset,
+      leverage_potential: item.leverage_potential,
+      evidence: item.evidence,
+      confidence: item.confidence,
+    })
+    setAdding(false)
+    setAddingAsset(false)
+  }
+
+  const saveAsset = (item: AssetAndSuperpower) =>
+    run(item.id, async () => {
+      const result = await api.patchProfileItem('assets_and_superpowers', item.id, {
+        asset_category: assetDraft.category,
+        asset: assetDraft.asset.trim(),
+        leverage_potential: assetDraft.leverage_potential.trim(),
+        evidence: assetDraft.evidence.trim(),
+        confidence: assetDraft.confidence,
+      })
+      setEditingId(null)
+      return result
+    })
+
+  const createAsset = () =>
+    run('new-asset', async () => {
+      const result = await api.createAsset({
+        category: newAsset.category,
+        asset: newAsset.asset.trim(),
+        leverage_potential: newAsset.leverage_potential.trim(),
+        evidence: newAsset.evidence.trim(),
+        confidence: newAsset.confidence,
+      })
+      setAddingAsset(false)
+      setNewAsset(EMPTY_ASSET_DRAFT)
+      return result
+    })
+
   const createFact = () =>
     run('new', async () => {
       const result = await api.createNuance({
@@ -234,6 +306,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
     traits_and_cognitive: profile?.traits_and_cognitive.length ?? 0,
     contradictions_and_defenses: profile?.contradictions_and_defenses.length ?? 0,
     blind_spots: profile?.blind_spots.length ?? 0,
+    assets_and_superpowers: profile?.assets_and_superpowers.length ?? 0,
   }
 
   const editingBox = (onSave: () => void, placeholder: string) => (
@@ -262,6 +335,94 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
     </div>
   )
 
+  const assetForm = (
+    draft: AssetDraft,
+    update: (patch: Partial<AssetDraft>) => void,
+    onSave: () => void,
+    onCancel: () => void,
+    saveLabel: string,
+  ) => (
+    <div className="xray__new xray-asset-form">
+      <div className="xray__new-row">
+        <label className="xray__field">
+          <span>категория</span>
+          <select
+            value={draft.category}
+            onChange={(event) => update({ category: event.target.value as AssetCategory })}
+          >
+            {(Object.keys(ASSET_CATEGORY_LABEL) as AssetCategory[]).map((key) => (
+              <option key={key} value={key}>
+                {ASSET_CATEGORY_LABEL[key]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="xray__field xray__field--narrow">
+          <span>уверенность, %</span>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step={5}
+            value={Math.round(draft.confidence * 100)}
+            onChange={(event) =>
+              update({ confidence: Math.min(1, Math.max(0, Number(event.target.value) / 100)) })
+            }
+          />
+        </label>
+      </div>
+      <label className="xray__field">
+        <span>суть актива</span>
+        <textarea
+          className="xray__textarea"
+          rows={2}
+          value={draft.asset}
+          autoFocus
+          placeholder="Что именно умеет или имеет человек — без оценки личности"
+          onChange={(event) => update({ asset: event.target.value })}
+        />
+      </label>
+      <label className="xray__field">
+        <span>рычаг применения</span>
+        <textarea
+          className="xray__textarea"
+          rows={2}
+          value={draft.leverage_potential}
+          placeholder="Как этот актив использовать в текущей ситуации"
+          onChange={(event) => update({ leverage_potential: event.target.value })}
+        />
+      </label>
+      <label className="xray__field">
+        <span>доказательство</span>
+        <textarea
+          className="xray__textarea"
+          rows={2}
+          value={draft.evidence}
+          placeholder="Цифра, срок, чужое действие или дословная цитата: 30 показов, 3 пользователя, 0 оплат"
+          onChange={(event) => update({ evidence: event.target.value })}
+        />
+      </label>
+      <div className="xray__edit-actions">
+        <button
+          type="button"
+          className="btn btn--primary btn--small"
+          disabled={
+            draft.asset.trim().length < 4 ||
+            draft.leverage_potential.trim().length < 4 ||
+            draft.evidence.trim().length < 4 ||
+            busyId !== null
+          }
+          onClick={onSave}
+        >
+          {saveLabel}
+        </button>
+        <button type="button" className="btn btn--ghost btn--small" onClick={onCancel}>
+          отмена
+        </button>
+      </div>
+    </div>
+  )
+
   return (
     <div
       className="xray-backdrop"
@@ -272,7 +433,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
       <section className="xray" role="dialog" aria-modal="true" aria-labelledby="xray-title">
         <header className="xray__head">
           <div>
-            <span className="kicker">рентген профиля · 4 слоя памяти</span>
+            <span className="kicker">рентген профиля · 5 слоёв памяти</span>
             <h2 className="xray__title" id="xray-title">
               Что система знает о вас
             </h2>
@@ -591,12 +752,107 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
               {profile.blind_spots.length === 0 && <p className="xray__empty">Слепых зон нет.</p>}
             </div>
           )}
+
+          {profile && tab === 'assets_and_superpowers' && (
+            <div className="xray__list">
+              <div className="xray__toolbar">
+                <span className="xray__count">{profile.assets_and_superpowers.length} активов</span>
+                <span className="xray__hint">
+                  только доказанные сильные стороны: пустые комплименты система не записывает
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small"
+                  onClick={() => {
+                    setAddingAsset((value) => !value)
+                    setEditingId(null)
+                    setNewAsset(EMPTY_ASSET_DRAFT)
+                  }}
+                >
+                  + Добавить актив
+                </button>
+              </div>
+
+              {addingAsset &&
+                assetForm(
+                  newAsset,
+                  (patch) => setNewAsset((current) => ({ ...current, ...patch })),
+                  createAsset,
+                  () => setAddingAsset(false),
+                  'добавить актив',
+                )}
+
+              {profile.assets_and_superpowers.length === 0 && !addingAsset && (
+                <p className="xray__empty">
+                  Активов пока нет. Агент 5 добавит их, когда в сессии появится проверяемый факт: навык, цифры отклика
+                  рынка, резерв прочности, готовый ресурс или связи.
+                </p>
+              )}
+
+              {profile.assets_and_superpowers.map((item) => (
+                <article key={item.id} className="xray-card xray-asset">
+                  <div className="xray-card__top">
+                    <span className="xray-card__id">{item.id}</span>
+                    <span className="tag tag--asset">{ASSET_CATEGORY_LABEL[item.category]}</span>
+                    <span className={`tag${item.source === 'user_edited' ? ' tag--good' : ' tag--dim'}`}>
+                      {item.source === 'user_edited' ? 'правка пользователя' : 'выведено системой'}
+                    </span>
+                    <span className="tag tag--dim">обновлён {dateLabel(item.last_updated)}</span>
+                  </div>
+
+                  {editingId === item.id ? (
+                    assetForm(
+                      assetDraft,
+                      (patch) => setAssetDraft((current) => ({ ...current, ...patch })),
+                      () => saveAsset(item),
+                      () => setEditingId(null),
+                      'сохранить актив',
+                    )
+                  ) : (
+                    <>
+                      <p className="xray-card__text xray-asset__name">{item.asset}</p>
+                      <div className="xray-asset__block">
+                        <span className="xray-split__label">рычаг применения</span>
+                        <p className="xray-card__text">{item.leverage_potential || '—'}</p>
+                      </div>
+                      <div className="xray-asset__block xray-asset__evidence">
+                        <span className="xray-split__label">доказательство</span>
+                        <p className="xray-card__text">{item.evidence || '—'}</p>
+                      </div>
+                      <div className="xray-bar xray-bar--asset" title={`уверенность ${percent(item.confidence)}`}>
+                        <span className="xray-bar__fill" style={{ width: `${Math.round(item.confidence * 100)}%` }} />
+                        <span className="xray-bar__label">уверенность {percent(item.confidence)}</span>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="xray-card__actions">
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      onClick={() => startAssetEdit(item)}
+                    >
+                      редактировать
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small btn--danger"
+                      disabled={busyId !== null}
+                      onClick={() => remove('assets_and_superpowers', item.id)}
+                    >
+                      удалить
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </div>
 
         <footer className="xray__foot">
           <span className="xray__foot-note">
-            Профиль обновляется автоматически после каждой сессии (Агент 5). Здесь — ручная правка: она имеет приоритет над
-            выводами системы.
+            Профиль обновляется автоматически после каждой сессии (Агент 5). Здесь — ручная правка всех пяти слоёв: она
+            имеет приоритет над выводами системы.
           </span>
           <div className="xray__foot-actions">
             <button type="button" className="btn btn--ghost btn--small" onClick={() => void load()} disabled={loading}>

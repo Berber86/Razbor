@@ -17,7 +17,7 @@ from backend.app.schemas import (
 from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
-SLICES = ("root_anomaly_and_reframing", "strategy_and_mechanics", "attribution_and_illusions", "hidden_context_and_payoff")
+SLICES = ("root_reframing", "strategy_and_mechanics", "cognitive_trap", "hidden_payoff")
 
 
 def _prepare(client, *, skip_group: str | None = None, skip_all: bool = False) -> dict:
@@ -249,20 +249,34 @@ def test_fork_partial_without_text_does_not_overboost_target(client):
             assert update["weight_after"] <= before[update["hypothesis_id"]] * 2.5 + 1e-6
 
 
-def test_nothing_fits_refutes_all_offered_cards(client):
+def test_nothing_fits_asks_for_clarification_instead_of_zeroing_swarm(client):
     session = _prepare(client)
-    payload = _swarm(client, session["session_id"], 8)
-    probe = payload["probe"]
-    offered = {hid for option in probe["options"] for hid in option["linked_hypothesis_ids"]}
+    payload = _swarm(client, session["session_id"], 16)
+    before = {h["id"]: h["weight"] for h in payload["hypotheses_swarm"]}
+
     data = _answer(client, session["session_id"], [], nothing_fits=True)
-    verdicts = {u["hypothesis_id"]: u["verdict"] for u in data["applied"]["weight_updates"]}
-    for hid in offered:
-        assert verdicts[hid] in {"refute_soft", "refute_hard"}
-    eliminated = [h for h in data["hypotheses_swarm"] if h["status"] == "eliminated"]
-    assert eliminated, "тотальный промах обязан отсечь отвергнутые карточки"
-    # никакой нормировки к 1.0: уверенности независимы, у отсечённых остаётся след для реабилитации
-    assert all(0 < h["weight"] < weight_engine.ELIMINATION_THRESHOLD for h in eliminated)
-    assert sum(h["weight"] for h in data["hypotheses_swarm"]) > 1.0
+
+    assert data["diagnosis_summary"] is None, "«всё мимо» без текста не имеет права закрывать воронку"
+    assert data["applied"]["model_miss"] is True
+    assert data["applied"]["recovery"] == "clarify"
+    assert data["applied"]["weight_updates"] == [], "промах карточек не двигает веса как сопротивление"
+    assert data["next_probe"]["probe_type"] == "clarify_miss"
+    assert {h["id"]: h["weight"] for h in data["hypotheses_swarm"]} == before
+    stored = client.get(f"/api/session/{session['session_id']}").json()
+    assert any(event["step"] == "model_miss" for event in stored["events"])
+
+    clarified = _answer(
+        client,
+        session["session_id"],
+        [],
+        free_text="Обрывается не в карточках: я не могу назвать жене, что денег больше нет",
+    )
+    assert clarified["diagnosis_summary"] is None
+    assert clarified["applied"]["recovery"] == "clarify"
+    added = set(clarified["applied"]["mutated_ids"])
+    assert 2 <= len(added) <= 4, "после пояснения рой обязан получить 2–4 свежие гипотезы"
+    assert clarified["next_probe"] is not None
+    assert clarified["next_probe"]["probe_type"] != "clarify_miss"
 
 
 def test_guard_fixes_sloppy_model_verdicts():

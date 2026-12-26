@@ -22,11 +22,11 @@ def _diagnose(client) -> tuple[str, dict]:
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {}, "optional_answers": {}, "skipped": True},
     ).json()
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 8}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 6}).json()
     probe = initial["probe"]
     snapshot = {
         **calibrated,
-        "hypotheses_count": 8,
+        "hypotheses_count": 6,
         "hypotheses_swarm": initial["hypotheses_swarm"],
         "stage": initial["stage"],
         "current_probe": probe,
@@ -106,7 +106,7 @@ def _with_chip_refinement(session: SessionFile) -> SessionFile:
     ]
     quiet_swarm = [
         hypothesis.model_copy(update={"weight": 0.20, "previous_weight": 0.20, "status": "active"})
-        if hypothesis.slice == "attribution_and_illusions"
+        if hypothesis.slice == "cognitive_trap"
         else hypothesis
         for hypothesis in session.hypotheses_swarm
     ]
@@ -364,7 +364,7 @@ def test_end_to_end_skip_and_chip_refinement_keeps_memory_clean(client):
         json={"selected_chips": {"deadline": ["no_deadline"]}, "optional_answers": {}, "skipped": False},
     )
     assert calibrated.status_code == 200, calibrated.text
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 12}).json()
     probe, step = initial["probe"], 1
     while True:
         payload = {"option_ids": [probe["options"][0]["id"]], "free_text": "", "nothing_fits": False}
@@ -424,7 +424,7 @@ def test_live_patch_goes_through_backend_filters(client, monkeypatch):
         f"/api/session/{session_id}/calibrate",
         json={"selected_chips": {"deadline": ["no_deadline"]}, "optional_answers": {}, "skipped": False},
     )
-    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 16}).json()
+    initial = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": 12}).json()
     probe, step = initial["probe"], 1
     while True:
         payload = {"option_ids": [probe["options"][0]["id"]], "free_text": "", "nothing_fits": False}

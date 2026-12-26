@@ -1,11 +1,13 @@
 import type { SessionFile, StartResponse } from '../types'
+import { normalizeHypothesesCount } from './swarm-settings'
+import { normalizeSwarmHypotheses } from './swarm-labels'
 
 /**
  * Локальный черновик сессии: обновление страницы не должно отбрасывать человека
  * на Шаг 1. Хранится только в браузере — на сервере сессия может не пережить
  * холодный старт (Vercel /tmp), поэтому снимок и есть источник восстановления.
  */
-export type RestorableStep = 'input' | 'calibrate' | 'paradox' | 'probes' | 'diagnosis' | 'dossier'
+export type RestorableStep = 'input' | 'calibrate' | 'paradox' | 'probes' | 'routes' | 'diagnosis' | 'dossier'
 
 export interface StoredSession {
   version: 1
@@ -17,7 +19,7 @@ export interface StoredSession {
 }
 
 const STORAGE_KEY = 'razbor.session.v1'
-const SESSION_STEPS: RestorableStep[] = ['input', 'calibrate', 'paradox', 'probes', 'diagnosis', 'dossier']
+const SESSION_STEPS: RestorableStep[] = ['input', 'calibrate', 'paradox', 'probes', 'routes', 'diagnosis', 'dossier']
 
 function storage(): Storage | null {
   try {
@@ -41,12 +43,22 @@ export function stepFromSession(session: SessionFile | null, fallback: Restorabl
   if (!session) return 'input'
   // досье без итога шага 2 не отрисуется: экран требует оба блока
   if (session.dossier && session.dossier.blocks.length > 0 && session.diagnosis_summary) return 'dossier'
-  if (session.diagnosis_summary) return 'diagnosis'
+  // после диагностики всегда этап 05: досье не собирается до явного выбора маршрута
+  if (session.diagnosis_summary) return 'routes'
   if (session.current_probe && (session.hypotheses_swarm?.length ?? 0) > 0) return 'probes'
   const funnel = session.paradox_funnel
   if (funnel && funnel.status !== 'pending') return 'paradox'
   if (session.calibration_schema) return 'calibrate'
   return fallback
+}
+
+/** Старый снимок из localStorage: размеры 8/16/32 и старые срезы → новая шкала. */
+function normalizeStoredSession(session: SessionFile): SessionFile {
+  return {
+    ...session,
+    hypotheses_count: session.hypotheses_count ? normalizeHypothesesCount(session.hypotheses_count) : null,
+    hypotheses_swarm: normalizeSwarmHypotheses(session.hypotheses_swarm ?? []),
+  }
 }
 
 export function loadStoredSession(): StoredSession | null {
@@ -57,7 +69,7 @@ export function loadStoredSession(): StoredSession | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<StoredSession>
     if (parsed.version !== 1) return null
-    const session = parsed.session ?? null
+    const session = parsed.session ? normalizeStoredSession(parsed.session) : null
     const step = isRestorableStep(String(parsed.step)) ? (parsed.step as RestorableStep) : stepFromSession(session)
     return {
       version: 1,
@@ -109,6 +121,7 @@ export function reconcileStoredSession(stored: StoredSession | null): StoredSess
     step = stepFromSession(session)
   }
   if (step === 'diagnosis' && !session?.diagnosis_summary) step = stepFromSession(session)
+  if (step === 'routes' && !session?.diagnosis_summary) step = stepFromSession(session)
   if (step === 'dossier' && !(session?.dossier?.blocks.length && session.diagnosis_summary)) {
     step = stepFromSession(session)
   }

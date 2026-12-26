@@ -1,5 +1,6 @@
 import { loadProfileMode, saveProfileMode, type ProfileMode } from './lib/profile-mode'
 import type {
+  AssetCreatePayload,
   CalibratePayload,
   Health,
   HypothesesCount,
@@ -18,6 +19,8 @@ import type {
   ProfileView,
   ProbeAnswerResponse,
   ProvidersCatalog,
+  RouteId,
+  RoutesResponse,
   SessionFile,
   StartResponse,
   SwarmInitResponse,
@@ -158,6 +161,30 @@ export const api = {
       }),
     }),
 
+  // ── Шаг 2/3: маршруты ──
+  generateRoutes: (sessionId: string, llm?: LLMRequestSettings, snapshot?: SessionFile) =>
+    request<RoutesResponse>(`/session/${sessionId}/routes/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(llm ? { llm } : {}), ...(snapshot ? { session_snapshot: snapshot } : {}) }),
+    }),
+
+  selectRoute: (
+    sessionId: string,
+    routeId: RouteId,
+    userNote: string | null,
+    llm?: LLMRequestSettings,
+    snapshot?: SessionFile,
+  ) =>
+    request<RoutesResponse>(`/session/${sessionId}/routes/select`, {
+      method: 'POST',
+      body: JSON.stringify({
+        route_id: routeId,
+        ...(userNote ? { user_note: userNote } : {}),
+        ...(llm ? { llm } : {}),
+        ...(snapshot ? { session_snapshot: snapshot } : {}),
+      }),
+    }),
+
   // ── Итерация 3 ──
   generateDossier: (sessionId: string, llm?: LLMRequestSettings, snapshot?: SessionFile) =>
     request<DossierResponse>(`/session/${sessionId}/dossier/generate`, {
@@ -193,6 +220,12 @@ export const api = {
     request<ProfileImportResponse>('/profile/import', {
       method: 'POST',
       body: JSON.stringify({ profile, mode, force }),
+    }),
+
+  createAsset: (payload: AssetCreatePayload) =>
+    request<ProfileItemResponse>('/profile/assets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   createNuance: (payload: NuanceCreatePayload & { expires_at?: string | null }) =>

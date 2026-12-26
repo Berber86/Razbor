@@ -22,6 +22,7 @@ from ..schemas import (
     FinalContextPayload,
     LLMRunInfo,
     LLMSettings,
+    MissRecoveryOutput,
     MutatedHypothesisDraft,
     ParadoxFunnel,
     Probe,
@@ -29,13 +30,23 @@ from ..schemas import (
     ProbeOption,
     ProbeStep,
     SwarmHypothesis,
+    UserProfile,
     Verdict,
 )
 from . import llm_client, prompts, weight_engine
 
 logger = logging.getLogger("razbor.probe")
 
-ROOT_SLICE = "root_anomaly_and_reframing"
+ROOT_SLICE = "root_reframing"
+
+# «Всё мимо» — промах карточек модели, а не сопротивление. Без развёрнутого текста
+# останавливать воронку запрещено: сначала один короткий уточняющий вопрос.
+MISS_EXPLANATION_MIN = 12
+MISS_CLARIFY_QUESTION = "Если все варианты мимо — в чём на самом деле обрывается ситуация? Одна фраза."
+MISS_CLARIFY_WHY = (
+    "Карточки модели не попали в реальность. Нужен дословный факт, чтобы пересобрать рой, "
+    "а не закрыть воронку ложным выводом."
+)
 
 # Зонды «здравого смысла»: инстинкт выживания выдают за психологическое открытие, IG = 0.
 COMMON_SENSE_RE = re.compile(
@@ -44,21 +55,6 @@ COMMON_SENSE_RE = re.compile(
     r"|(?:денег|доход|подушк|аренд|ребён|ребен|дет|семь|иждивен|стабильн)"
     r"[^.!?]{0,90}(?:нельзя|не\s+стоит|опасно|рискован|безрассудн|сначала)",
     re.IGNORECASE,
-)
-
-# Фолбэк-карточки, если модель прислала зонд здравого смысла: проверяют механизм, а не тему.
-ROOT_CARD_FALLBACKS: tuple[str, ...] = (
-    "Доход ноль только на бумаге: деньги приходят из источника, который не назван",
-    "Сначала рушится база — деньги, здоровье или семья, — а не выбор темы",
-    "«Рывок» — это способ не начинать: механизма нет, только обещание будущего",
-)
-
-# Если факт из аномалии уже вскрыт в парадоксах, карточки спрашивают о цене и роли,
-# а не повторяют «источник не назван»: закрытый факт запрещено выдавать за неизвестность.
-RESOLVED_ROOT_CARD_FALLBACKS: tuple[str, ...] = (
-    "Названный источник ресурса не отменяет паузу: её держит цена выхода, а не нехватка денег",
-    "Опора на чужой ресурс создаёт обязательство, из-за которого нельзя просто начать действовать",
-    "«Рывок» обещает будущее, но не называет разговор или потерю, которую придётся оплатить",
 )
 
 # Множители живут в одном месте: сравнение вердиктов и веса не должны разъезжаться.
@@ -180,14 +176,18 @@ def _anti_facade_probe(context: FinalContextPayload, swarm: list[SwarmHypothesis
     labels: list[str] = []
     for anomaly in context.structural_anomalies:
         text = re.sub(r"\s+", " ", anomaly.anomaly).strip()
-        if len(text) >= 12:
-            labels.append(text[:150])
-    fallbacks = RESOLVED_ROOT_CARD_FALLBACKS if context.resolved_anomalies else ROOT_CARD_FALLBACKS
-    for label in fallbacks:
+        if len(text) >= 12 and text[:180] not in labels:
+            labels.append(text[:180])
+    # Если открытых аномалий меньше трёх, карточки берут заголовки живых корневых
+    # гипотез — это материал модели, а не захардкоженный шаблон. Нет материала — нет зонда.
+    for hypothesis in root:
         if len(labels) >= 3:
             break
-        if label not in labels:
-            labels.append(label)
+        text = re.sub(r"\s+", " ", hypothesis.title).strip()
+        if len(text) >= 12 and text[:180] not in labels:
+            labels.append(text[:180])
+    if len(labels) < 3:
+        return None
 
     targets = ordered[:3]
     options = [
@@ -308,6 +308,96 @@ def _build_probe(
     )
 
 
+def is_miss_all(probe: Probe, answer: ProbeAnswer) -> bool:
+    """Явный промах карточек: «всё мимо» без выбора либо «вообще мимо» в direct_fork."""
+    if probe.probe_type == "clarify_miss":
+        return False
+    if answer.nothing_fits:
+        return True
+    if probe.probe_type == "direct_fork" and "miss" in set(answer.option_ids):
+        return True
+    return False
+
+
+def miss_is_explained(answer: ProbeAnswer) -> bool:
+    """Пояснение достаточно развёрнутое, чтобы по нему пересобрать рой."""
+    return len(re.sub(r"\s+", " ", answer.free_text).strip()) >= MISS_EXPLANATION_MIN
+
+
+def clarify_miss_probe(step: int, swarm: list[SwarmHypothesis]) -> Probe:
+    """Один короткий открытый вопрос вместо ложной остановки воронки."""
+    living = [h for h in swarm if h.status == "active"]
+    return Probe(
+        step=min(max(step, 1), 10),
+        probe_type="clarify_miss",
+        question=MISS_CLARIFY_QUESTION,
+        why_this_split=MISS_CLARIFY_WHY,
+        options=[
+            ProbeOption(
+                id="clarify_text",
+                label="Напишу одной фразой, где обрывается",
+                target_hypothesis_ids=[h.id for h in living[:4]],
+            ),
+            ProbeOption(
+                id="clarify_other",
+                label="Обрывается не там, где карточки",
+                target_hypothesis_ids=[h.id for h in living[:4]],
+            ),
+            ProbeOption(
+                id="clarify_unsure",
+                label="Пока не могу назвать точнее",
+                target_hypothesis_ids=[h.id for h in living[:4]],
+            ),
+        ],
+        target_hypothesis_ids=[h.id for h in living],
+        allow_free_text=True,
+    )
+
+
+def recover_from_miss(
+    context: FinalContextPayload,
+    profile: UserProfile | None,
+    swarm: list[SwarmHypothesis],
+    history: list[ProbeStep],
+    probe: Probe,
+    miss_text: str,
+    settings: LLMSettings | None = None,
+    funnel: ParadoxFunnel | None = None,
+) -> tuple[list[SwarmHypothesis], MissRecoveryOutput, LLMRunInfo, list[str]]:
+    """2–4 свежие гипотезы из дословного пояснения; без шаблонов и без остановки воронки."""
+    result = llm_client.call_structured(
+        system_prompt=prompts.agent3_system_prompt(),
+        user_prompt=prompts.agent3_miss_recovery_user_prompt(
+            context, profile, swarm, history, probe, miss_text, funnel
+        ),
+        json_schema=MissRecoveryOutput.model_json_schema(),
+        schema_model=MissRecoveryOutput,
+        settings=settings,
+        timeout_seconds=config.agent3_timeout_seconds(),
+    )
+    output = MissRecoveryOutput.model_validate(result.data)
+    cleaned: list[MutatedHypothesisDraft] = []
+    for draft in output.hypotheses:
+        title = re.sub(r"\s+", " ", draft.title.strip())[:360]
+        description = re.sub(r"\s+", " ", draft.description.strip())[:600]
+        if len(title) < 6 or len(description) < 10:
+            continue
+        cleaned.append(draft.model_copy(update={"title": title, "description": description}))
+    if len(cleaned) < 2:
+        raise Agent3ContractError(
+            f"восстановление после промаха дало {len(cleaned)} пригодных гипотез — нужно 2–4"
+        )
+    known_before = {h.id for h in swarm}
+    swarm, notes = weight_engine.add_mutations(swarm, cleaned, limit=4)
+    added = [h.id for h in swarm if h.id not in known_before]
+    if len(added) < 2:
+        raise Agent3ContractError(
+            "восстановление после промаха не добавило 2–4 свежие гипотезы: "
+            + "; ".join(notes[:3] or ["модель повторила отброшенный контур"])
+        )
+    return swarm, output, _run_info(result), notes
+
+
 def next_probe(
     context: FinalContextPayload,
     swarm: list[SwarmHypothesis],
@@ -316,12 +406,13 @@ def next_probe(
     count: int,
     settings: LLMSettings | None = None,
     funnel: ParadoxFunnel | None = None,
+    profile: UserProfile | None = None,
 ) -> tuple[Probe, LLMRunInfo]:
     min_probes, max_probes = weight_engine.probe_limits(count)
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
         user_prompt=prompts.agent3_probe_user_prompt(
-            context, swarm, history, step, min_probes, max_probes, funnel
+            context, swarm, history, step, min_probes, max_probes, funnel, profile
         ),
         json_schema=Agent3ProbeOutput.model_json_schema(),
         schema_model=Agent3ProbeOutput,
@@ -413,6 +504,9 @@ def _enforce_breadth(
     реально проверял: выбранная карточка/«попал в точку» вытесняет конкурентов своего
     среза, отвергнутые карточки и «всё мимо» ослабляют версии отвергнутого механизма.
     """
+    # «Всё мимо» не проверяет ни один контур: добивать refute_soft по всему рою нельзя.
+    if answer.nothing_fits:
+        return []
     living = [h for h in swarm if h.status == "active"]
     living_ids = {h.id for h in living}
     # Воронка уже в целевой зоне 40–60% отсечения: не раздуваем её вторым зондом.
@@ -467,6 +561,7 @@ def evaluate_answer(
     swarm: list[SwarmHypothesis],
     settings: LLMSettings | None = None,
     funnel: ParadoxFunnel | None = None,
+    profile: UserProfile | None = None,
 ) -> tuple[Agent3VerdictsOutput, LLMRunInfo, dict[str, Verdict]]:
     """Возвращает (сырой разбор, метаданные, карта вердиктов, заметки детерминированных правок)."""
     answer_payload = {
@@ -477,7 +572,7 @@ def evaluate_answer(
     }
     result = llm_client.call_structured(
         system_prompt=prompts.agent3_system_prompt(),
-        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm, funnel),
+        user_prompt=prompts.agent3_verdicts_user_prompt(context, probe, answer_payload, swarm, funnel, profile),
         json_schema=Agent3VerdictsOutput.model_json_schema(),
         schema_model=Agent3VerdictsOutput,
         settings=settings,

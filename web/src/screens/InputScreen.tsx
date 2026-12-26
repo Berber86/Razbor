@@ -42,7 +42,8 @@ export function InputScreen({
   const traits = memoryState?.traits_count ?? 0
   const facts = memoryState?.current_facts_count ?? 0
   const blindSpots = memoryState?.blind_spots_count ?? 0
-  const memoryItems = traits + facts + blindSpots
+  const assets = memoryState?.assets_count ?? 0
+  const memoryItems = traits + facts + blindSpots + assets
 
   const submit = () => {
     if (!ready || busy) return
@@ -66,7 +67,8 @@ export function InputScreen({
         {profileMode === 'fresh' ? (
           memoryItems > 0 ? (
             <>
-              Память из прошлых сессий: <b>{traits}</b> черт, <b>{facts}</b> фактов, <b>{blindSpots}</b> слепых зон.
+              Память из прошлых сессий: <b>{traits}</b> черт, <b>{facts}</b> фактов, <b>{blindSpots}</b> слепых зон,
+              <b>{assets}</b> активов.
               Агенты учтут этот контекст и дополнят его после разбора — факты видны в «Рентгене профиля».
             </>
           ) : (

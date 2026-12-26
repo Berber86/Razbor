@@ -21,10 +21,10 @@ from backend.app.services import info_gain_selector, prompts, weight_engine
 from backend.tests.conftest import CAREER_QUERY
 
 SLICES = (
-    "root_anomaly_and_reframing",
+    "root_reframing",
     "strategy_and_mechanics",
-    "attribution_and_illusions",
-    "hidden_context_and_payoff",
+    "cognitive_trap",
+    "hidden_payoff",
 )
 
 
@@ -40,7 +40,7 @@ def _prepare(client, query: str = CAREER_QUERY) -> dict:
     return calibrated.json()
 
 
-def _init_swarm(client, session_id: str, count: int = 16) -> dict:
+def _init_swarm(client, session_id: str, count: int = 12) -> dict:
     response = client.post(f"/api/session/{session_id}/swarm/init", json={"hypotheses_count": count})
     assert response.status_code == 200, response.text
     return response.json()
@@ -129,7 +129,7 @@ def test_strong_hypothesis_after_soft_refute_is_eliminated_not_stuck_at_18_perce
 def test_slices_do_not_eat_each_other():
     """Гипотеза из «Стратегии» не обнуляет объективные факты из «Реальности»."""
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
+    reality = next(h for h in swarm if h.slice == "root_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
 
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
@@ -220,14 +220,14 @@ def test_funnel_does_not_stop_while_nothing_is_eliminated():
     swarm[0].weight, swarm[0].status = 0.6, "active"
     swarm[1].weight, swarm[1].status = 0.5, "active"
     # серая зона узкая, отсечено 75% роя — воронка сработала уже после первого зонда
-    stop, status, reason = weight_engine.stop_decision(8, 1, swarm)
+    stop, status, reason = weight_engine.stop_decision(6, 1, swarm)
     assert stop is True and status == "completed_early" and "отсечено" in reason
 
     # а вот если ничего не отсечено, узкая серая зона — ещё не повод останавливаться
     fresh = _swarm(32)
     fresh[0].weight, fresh[0].status = 0.6, "active"
     fresh[1].weight, fresh[1].status = 0.5, "active"
-    assert weight_engine.stop_decision(32, 2, fresh)[0] is False
+    assert weight_engine.stop_decision(18, 2, fresh)[0] is False
     assert weight_engine.stop_decision(32, 4, fresh)[1] == "max_probes_reached"
 
 
@@ -280,7 +280,7 @@ def test_mutation_drops_duplicates_and_respects_session_limit():
     swarm = _swarm(8)
     answer = ProbeAnswer(free_text="Показал 30 людям, 3 юзера, 0 платящих")
     duplicate = MutatedHypothesisDraft(
-        slice="root_anomaly_and_reframing",
+        slice="root_reframing",
         title=swarm[0].title,
         description="Пересказ уже существующей гипотезы под видом новой.",
     )
@@ -299,7 +299,7 @@ def test_mutation_drops_duplicates_and_respects_session_limit():
     )
     for title in distinct:
         draft = MutatedHypothesisDraft(
-            slice="hidden_context_and_payoff",
+            slice="hidden_payoff",
             title=title,
             description="Уникальная мутация: конфликт переносится в другую сферу.",
         )
@@ -391,15 +391,15 @@ def test_verdicts_prompt_carries_eliminated_and_mutation_contract(client):
 
 def test_slice_strength_counts_confirmed_across_slices():
     swarm = _swarm(8)
-    reality = next(h for h in swarm if h.slice == "root_anomaly_and_reframing")
+    reality = next(h for h in swarm if h.slice == "root_reframing")
     strategy = next(h for h in swarm if h.slice == "strategy_and_mechanics")
     swarm, _ = weight_engine.apply_verdicts(swarm, {reality.id: "support_hard"}, 8)
     swarm, _ = weight_engine.apply_verdicts(swarm, {strategy.id: "support_hard"}, 8)
 
     strength = prompts.slice_strength(swarm)
-    assert strength["root_anomaly_and_reframing"]["confirmed"] == 1
+    assert strength["root_reframing"]["confirmed"] == 1
     assert strength["strategy_and_mechanics"]["confirmed"] == 1
-    assert strength["attribution_and_illusions"]["confirmed"] == 0
+    assert strength["cognitive_trap"]["confirmed"] == 0
 
 
 # ───────────────────────── 5. Сквозной прогон ─────────────────────────
@@ -410,7 +410,7 @@ def test_first_probe_targets_root_anomaly_not_just_topic(client):
     payload = _init_swarm(client, session["session_id"], 8)
     probe = payload["probe"]
     assert probe["probe_type"] == "provocation_cards"
-    root_ids = {h["id"] for h in payload["hypotheses_swarm"] if h["slice"] == "root_anomaly_and_reframing"}
+    root_ids = {h["id"] for h in payload["hypotheses_swarm"] if h["slice"] == "root_reframing"}
     assert set(probe["target_hypothesis_ids"]) & root_ids, "первый зонд обязан бить в корень, а не в тему"
     labels = " ".join(option["label"].lower() for option in probe["options"])
     assert any(word in labels for word in ("база", "деньг", "рывок", "корен", "аномал"))
