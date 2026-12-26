@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError } from './api'
+import { api, ApiError, setProfileMode } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
+import { ModeSwitch } from './components/ModeSwitch'
 import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
 import {
@@ -11,6 +12,7 @@ import {
   saveSettings,
   toRequestSettings,
 } from './lib/llm-settings'
+import { loadProfileMode, type ProfileMode } from './lib/profile-mode'
 import {
   HYPOTHESES_HINT,
   HYPOTHESES_OPTIONS,
@@ -67,6 +69,7 @@ export default function App() {
   const [settings, setSettings] = useState<LLMSettings>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [profileMode, setProfileModeState] = useState<ProfileMode>('demo')
   const [memoryBusy, setMemoryBusy] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -84,6 +87,8 @@ export default function App() {
   useEffect(() => {
     setSettings(loadSettings())
     setHypothesesCount(loadHypothesesCount())
+    // режим памяти восстанавливается до первого запроса: api проставляет его в каждый вызов
+    setProfileModeState(setProfileMode(loadProfileMode()))
     api
       .health()
       .then(setHealth)
@@ -238,6 +243,7 @@ export default function App() {
           initial_extraction: start.initial_extraction,
           calibration_schema: start.calibration_schema,
           llm: start.llm ?? null,
+          profile_mode: start.profile_mode ?? profileMode,
         },
       })
       setSession(response)
@@ -307,6 +313,29 @@ export default function App() {
 
   const handleCount = (next: HypothesesCount) => {
     setHypothesesCount(saveHypothesesCount(next))
+  }
+
+  /** Переключение памяти: демо-профиль ↔ чистый лист. Текущая сессия сбрасывается. */
+  const handleProfileMode = (next: ProfileMode) => {
+    if (next === profileMode) return
+    setProfileModeState(setProfileMode(next))
+    clearSessionState()
+    setError(null)
+    setErrorDetails([])
+    setErrorDiagnostics([])
+    api
+      .health()
+      .then(setHealth)
+      .catch(() => setHealth(null))
+  }
+
+  const handleProfileReset = () => {
+    // память сброшена: старые диффы и досье больше не соответствуют профилю
+    clearSessionState()
+    api
+      .health()
+      .then(setHealth)
+      .catch(() => setHealth(null))
   }
 
   const handleSaveSettings = (next: LLMSettings) => {
@@ -425,6 +454,8 @@ export default function App() {
         </nav>
 
         <div className="badges">
+          <ModeSwitch mode={profileMode} busy={busy} onChange={handleProfileMode} />
+
           <div className="swarm-pick" role="group" aria-label="размер роя гипотез">
             <span className="swarm-pick__label">рой</span>
             {HYPOTHESES_OPTIONS.map((option) => (
@@ -506,7 +537,14 @@ export default function App() {
 
       <main className={`main${wide ? ' main--wide' : ''}`}>
         {step === 'input' && (
-          <InputScreen health={health} busy={busy} initialQuery={query} onSubmit={handleStart} />
+          <InputScreen
+            health={health}
+            busy={busy}
+            initialQuery={query}
+            profileMode={profileMode}
+            onSwitchProfileMode={handleProfileMode}
+            onSubmit={handleStart}
+          />
         )}
         {step === 'loading' && <LoadingScreen query={query} />}
         {step === 'calibrate' && start && (
@@ -621,7 +659,12 @@ export default function App() {
         <span className="statusbar__item statusbar__kbd">ctrl + enter</span>
       </footer>
 
-      <ProfileXray open={profileOpen} onClose={() => setProfileOpen(false)} />
+      <ProfileXray
+        open={profileOpen}
+        mode={profileMode}
+        onClose={() => setProfileOpen(false)}
+        onProfileReset={handleProfileReset}
+      />
 
       <LlmSettingsDialog
         open={settingsOpen}

@@ -35,6 +35,19 @@ def _default_profile_state() -> Path:
 # Профиль стал изменяемым (Итерация 4): Агент 5 и «Рентген профиля» пишут именно сюда.
 PROFILE_STATE_PATH = _path_env("RAZBOR_PROFILE_STATE_PATH", _default_profile_state())
 
+# Два режима памяти: демо-профиль (seed с тестовыми фактами) и «чистый лист» нового пользователя.
+# Чистый профиль живёт отдельным файлом, чтобы демо-факты не протекали в реальную память.
+PROFILE_MODES = ("demo", "fresh")
+DEFAULT_PROFILE_MODE = "demo"
+
+
+def fresh_profile_state_path() -> Path:
+    """Путь профиля «чистого листа». По умолчанию рядом с демо-профилем: user_profile_fresh.json."""
+    override = os.getenv("RAZBOR_FRESH_PROFILE_STATE_PATH")
+    if override:
+        return _path_env("RAZBOR_FRESH_PROFILE_STATE_PATH", PROFILE_STATE_PATH.parent / "user_profile_fresh.json")
+    return PROFILE_STATE_PATH.parent / "user_profile_fresh.json"
+
 # Где лежат пошаговые логи сессий. На Vercel корень проекта только для чтения,
 # пишем в /tmp (единственный writable-каталог функции); путь можно переопределить.
 _default_sessions = DATA_DIR / "sessions"

@@ -28,9 +28,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SESSIONS_DIR", sessions_dir)
     monkeypatch.setattr(config, "PROFILE_STATE_PATH", profile_state)
     monkeypatch.setenv("USE_MOCK_LLM", "true")
+    fresh_profile_state = tmp_path / "user_profile_fresh.json"
+    monkeypatch.delenv("RAZBOR_FRESH_PROFILE_STATE_PATH", raising=False)
     with TestClient(app) as test_client:
         test_client.sessions_dir = sessions_dir  # type: ignore[attr-defined]
         test_client.profile_state = profile_state  # type: ignore[attr-defined]
+        test_client.fresh_profile_state = fresh_profile_state  # type: ignore[attr-defined]
         yield test_client
 
 

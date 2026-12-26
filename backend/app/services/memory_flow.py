@@ -144,8 +144,13 @@ def consolidate(
 # ───────────────────────────── ручные правки профиля ─────────────────────────
 
 
+def _view(profile: UserProfile) -> ProfileView:
+    """Снимок профиля для API: режим памяти (demo/fresh) едет вместе с данными."""
+    return ProfileView.from_profile(profile, mode=store.current_profile_mode())
+
+
 def profile_view(profile: UserProfile | None = None) -> ProfileView:
-    return ProfileView.from_profile(profile or store.load_profile())
+    return _view(profile or store.load_profile())
 
 
 def _find_item(profile: UserProfile, layer: str, item_id: str):
@@ -182,7 +187,7 @@ def create_nuance(payload: NuanceCreateRequest) -> tuple[ProfileView, LifeNuance
     )
     profile.life_nuances.append(nuance)
     store.save_profile(profile)
-    return ProfileView.from_profile(profile), LifeNuanceView.from_nuance(nuance)
+    return _view(profile), LifeNuanceView.from_nuance(nuance)
 
 
 def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[ProfileView, str | None]:
@@ -256,7 +261,7 @@ def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[Pro
         _reject("Пустая правка: не передано ни одного поля")
 
     store.save_profile(profile)
-    return ProfileView.from_profile(profile), item_id
+    return _view(profile), item_id
 
 
 def _check_fields(fields: dict, allowed: set[str], layer: str) -> None:
@@ -275,7 +280,7 @@ def delete_item(layer: str, item_id: str) -> ProfileView:
 
     profile.deleted_items.append(ProfileTombstone(layer=layer, item_id=item.id, at=utc_now()))
     store.save_profile(profile)
-    return ProfileView.from_profile(profile)
+    return _view(profile)
 
 
 __all__ = [

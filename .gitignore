@@ -13,6 +13,9 @@ node_modules/
 web/dist/
 backend/app/static/
 
+# изменяемый профиль «чистого листа» (режим fresh) — рантайм, не версионируется
+data/user_profile_fresh.json
+
 # runtime session logs (шаг 1 системы, не версионируются)
 data/sessions/*.json
 !data/sessions/.gitkeep
