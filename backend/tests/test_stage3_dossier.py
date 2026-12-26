@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
 
 from backend.app import config
 from backend.app.schemas import DOSSIER_BLOCK_IDS, Agent4CrossExamOutput, SessionFile
@@ -297,15 +296,16 @@ def test_block_id_is_validated(client, block_id):
     assert response.status_code in {404, 405}
 
 
-def test_model_miss_requires_new_redaction():
-    """Кросс-экзамен без новой редакции — невалидный контракт: ремонт-ретрай должен переписать блок."""
+def test_model_miss_without_new_redaction_is_accepted_fail_open():
+    """Fail-open: model_miss без новой редакции — предупреждение, а не отказ от ответа LLM."""
     base = {
         "verdict": "model_miss",
         "strategist_reply": "Факт принят: срок сдвинулся." * 6,
         "updated_content": None,
     }
-    with pytest.raises(ValidationError):
-        Agent4CrossExamOutput(**base)
+    accepted = Agent4CrossExamOutput(**base)
+    assert accepted.verdict == "model_miss"
+    assert accepted.updated_content is None
 
     ok = Agent4CrossExamOutput(**{**base, "updated_content": "Новая редакция блока с фактом срока. " * 4})
     assert ok.verdict == "model_miss"

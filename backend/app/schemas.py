@@ -11,6 +11,7 @@ Pydantic-модели одновременно являются JSON Schema дл
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
@@ -62,6 +63,30 @@ LEGACY_SWARM_SLICES: dict[str, str] = {
     "hidden_context_and_payoff": "hidden_payoff",
     "reality_and_resources": "economics_and_resources",
 }
+SWARM_SLICE_VALUES: frozenset[str] = frozenset(
+    {
+        "root_reframing",
+        "economics_and_resources",
+        "strategy_and_mechanics",
+        "risk_and_constraints",
+        "cognitive_trap",
+        "hidden_payoff",
+    }
+)
+DEFAULT_SWARM_SLICE = "strategy_and_mechanics"
+
+
+def safe_swarm_slice(value: object) -> str:
+    """Fail-open: неизвестный/опечатанный срез не должен ронять ответ LLM.
+
+    Сначала читаем legacy-имена, затем проверяем допустимый enum. Всё остальное уходит
+    в безопасную нейтральную категорию — гипотеза остаётся в рое, просто без точного среза.
+    """
+    raw = str(value or "").strip()
+    mapped = LEGACY_SWARM_SLICES.get(raw, raw)
+    return mapped if mapped in SWARM_SLICE_VALUES else DEFAULT_SWARM_SLICE
+
+
 HypothesisStatus = Literal["active", "confirmed", "eliminated", "winner"]
 
 
@@ -453,7 +478,7 @@ class SelfReportedAdmission(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    thesis: str = Field(min_length=5, max_length=300, description="Что человек уже сам признал, одной фразой")
+    thesis: str = Field(default="", max_length=300, description="Что человек уже сам признал, одной фразой")
     evidence: str = Field(
         default="",
         max_length=400,
@@ -472,9 +497,9 @@ class StructuralAnomaly(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: str = Field(min_length=2, max_length=40, description="snake_case, латиница")
-    anomaly: str = Field(min_length=8, max_length=400, description="Что не сходится или чего нет в данных")
+    anomaly: str = Field(default="", max_length=400, description="Что не сходится или чего нет в данных")
     why_it_matters: str = Field(
-        min_length=5,
+        default="",
         max_length=400,
         description="Почему это фундамент, а не деталь: что рушится, если аномалия верна",
     )
@@ -498,9 +523,9 @@ class ResolvedAnomaly(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: str = Field(min_length=2, max_length=40)
-    anomaly: str = Field(min_length=8, max_length=400)
+    anomaly: str = Field(default="", max_length=400)
     resolved_fact: str = Field(
-        min_length=5,
+        default="",
         max_length=500,
         description="Что именно вскрыл пользователь: факт, который закрывает аномалию",
     )
@@ -523,8 +548,8 @@ class ChipGroup(BaseModel):
     id: str = Field(description="snake_case, латиница, уникален в рамках сессии")
     parameter: str = Field(description="Название параметра реальности, например «Финансовая подушка»")
     why_it_matters: str = Field(description="Одна жёсткая фраза: как этот параметр меняет решение")
-    mode: ChipMode
-    options: list[ChipOption] = Field(min_length=2, max_length=4)
+    mode: ChipMode = "single"
+    options: list[ChipOption] = Field(default_factory=list, max_length=4)
     profile_hint: str | None = Field(
         default=None,
         max_length=240,
@@ -536,14 +561,6 @@ class ChipGroup(BaseModel):
         description="ID факта профиля, из которого собран profile_hint — чтобы контекст не потерял подтверждённую вводную",
     )
 
-    @field_validator("options")
-    @classmethod
-    def _unique_option_ids(cls, options: list[ChipOption]) -> list[ChipOption]:
-        ids = [o.id for o in options]
-        if len(ids) != len(set(ids)):
-            raise ValueError("option ids must be unique inside a chip group")
-        return options
-
 
 class OptionalQuestion(BaseModel):
     id: str = Field(description="snake_case, латиница")
@@ -553,19 +570,11 @@ class OptionalQuestion(BaseModel):
 
 
 class CalibrationSchema(BaseModel):
-    intro: str = Field(description="Одна строка: зачем эти параметры и почему их мало")
-    chip_groups: list[ChipGroup] = Field(min_length=3, max_length=5)
+    intro: str = Field(default="", description="Одна строка: зачем эти параметры и почему их мало")
+    chip_groups: list[ChipGroup] = Field(default_factory=list, max_length=5)
     # Этап 1 больше не задаёт открытые вопросы: они переехали в «Воронку парадоксов».
     # Поле оставлено для обратной совместимости старых сессий и всегда может быть пустым.
     optional_questions: list[OptionalQuestion] = Field(default_factory=list, max_length=2)
-
-    @field_validator("chip_groups")
-    @classmethod
-    def _unique_group_ids(cls, groups: list[ChipGroup]) -> list[ChipGroup]:
-        ids = [g.id for g in groups]
-        if len(ids) != len(set(ids)):
-            raise ValueError("chip group ids must be unique")
-        return groups
 
 
 class Agent1Output(BaseModel):
@@ -731,18 +740,31 @@ class SwarmHypothesisDraft(BaseModel):
     @field_validator("slice", mode="before")
     @classmethod
     def _legacy_slice(cls, value: object) -> object:
-        return LEGACY_SWARM_SLICES.get(str(value), value)
+        return safe_swarm_slice(value)
+
+    @field_validator("title", "description", mode="before")
+    @classmethod
+    def _text_not_none(cls, value: object) -> str:
+        return str(value or "")
 
     title: str = Field(
-        min_length=3,
-        max_length=360,
+        default="",
         description=(
             "Причинно-следственная гипотеза 10–30 слов: [скрытый механизм] → [почему он блокирует выход]. "
             "Короткие заголовки генератор разворачивает по description."
         ),
     )
-    description: str = Field(min_length=10, max_length=600, description="Суть гипотезы, 1–2 предложения")
-    initial_priority: int = Field(ge=1, le=10, description="Стартовый приоритет: 10 — самая правдоподобная версия")
+    description: str = Field(default="", description="Суть гипотезы, 1–2 предложения")
+    initial_priority: int = Field(default=5, description="Стартовый приоритет: 10 — самая правдоподобная версия")
+
+    @field_validator("initial_priority", mode="before")
+    @classmethod
+    def _clamp_priority(cls, value: object) -> int:
+        try:
+            number = int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return 5
+        return max(1, min(10, number))
     profile_anchor: str | None = Field(
         default=None,
         description="На что опирается гипотеза в профиле: contradictions_and_defenses.C1 / blind_spots.B2",
@@ -763,7 +785,7 @@ class SwarmHypothesis(BaseModel):
     @field_validator("slice", mode="before")
     @classmethod
     def _legacy_slice(cls, value: object) -> object:
-        return LEGACY_SWARM_SLICES.get(str(value), value)
+        return safe_swarm_slice(value)
 
     title: str = Field(min_length=3, max_length=360)
     description: str
@@ -779,8 +801,8 @@ class SwarmHypothesis(BaseModel):
 
 
 class ProbeOption(BaseModel):
-    id: str = Field(pattern=r"^[a-z0-9_]{2,32}$")
-    label: str = Field(min_length=3, max_length=180)
+    id: str = Field(default="", max_length=32)
+    label: str = Field(default="", max_length=180)
     target_hypothesis_ids: list[str] = Field(default_factory=list)
     linked_hypothesis_ids: list[str] = Field(
         default_factory=list,
@@ -793,9 +815,9 @@ class Probe(BaseModel):
 
     step: int = Field(ge=1, le=10)
     probe_type: ProbeType
-    question: str = Field(min_length=5, max_length=240)
+    question: str = Field(default="", max_length=240)
     why_this_split: str = Field(default="", max_length=400)
-    options: list[ProbeOption] = Field(min_length=3, max_length=4)
+    options: list[ProbeOption] = Field(default_factory=list, max_length=4)
     target_hypothesis_ids: list[str] = Field(default_factory=list)
     allow_free_text: bool = True
 
@@ -809,11 +831,16 @@ class Probe(BaseModel):
 
 
 class Agent2Output(BaseModel):
-    """Контракт Агента 2. Точное число гипотез проверяет фабрика в swarm_generator."""
+    """Контракт Агента 2: число гипотез — подсказка промпта, а не жёсткая квота."""
 
     model_config = ConfigDict(extra="ignore")
 
-    swarm_note: str = Field(default="", max_length=400, description="Одна жёсткая строка о том, что показывает разложение")
+    @field_validator("swarm_note", mode="before")
+    @classmethod
+    def _note_not_none(cls, value: object) -> str:
+        return str(value or "")
+
+    swarm_note: str = Field(default="", description="Одна жёсткая строка о том, что показывает разложение")
     hypotheses: list[SwarmHypothesisDraft] = Field(default_factory=list)
 
 
@@ -822,11 +849,17 @@ class Agent3ProbeOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    @field_validator("probe_type", mode="before")
+    @classmethod
+    def _safe_probe_type(cls, value: object) -> str:
+        raw = str(value or "").strip()
+        return raw if raw in {"provocation_cards", "direct_fork"} else "provocation_cards"
+
     probe_type: Agent3ProbeType
-    question: str = Field(min_length=5, max_length=240)
+    question: str = Field(default="", max_length=240)
     why_this_split: str = Field(default="", max_length=400)
     target_hypothesis_ids: list[str] = Field(default_factory=list)
-    options: list[ProbeOption] = Field(min_length=3, max_length=4)
+    options: list[ProbeOption] = Field(default_factory=list, max_length=8)
 
 
 class VerdictEntry(BaseModel):
@@ -834,7 +867,7 @@ class VerdictEntry(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    hypothesis_id: str = Field(pattern=r"^H\d{2}$")
+    hypothesis_id: str = Field(default="", max_length=40)
     verdict: Verdict
     note: str | None = Field(default=None, max_length=240)
 
@@ -844,7 +877,7 @@ class Agent3VerdictsOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    read: str = Field(min_length=3, max_length=600, description="Что ответ говорит о ситуации, одной жёсткой фразой")
+    read: str = Field(default="", max_length=600, description="Что ответ говорит о ситуации, одной жёсткой фразой")
     verdicts: list[VerdictEntry] = Field(default_factory=list, max_length=40)
     mutated_hypotheses: list[MutatedHypothesisDraft] = Field(
         default_factory=list,
@@ -864,19 +897,28 @@ class MutatedHypothesisDraft(BaseModel):
     @field_validator("slice", mode="before")
     @classmethod
     def _legacy_slice(cls, value: object) -> object:
-        return LEGACY_SWARM_SLICES.get(str(value), value)
+        return safe_swarm_slice(value)
+
+    @field_validator("title", "description", mode="before")
+    @classmethod
+    def _text_not_none(cls, value: object) -> str:
+        return str(value or "")
 
     title: str = Field(
-        min_length=6,
-        max_length=360,
+        default="",
         description="10–30 слов: скрытый механизм → почему он удерживает тупик",
     )
-    description: str = Field(min_length=10, max_length=600, description="Что объясняет новый факт, 1–2 предложения")
+    description: str = Field(default="", description="Что объясняет новый факт, 1–2 предложения")
     replaces_hypothesis_id: str | None = Field(
         default=None,
-        pattern=r"^H\d{2}$",
         description="Неактуальная гипотеза, вместо которой родилась эта (необязательно)",
     )
+
+    @field_validator("replaces_hypothesis_id", mode="before")
+    @classmethod
+    def _safe_replaces_id(cls, value: object) -> str | None:
+        raw = str(value or "").strip().upper()
+        return raw if re.fullmatch(r"H\d{2}", raw) else None
 
 
 class ProbeAnswer(BaseModel):
@@ -906,10 +948,10 @@ class MissRecoveryOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    read: str = Field(min_length=3, max_length=600, description="Что стало ясно из пояснения пользователя")
+    read: str = Field(default="", max_length=600, description="Что стало ясно из пояснения пользователя")
     hypotheses: list[MutatedHypothesisDraft] = Field(
-        min_length=2,
-        max_length=4,
+        default_factory=list,
+        max_length=8,
         description="Свежие версии следующего уровня, а не пересказ уже отброшенных карточек",
     )
     next_focus: str | None = Field(default=None, max_length=240)
@@ -1000,10 +1042,10 @@ class ParadoxItem(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    id: str = Field(min_length=2, max_length=60)
-    title: str = Field(min_length=3, max_length=120)
-    question: str = Field(min_length=8, max_length=400)
-    options: list[str] = Field(min_length=3, max_length=5)
+    id: str = Field(min_length=1, max_length=60)
+    title: str = Field(default="", max_length=120)
+    question: str = Field(default="", max_length=400)
+    options: list[str] = Field(default_factory=list, max_length=5)
     selected_options: list[str] = Field(default_factory=list, max_length=5)
     free_text: str | None = Field(default=None, max_length=800)
     # Чекбокс — огрублённый выбор из готовых механизмов, свободный текст — дословный факт.
@@ -1036,17 +1078,17 @@ class ParadoxDraft(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    id: str = Field(min_length=2, max_length=60)
-    title: str = Field(min_length=3, max_length=120)
-    question: str = Field(min_length=8, max_length=400)
-    options: list[str] = Field(min_length=3, max_length=5)
+    id: str = Field(default="", max_length=60)
+    title: str = Field(default="", max_length=120)
+    question: str = Field(default="", max_length=400)
+    options: list[str] = Field(default_factory=list, max_length=8)
 
 
 class ParadoxRoundDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     round_number: Literal[1, 2, 3]
-    paradoxes: list[ParadoxDraft] = Field(min_length=1, max_length=3)
+    paradoxes: list[ParadoxDraft] = Field(default_factory=list, max_length=5)
 
 
 class ParadoxFactDraft(BaseModel):
@@ -1054,8 +1096,8 @@ class ParadoxFactDraft(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    parameter: str = Field(min_length=2, max_length=80)
-    answer: str = Field(min_length=3, max_length=400)
+    parameter: str = Field(default="", max_length=80)
+    answer: str = Field(default="", max_length=400)
 
 
 class ParadoxResolutionDraft(BaseModel):
@@ -1064,15 +1106,15 @@ class ParadoxResolutionDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     anomaly_id: str = Field(min_length=2, max_length=40, description="id из structural_anomalies")
-    resolved_fact: str = Field(min_length=5, max_length=500)
+    resolved_fact: str = Field(default="", max_length=500)
 
 
 class ParadoxSynthesisDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    synthesized_truths: list[str] = Field(min_length=3, max_length=5)
-    new_verified_constraints: list[ParadoxFactDraft] = Field(default_factory=list, max_length=4)
-    resolved_anomalies: list[ParadoxResolutionDraft] = Field(default_factory=list, max_length=6)
+    synthesized_truths: list[str] = Field(default_factory=list, max_length=8)
+    new_verified_constraints: list[ParadoxFactDraft] = Field(default_factory=list, max_length=8)
+    resolved_anomalies: list[ParadoxResolutionDraft] = Field(default_factory=list, max_length=10)
     new_open_anomalies: list[StructuralAnomaly] = Field(default_factory=list, max_length=3)
 
 
@@ -1099,13 +1141,13 @@ class StrategyRoute(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    id: RouteId
-    title: str = Field(min_length=8, max_length=240)
-    core_mechanism: str = Field(min_length=20, max_length=1200)
-    what_it_buys: str = Field(min_length=10, max_length=600)
-    honest_cost_and_risks: str = Field(min_length=20, max_length=1200)
-    feasibility_verdict: RouteFeasibility
-    first_condition: str = Field(min_length=5, max_length=600)
+    id: str = Field(default="", max_length=8)
+    title: str = Field(default="", max_length=240)
+    core_mechanism: str = Field(default="", max_length=1200)
+    what_it_buys: str = Field(default="", max_length=600)
+    honest_cost_and_risks: str = Field(default="", max_length=1200)
+    feasibility_verdict: RouteFeasibility = "viable_now"
+    first_condition: str = Field(default="", max_length=600)
 
 
 class StrategyArchitectOutput(BaseModel):
@@ -1114,14 +1156,7 @@ class StrategyArchitectOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     hard_constraints_summary: list[str] = Field(default_factory=list, max_length=6)
-    routes: list[StrategyRoute] = Field(min_length=2, max_length=3)
-
-    @model_validator(mode="after")
-    def _unique_route_ids(self) -> "StrategyArchitectOutput":
-        ids = [route.id for route in self.routes]
-        if len(ids) != len(set(ids)):
-            raise ValueError("маршруты должны иметь уникальные id R1/R2/R3")
-        return self
+    routes: list[StrategyRoute] = Field(default_factory=list, max_length=6)
 
 
 class StrategySpace(BaseModel):
@@ -1131,7 +1166,7 @@ class StrategySpace(BaseModel):
 
     status: StrategySpaceStatus = "pending"
     hard_constraints_summary: list[str] = Field(default_factory=list, max_length=6)
-    routes: list[StrategyRoute] = Field(default_factory=list, max_length=3)
+    routes: list[StrategyRoute] = Field(default_factory=list, max_length=8)
     selected_route_id: RouteId | None = None
     user_route_note: str | None = Field(default=None, max_length=1200)
 
@@ -1374,8 +1409,8 @@ class DossierBlock(BaseModel):
     """Один смысловой блок досье с реакцией пользователя и тредом уточнений."""
 
     id: DossierBlockId
-    title: str = Field(min_length=3, max_length=120)
-    content: str = Field(min_length=40, max_length=6000)
+    title: str = Field(default="", max_length=120)
+    content: str = Field(default="", max_length=6000)
     evidence_refs: list[str] = Field(default_factory=list, max_length=8)
     feedback: DossierFeedback | None = None
     interactions: list[DossierInteraction] = Field(default_factory=list)
@@ -1397,20 +1432,24 @@ class Dossier(BaseModel):
 
 
 class Agent4Block(BaseModel):
-    """Блок в том виде, в котором его возвращает LLM."""
+    """Блок в том виде, в котором его возвращает LLM.
+
+    ``id`` не ограничен enum: лишний/неизвестный блок генератор просто игнорирует,
+    а не отправляет весь ответ на ремонт-ретрай.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
-    id: DossierBlockId
-    title: str = Field(min_length=3, max_length=120, description="Жёсткий заголовок блока")
+    id: str = Field(default="", max_length=60)
+    title: str = Field(default="", max_length=120, description="Жёсткий заголовок блока")
     content: str = Field(
-        min_length=120,
+        default="",
         max_length=4000,
         description="Markdown: абзацы, короткие списки, **акценты**. Без общих советов.",
     )
     evidence_refs: list[str] = Field(
-        min_length=1,
-        max_length=8,
+        default_factory=list,
+        max_length=16,
         description=(
             "Короткие человеческие ярлыки на русском: «Фактор: нет даты решения», «Обязательства: ипотека 41 000 ₽», "
             "«Зонд 4: воронка 30/15/3», «Обстоятельство: мать требует помощи». Технические ключи запрещены."
@@ -1419,7 +1458,7 @@ class Agent4Block(BaseModel):
 
 
 class Agent4DossierOutput(BaseModel):
-    """Контракт Агента 4 в режиме синтеза досье. Набор блоков (3–5) проверяет фабрика схемы."""
+    """Контракт Агента 4 в режиме синтеза досье: набор блоков нормализует генератор."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -1433,7 +1472,7 @@ class Agent4DeepDiveOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     strategist_reply: str = Field(
-        min_length=120,
+        default="",
         max_length=4000,
         description="Углублённый разбор: механика, сценарий провала/выхода, острый проверочный вопрос",
     )
@@ -1446,18 +1485,11 @@ class Agent4CrossExamOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     verdict: CrossExamMode
-    strategist_reply: str = Field(min_length=120, max_length=4000)
+    strategist_reply: str = Field(default="", max_length=4000)
     updated_content: str | None = Field(
         default=None,
         description="Новая редакция блока — обязательна при verdict=model_miss, иначе null",
     )
-
-    @model_validator(mode="after")
-    def _require_rewrite(self) -> "Agent4CrossExamOutput":
-        # промах модели без новой редакции — невалидный ответ: ремонт-ретрай попросит переписать блок
-        if self.verdict == "model_miss" and not (self.updated_content and len(self.updated_content.strip()) >= 120):
-            raise ValueError("verdict=model_miss требует updated_content — полную новую редакцию блока (>= 120 знаков)")
-        return self
 
 
 # ─────────────────────────────────────────────────────────────────────────────

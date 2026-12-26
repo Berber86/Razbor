@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from backend.app import config, store
 from backend.app.schemas import FinalContextPayload
 from backend.app.services import dossier_plan, prompts, weight_engine
@@ -183,30 +181,25 @@ ROADMAP = (
 )
 
 
-def test_leverage_validator_requires_four_sections_and_phase_order():
-    from backend.app.services.dossier_generator import Agent4ContractError, _validate_leverage
+def test_leverage_validator_reports_missing_sections_without_blocking():
+    from backend.app.services.dossier_generator import _validate_leverage
 
-    _validate_leverage("Рычаг: Стоп-лист, Фаза 0 и первый шаг", ROADMAP)
-    with pytest.raises(Agent4ContractError, match="Фаза 0"):
-        _validate_leverage("Рычаг", ROADMAP.replace("### Фаза 0", "### Подготовка"))
-    with pytest.raises(Agent4ContractError, match="Порог перехода"):
-        _validate_leverage("Рычаг", ROADMAP.replace("**Порог перехода:**", "Когда-нибудь:"))
-    with pytest.raises(Agent4ContractError, match="Фаза 1|порядок"):
-        _validate_leverage("Рычаг", ROADMAP.replace("### Фаза 1", "### Фаза 0 повтор"))
+    assert _validate_leverage("Рычаг: Стоп-лист, Фаза 0 и первый шаг", ROADMAP) == []
+    issues = _validate_leverage("Рычаг", ROADMAP.replace("### Фаза 0", "### Подготовка"))
+    assert any("Фаза 0" in issue for issue in issues)
+    issues = _validate_leverage("Рычаг", ROADMAP.replace("**Порог перехода:**", "Когда-нибудь:"))
+    assert any("Порог перехода" in issue for issue in issues)
+    issues = _validate_leverage("Рычаг", ROADMAP.replace("### Фаза 1", "### Фаза 0 повтор"))
+    assert any("Фаза 1" in issue or "порядок" in issue for issue in issues)
 
 
-def test_leverage_validator_rejects_promised_but_missing_second_step():
-    from backend.app.services.dossier_generator import Agent4ContractError, _validate_leverage
+def test_leverage_validator_reports_promised_but_missing_second_step():
+    from backend.app.services.dossier_generator import _validate_leverage
 
-    _validate_leverage(
-        "Ход 1: разговор о деньгах; Ход 2: письменная договорённость на месяц",
-        "Ход 1: разговор о деньгах. Ход 2: письменная договорённость на месяц.\n\n" + ROADMAP,
-    )
-    with pytest.raises(Agent4ContractError, match="Ход 2"):
-        _validate_leverage(
-            "Ход 1: разговор о деньгах; Ход 2: письменная договорённость на месяц",
-            "Ход 1: разговор о деньгах.\n\n" + ROADMAP,
-        )
+    title = "Ход 1: разговор о деньгах; Ход 2: письменная договорённость на месяц"
+    assert not _validate_leverage(title, "Ход 1: разговор о деньгах. Ход 2: письменная договорённость на месяц.\n\n" + ROADMAP)
+    issues = _validate_leverage(title, "Ход 1: разговор о деньгах.\n\n" + ROADMAP)
+    assert any("Ход 2" in issue for issue in issues)
 
 
 def test_mock_dossier_leverage_treats_resolved_fact_as_known_and_keeps_both_steps(client):

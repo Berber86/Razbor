@@ -346,16 +346,19 @@ def test_operations_require_ids_and_reason():
         MemoryPatch.model_validate({"blind_spot_ops": [{"op": "add", "domain": "x", "reason": "тест"}]})
 
 
-def test_agent5_contract_rejects_ops_without_reason(client):
+def test_agent5_missing_reason_is_warning_not_rejection(client):
     from backend.app.services import memory_consolidator
 
     strict = memory_consolidator._strict_patch_model()
-    with pytest.raises(ValidationError):
-        strict.model_validate({"trait_ops": [{"op": "reinforce", "item_id": "T1"}]})
+    patch = strict.model_validate({"trait_ops": [{"op": "reinforce", "item_id": "T1"}]})
+    assert patch.operations_count() == 1
+    assert any("reason" in warning for warning in memory_consolidator.patch_warnings(patch))
+
     ok = strict.model_validate(
         {"trait_ops": [{"op": "reinforce", "item_id": "T1", "reason": "два зонда подтвердили"}]}
     )
     assert ok.operations_count() == 1
+    assert memory_consolidator.patch_warnings(ok) == []
 
 
 # ───────────────────────────── CRUD «Рентгена профиля» ─────────────────────────────

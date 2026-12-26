@@ -1,13 +1,13 @@
 """Агент 5 — Memory_Consolidator: контракт с моделью и уборка патча.
 
 Модуль ничего не пишет в профиль: он собирает промпт, вызывает ``llm_client.call_structured``
-(тот же путь, что у Агентов 1–4, mock-режим подхватывается сам) и проверяет, что ответ —
-именно список операций с обоснованием, а не пересказ сессии.
+(тот же путь, что у Агентов 1–4, mock-режим подхватывается сам) и нормализует патч операций.
+Отсутствие ``reason`` и превышение мягкого лимита операций логируются, но не отклоняют ответ.
 """
 
 from __future__ import annotations
 
-from pydantic import ConfigDict, model_validator
+import logging
 
 from .. import config
 from ..schemas import (
@@ -25,6 +25,8 @@ from ..schemas import (
 )
 from . import llm_client, prompts
 
+logger = logging.getLogger("razbor.memory")
+
 MAX_OPERATIONS = 24
 
 
@@ -33,29 +35,33 @@ class Agent5ContractError(RuntimeError):
 
 
 def _strict_patch_model() -> type[MemoryPatch]:
-    """Схема с двумя дополнительными требованиями: обоснование у каждой операции и лимит размера."""
+    """Совместимость: схема патча больше не содержит смысловых валидаторов.
 
-    class _Patch(MemoryPatch):
-        model_config = ConfigDict(extra="ignore")
+    ``reason`` и лимит операций остаются правилами промпта. Валидный JSON с патчем
+    всегда доходит до применения; расхождения пишутся в лог через ``patch_warnings``.
+    """
+    return MemoryPatch
 
-        @model_validator(mode="after")
-        def _check_patch(self) -> "_Patch":
-            if self.operations_count() > MAX_OPERATIONS:
-                raise ValueError(f"слишком большой патч: {self.operations_count()} операций, максимум {MAX_OPERATIONS}")
-            ops = [
-                *self.trait_ops,
-                *self.nuance_ops,
-                *self.contradiction_ops,
-                *self.blind_spot_ops,
-                *self.asset_ops,
-            ]
-            missing = [op.op for op in ops if not (op.reason or "").strip()]
-            if missing:
-                raise ValueError("у каждой операции должно быть поле reason — на каком сигнале сессии она основана")
-            return self
 
-    _Patch.__name__ = "MemoryPatch"
-    return _Patch
+def patch_warnings(patch: MemoryPatch) -> list[str]:
+    """Soft-диагностика патча: не влияет на применение и не отклоняет ответ модели."""
+    warnings: list[str] = []
+    count = patch.operations_count()
+    if count > MAX_OPERATIONS:
+        warnings.append(f"патч больше рекомендации: {count} операций при мягком лимите {MAX_OPERATIONS}")
+    ops = [
+        *patch.trait_ops,
+        *patch.nuance_ops,
+        *patch.contradiction_ops,
+        *patch.blind_spot_ops,
+        *patch.asset_ops,
+    ]
+    missing = [op.op for op in ops if not (op.reason or "").strip()]
+    if missing:
+        warnings.append("операции без reason: " + ", ".join(missing[:8]))
+    for warning in warnings:
+        logger.warning("agent 5 soft issue: %s", warning)
+    return warnings
 
 
 def _run_info(result) -> LLMRunInfo:
@@ -106,4 +112,5 @@ def consolidate(
         max_tokens=config.agent5_max_tokens(),
     )
     patch = MemoryPatch.model_validate(result.data)
+    patch_warnings(patch)
     return patch, _run_info(result)

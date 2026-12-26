@@ -213,6 +213,51 @@ def _anti_facade_probe(context: FinalContextPayload, swarm: list[SwarmHypothesis
     )
 
 
+def _swarm_cards(swarm: list[SwarmHypothesis], step: int) -> Probe:
+    """Запасной зонд из живых гипотез, когда модель дала меньше трёх карточек.
+
+    Ничего не выдумываем: показываем формулировки самого роя. Так контракт UI
+    (3 карточки) сохраняется, а смысловая придирка к ответу модели не роняет этап.
+    """
+    living = [h for h in swarm if h.status != "eliminated"] or swarm
+    ordered = weight_engine.sorted_by_weight(living)[:4]
+    options: list[ProbeOption] = []
+    used: set[str] = set()
+    for index, hypothesis in enumerate(ordered, start=1):
+        label = re.sub(r"\s+", " ", hypothesis.title).strip()[:180] or f"Версия {hypothesis.id}"
+        if label.lower() in used:
+            label = f"{label} ({hypothesis.id})"[:180]
+        used.add(label.lower())
+        options.append(
+            ProbeOption(
+                id=f"card_{index}",
+                label=label,
+                target_hypothesis_ids=[hypothesis.id],
+                linked_hypothesis_ids=[hypothesis.id],
+            )
+        )
+    while len(options) < 3:
+        # «Ни одна» не должна случайно подтверждать конкретную гипотезу:
+        # у служебной карточки нет связанных target/linked id.
+        options.append(
+            ProbeOption(
+                id=f"card_{len(options) + 1}",
+                label="Ни одна версия не подходит",
+                target_hypothesis_ids=[],
+                linked_hypothesis_ids=[],
+            )
+        )
+    return Probe(
+        step=min(max(step, 1), 10),
+        probe_type="provocation_cards",
+        question="Какая из версий точнее описывает, что удерживает ситуацию?",
+        why_this_split="Ответ модели не дал трёх карточек; показываем формулировки роя без потери сигнала.",
+        options=options[:4],
+        target_hypothesis_ids=[hid for option in options[:4] for hid in option.target_hypothesis_ids],
+        allow_free_text=True,
+    )
+
+
 def _build_probe(
     output: Agent3ProbeOutput,
     swarm: list[SwarmHypothesis],
@@ -262,7 +307,8 @@ def _build_probe(
             unique.setdefault(option.id, option)
         options = list(unique.values())
         if len(options) < 3:
-            raise Agent3ContractError(f"провокационных карточек {len(options)} — нужно 3–4")
+            logger.warning("agent 3: карточек %s вместо 3–4 — добираем формулировками роя", len(options))
+            return _swarm_cards(swarm, step)
 
     covered: list[str] = []
     for option in options:
@@ -272,7 +318,8 @@ def _build_probe(
 
     question = re.sub(r"\s+", " ", output.question.strip())[:240]
     if len(question) < 5:
-        raise Agent3ContractError("вопрос зонда пустой")
+        logger.warning("agent 3: вопрос зонда пустой — подставляем безопасную формулировку")
+        question = "Какая из версий точнее описывает, что удерживает ситуацию?"
 
     if context is not None:
         root_all = {h.id for h in swarm if h.slice == ROOT_SLICE}
@@ -376,24 +423,38 @@ def recover_from_miss(
         timeout_seconds=config.agent3_timeout_seconds(),
     )
     output = MissRecoveryOutput.model_validate(result.data)
+    if not output.hypotheses:
+        # Пустой массив восстановления — структурный сбой: один повтор, затем мягкий выход.
+        logger.warning("agent 3 recovery: пустой массив гипотез — один повтор")
+        result = llm_client.call_structured(
+            system_prompt=prompts.agent3_system_prompt(),
+            user_prompt=prompts.agent3_miss_recovery_user_prompt(
+                context, profile, swarm, history, probe, miss_text, funnel
+            ),
+            json_schema=MissRecoveryOutput.model_json_schema(),
+            schema_model=MissRecoveryOutput,
+            settings=settings,
+            timeout_seconds=config.agent3_timeout_seconds(),
+        )
+        output = MissRecoveryOutput.model_validate(result.data)
     cleaned: list[MutatedHypothesisDraft] = []
-    for draft in output.hypotheses:
+    for index, draft in enumerate(output.hypotheses, start=1):
         title = re.sub(r"\s+", " ", draft.title.strip())[:360]
         description = re.sub(r"\s+", " ", draft.description.strip())[:600]
-        if len(title) < 6 or len(description) < 10:
-            continue
+        if not title:
+            logger.warning("agent 3 recovery: пустой заголовок гипотезы %s — принимаем с меткой", index)
+            title = f"Новая версия {index}"
+        if not description:
+            description = title
         cleaned.append(draft.model_copy(update={"title": title, "description": description}))
-    if len(cleaned) < 2:
-        raise Agent3ContractError(
-            f"восстановление после промаха дало {len(cleaned)} пригодных гипотез — нужно 2–4"
-        )
     known_before = {h.id for h in swarm}
     swarm, notes = weight_engine.add_mutations(swarm, cleaned, limit=4)
     added = [h.id for h in swarm if h.id not in known_before]
     if len(added) < 2:
-        raise Agent3ContractError(
-            "восстановление после промаха не добавило 2–4 свежие гипотезы: "
-            + "; ".join(notes[:3] or ["модель повторила отброшенный контур"])
+        logger.warning(
+            "agent 3 recovery: добавлено %s свежих гипотез вместо 2–4 — принимаем как есть: %s",
+            len(added),
+            "; ".join(notes[:3] or ["модель повторила отброшенный контур"]),
         )
     return swarm, output, _run_info(result), notes
 
