@@ -22,6 +22,8 @@ from .schemas import (
     NuanceCreateRequest,
     ProbeRequest,
     ProbeResponse,
+    ProfileImportRequest,
+    ProfileImportResponse,
     ProfileItemPatch,
     ProfileItemResponse,
     ProfileModeResponse,
@@ -31,6 +33,7 @@ from .schemas import (
     StartSessionResponse,
     SwarmInitRequest,
     SwarmInitResponse,
+    UserProfile,
     utc_now,
 )
 from .services import (
@@ -544,6 +547,38 @@ def get_profile() -> ProfileView:
     """Все четыре слоя памяти для «Рентгена профиля». TTL считается на момент ответа."""
     profile = _load_profile_or_500()
     return ProfileView.from_profile(profile, mode=store.current_profile_mode())
+
+
+@router.post("/profile/import", response_model=ProfileImportResponse, tags=["memory"])
+def import_profile(payload: ProfileImportRequest) -> ProfileImportResponse:
+    """Возврат памяти из снимка браузера: новый инстанс на serverless стартует с пустым /tmp."""
+    mode = store.normalize_profile_mode(payload.mode or store.current_profile_mode())
+    incoming = UserProfile.model_validate(payload.profile.model_dump(exclude={"mode"}, mode="python"))
+    normalized_mode = "fresh" if mode == "fresh" else "demo"
+    if store.profile_item_count(incoming) == 0 and not incoming.deleted_items:
+        empty = store.load_profile(mode)
+        return ProfileImportResponse(
+            imported=False,
+            mode=normalized_mode,
+            message="Снимок пуст — восстанавливать нечего.",
+            profile=ProfileView.from_profile(empty, mode=mode),
+        )
+    try:
+        profile, imported = store.import_profile(incoming, mode, force=payload.force)
+    except store.ProfileNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    count = store.profile_item_count(profile)
+    message = (
+        f"Память восстановлена из браузера: записей {count}."
+        if imported
+        else "На сервере уже есть память — снимок из браузера не применялся."
+    )
+    return ProfileImportResponse(
+        imported=imported,
+        mode=normalized_mode,
+        message=message,
+        profile=ProfileView.from_profile(profile, mode=mode),
+    )
 
 
 @router.post("/profile/reset", response_model=ProfileModeResponse, tags=["memory"])

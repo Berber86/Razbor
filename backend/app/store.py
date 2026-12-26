@@ -127,6 +127,33 @@ def reset_profile(mode: str | None = None) -> UserProfile:
     return load_profile(resolved)
 
 
+def profile_item_count(profile: UserProfile) -> int:
+    """Сколько записей реально лежит в памяти (без служебных полей профиля)."""
+    return (
+        len(profile.traits_and_cognitive)
+        + len(profile.life_nuances)
+        + len(profile.contradictions_and_defenses)
+        + len(profile.blind_spots)
+    )
+
+
+def import_profile(
+    profile: UserProfile, mode: str | None = None, force: bool = False
+) -> tuple[UserProfile, bool]:
+    """Возврат памяти из браузерного снимка после холодного старта инстанса.
+
+    По умолчанию пишем только в пустой профиль: живую серверную память снимок не затирает.
+    """
+    resolved = normalize_profile_mode(mode or current_profile_mode())
+    current = load_profile(resolved)
+    if not force and profile_item_count(current) > 0:
+        return current, False
+    incoming = profile.model_copy(deep=True)
+    incoming.schema_version = SCHEMA_VERSION
+    memo = save_profile(incoming, resolved)
+    return memo, True
+
+
 def next_profile_id(profile: UserProfile, layer: str) -> str:
     """Следующий свободный id слоя: T6, L7, C4, B4. Тома не переиспользуются."""
     prefixes = {

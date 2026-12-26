@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError, setProfileMode } from './api'
+import { api, ApiError, getProfileMode, setProfileMode } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
 import { ModeSwitch } from './components/ModeSwitch'
 import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
+import { ResetDialog } from './components/ResetDialog'
 import {
   DEFAULT_SETTINGS,
   PROVIDERS,
@@ -13,6 +14,20 @@ import {
   toRequestSettings,
 } from './lib/llm-settings'
 import { loadProfileMode, type ProfileMode } from './lib/profile-mode'
+import {
+  clearProfileMirror,
+  loadProfileMirror,
+  profileItemCount,
+  saveProfileMirror,
+} from './lib/profile-mirror'
+import {
+  clearStoredSession,
+  isRestorableStep,
+  loadStoredSession,
+  reconcileStoredSession,
+  saveStoredSession,
+  stepFromSession,
+} from './lib/session-store'
 import {
   HYPOTHESES_HINT,
   HYPOTHESES_OPTIONS,
@@ -60,10 +75,31 @@ const STEPS = [
   { id: 'dossier', label: 'досье' },
 ] as const
 
+const STEP_TITLES: Record<Step, string> = {
+  input: 'вход',
+  loading: 'сборка контекста',
+  calibrate: 'калибровка',
+  synthesizing: 'синтез гипотез',
+  probes: 'зонды',
+  diagnosis: 'итог шага 2',
+  dossier_loading: 'сборка досье',
+  dossier: 'досье',
+}
+
+const stepTitle = (step: Step) => STEP_TITLES[step]
+
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
+/** Сколько записей памяти сервер отдаёт для режима: этим проверяем, потерян ли профиль. */
+function memoryItems(health: Health | null, mode: ProfileMode): number {
+  const state = health?.profile_modes?.[mode]
+  return (state?.traits_count ?? 0) + (state?.current_facts_count ?? 0) + (state?.blind_spots_count ?? 0)
+}
+
 export default function App() {
-  const [step, setStep] = useState<Step>('input')
+  // черновик сессии из этого браузера: F5 не должен отбрасывать на Шаг 1
+  const [restored] = useState(() => reconcileStoredSession(loadStoredSession()))
+  const [step, setStep] = useState<Step>(restored?.step ?? 'input')
   const [health, setHealth] = useState<Health | null>(null)
   const [catalog, setCatalog] = useState<ProvidersCatalog | null>(null)
   const [settings, setSettings] = useState<LLMSettings>(DEFAULT_SETTINGS)
@@ -72,9 +108,12 @@ export default function App() {
   const [profileMode, setProfileModeState] = useState<ProfileMode>('demo')
   const [memoryBusy, setMemoryBusy] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const [start, setStart] = useState<StartResponse | null>(null)
-  const [session, setSession] = useState<SessionFile | null>(null)
+  const [query, setQuery] = useState(restored?.query ?? '')
+  const [start, setStart] = useState<StartResponse | null>(restored?.start ?? null)
+  const [session, setSession] = useState<SessionFile | null>(restored?.session ?? null)
+  const [resetOpen, setResetOpen] = useState(false)
+  const [restoredNotice, setRestoredNotice] = useState(Boolean(restored && restored.step !== 'input'))
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null)
   const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(16)
   const [swarm, setSwarm] = useState<SwarmInitResponse | null>(null)
   const [answer, setAnswer] = useState<ProbeAnswerResponse | null>(null)
@@ -84,24 +123,72 @@ export default function App() {
   const [errorDetails, setErrorDetails] = useState<string[]>([])
   const [errorDiagnostics, setErrorDiagnostics] = useState<string[]>([])
 
+  /** Свежий профиль → зеркало в браузере: при холодном старте инстанса память вернём сами. */
+  const refreshProfileMirror = useCallback(async () => {
+    const mode = getProfileMode()
+    try {
+      const view = await api.getProfile()
+      if (profileItemCount(view) > 0) saveProfileMirror(mode, view)
+      else clearProfileMirror(mode)
+    } catch {
+      // профиль недоступен — зеркало не трогаем, чтобы не стереть последнюю копию
+    }
+  }, [])
+
+  /** health + возврат памяти из браузерного зеркала, если сервер стартовал с пустым профилем. */
+  const hydrateMemory = useCallback(
+    async (mode: ProfileMode) => {
+      let current = await api.health().catch(() => null)
+      if (current && memoryItems(current, mode) === 0) {
+        const mirror = loadProfileMirror(mode)
+        if (mirror && profileItemCount(mirror.profile) > 0) {
+          try {
+            const response = await api.importProfile(mirror.profile, mode)
+            if (response.imported) {
+              setMemoryNotice(
+                `Память из прошлых сессий восстановлена: ${profileItemCount(response.profile)} записей. ` +
+                  'Сервер потерял профиль при холодном старте — данные вернул этот браузер.',
+              )
+              current = await api.health().catch(() => current)
+            }
+          } catch {
+            // импорт не критичен: продолжаем с тем, что реально есть на сервере
+          }
+        }
+      }
+      setHealth(current)
+      if (current) void refreshProfileMirror()
+    },
+    [refreshProfileMirror],
+  )
+
   useEffect(() => {
     setSettings(loadSettings())
     setHypothesesCount(loadHypothesesCount())
     // режим памяти восстанавливается до первого запроса: api проставляет его в каждый вызов
-    setProfileModeState(setProfileMode(loadProfileMode()))
-    api
-      .health()
-      .then(setHealth)
-      .catch(() => setHealth(null))
+    const mode = setProfileMode(loadProfileMode())
+    setProfileModeState(mode)
+    void hydrateMemory(mode)
     api
       .providers()
       .then(setCatalog)
       .catch(() => setCatalog(null))
-  }, [])
+  }, [hydrateMemory])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [step])
+
+  // Прогресс и данные сессии переживают F5: снимок пишется в localStorage на каждом переходе.
+  // Промежуточные экраны («сборка…») не сохраняем — шаг выводим из самих данных.
+  useEffect(() => {
+    if (!start && !session && !query.trim()) {
+      clearStoredSession()
+      return
+    }
+    const snapshotStep = isRestorableStep(step) ? step : stepFromSession(session)
+    saveStoredSession({ step: snapshotStep, query, start, session })
+  }, [step, query, start, session])
 
   const fail = useCallback((unknown: unknown) => {
     if (unknown instanceof ApiError) {
@@ -120,7 +207,13 @@ export default function App() {
     setError(null)
     setErrorDetails([])
     setErrorDiagnostics([])
+    // новый разбор не должен наследовать снимок прошлой сессии в localStorage
+    setStart(null)
+    setSession(null)
+    setSwarm(null)
+    setAnswer(null)
     setQuery(text)
+    setRestoredNotice(false)
     setStep('loading')
     try {
       const [response] = await Promise.all([
@@ -186,7 +279,10 @@ export default function App() {
           stage: response.stage,
           memory_consolidation: response.consolidation,
         }
-        if (applyToState) setSession(merged)
+        if (applyToState) {
+          setSession(merged)
+          void refreshProfileMirror()
+        }
         return merged
       } catch (unknown) {
         const message =
@@ -201,7 +297,7 @@ export default function App() {
         setMemoryBusy(false)
       }
     },
-    [settings],
+    [refreshProfileMirror, settings],
   )
 
   /** Агент 4: синтез досье сразу после остановки воронки, без ручного нажатия. */
@@ -323,15 +419,39 @@ export default function App() {
     setError(null)
     setErrorDetails([])
     setErrorDiagnostics([])
+    setMemoryNotice(null)
+    void hydrateMemory(next)
+  }
+
+  const handleProfileReset = () => {
+    // память сброшена: старые диффы и досье больше не соответствуют профилю
+    clearSessionState()
+    clearProfileMirror(profileMode)
+    setMemoryNotice(null)
     api
       .health()
       .then(setHealth)
       .catch(() => setHealth(null))
   }
 
-  const handleProfileReset = () => {
-    // память сброшена: старые диффы и досье больше не соответствуют профилю
+  /** Принудительный сброс из диалога: только сессия, память профиля остаётся. */
+  const handleClearSession = () => {
+    setResetOpen(false)
+    reset()
+  }
+
+  /** Принудительный сброс всего: сессия и накопленная память профиля. */
+  const handleClearAll = async () => {
+    setResetOpen(false)
+    // без догоняющего синка: он бы записал старые реакции в профиль сразу после сброса
     clearSessionState()
+    clearProfileMirror(profileMode)
+    setMemoryNotice(null)
+    try {
+      await api.resetProfile()
+    } catch (unknown) {
+      fail(unknown)
+    }
     api
       .health()
       .then(setHealth)
@@ -365,6 +485,7 @@ export default function App() {
   }
 
   const clearSessionState = () => {
+    clearStoredSession()
     setStart(null)
     setSession(null)
     setSwarm(null)
@@ -404,7 +525,7 @@ export default function App() {
   const serverMock = health?.llm_mode === 'mock'
 
   const currentSwarm = answer?.hypotheses_swarm ?? swarm?.hypotheses_swarm ?? session?.hypotheses_swarm ?? []
-  const currentProbe = answer?.next_probe ?? swarm?.probe ?? null
+  const currentProbe = answer?.next_probe ?? swarm?.probe ?? session?.current_probe ?? null
   const probesUsed = answer?.probes_used ?? swarm?.probes_used ?? session?.probes_history?.length ?? 0
   const activeCount = currentSwarm.filter((item) => item.status !== 'eliminated').length
   const dossier = session?.dossier ?? null
@@ -484,6 +605,18 @@ export default function App() {
 
           <button
             className="xray-button"
+            onClick={() => setResetOpen(true)}
+            title="Принудительный сброс: очистить сессию или стереть всё вместе с памятью"
+            aria-haspopup="dialog"
+          >
+            <span className="xray-button__icon" aria-hidden>
+              ⟲
+            </span>
+            <span className="xray-button__label">сброс</span>
+          </button>
+
+          <button
+            className="xray-button"
             onClick={() => setProfileOpen(true)}
             title="Рентген профиля: нюансы, паттерны, противоречия, слепые зоны"
             aria-haspopup="dialog"
@@ -535,6 +668,36 @@ export default function App() {
         </div>
       )}
 
+      {memoryNotice && (
+        <div className="notice notice--restore">
+          <div>
+            <b>Память на месте.</b> {memoryNotice}
+          </div>
+          <div className="notice__actions">
+            <button className="btn btn--ghost btn--small" onClick={() => setMemoryNotice(null)}>
+              скрыть
+            </button>
+          </div>
+        </div>
+      )}
+
+      {restoredNotice && step !== 'input' && (
+        <div className="notice notice--restore">
+          <div>
+            <b>Сессия восстановлена после перезагрузки.</b> Продолжаем с шага «{stepTitle(step)}» — прогресс
+            сессии и память профиля на месте. Новый разбор — кнопка «сброс» в шапке.
+          </div>
+          <div className="notice__actions">
+            <button className="btn btn--ghost btn--small" onClick={() => setRestoredNotice(false)}>
+              скрыть
+            </button>
+            <button className="btn btn--ghost btn--small" onClick={() => setResetOpen(true)}>
+              сбросить
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className={`main${wide ? ' main--wide' : ''}`}>
         {step === 'input' && (
           <InputScreen
@@ -564,8 +727,8 @@ export default function App() {
                 swarm={currentSwarm}
                 hypothesesCount={hypothesesTotal}
                 probesUsed={probesUsed}
-                minProbes={answer?.min_probes ?? swarm?.min_probes ?? 1}
-                maxProbes={answer?.max_probes ?? swarm?.max_probes ?? 3}
+                minProbes={answer?.min_probes ?? swarm?.min_probes ?? health?.probe_limits?.[hypothesesTotal]?.[0] ?? 1}
+                maxProbes={answer?.max_probes ?? swarm?.max_probes ?? health?.probe_limits?.[hypothesesTotal]?.[1] ?? 3}
                 lastRead={answer?.applied.read ?? null}
                 lastUpdates={answer?.applied.weight_updates ?? []}
                 busy={busy}
@@ -664,6 +827,15 @@ export default function App() {
         mode={profileMode}
         onClose={() => setProfileOpen(false)}
         onProfileReset={handleProfileReset}
+      />
+
+      <ResetDialog
+        open={resetOpen}
+        busy={busy}
+        profileMode={profileMode}
+        onClose={() => setResetOpen(false)}
+        onClearSession={handleClearSession}
+        onClearAll={handleClearAll}
       />
 
       <LlmSettingsDialog
