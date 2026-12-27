@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { MODEL_PATTERN, PROVIDERS, PROVIDER_IDS, activeKey, suggestionsFor } from '../lib/llm-settings'
+import {
+  MODEL_PATTERN,
+  PROVIDERS,
+  PROVIDER_IDS,
+  activeKey,
+  apiKeySource,
+  providerHost,
+  suggestionsFor,
+} from '../lib/llm-settings'
 import type { LLMSettings, LLMProviderId, ProvidersCatalog } from '../types'
 
 interface Props {
@@ -11,15 +19,37 @@ interface Props {
   onSave: (next: LLMSettings) => void
 }
 
+const KEY_SOURCE_LABELS = {
+  browser: 'ключ в браузере',
+  server: 'ключ на сервере',
+  missing: 'ключ не задан',
+  unknown: 'проверяем ключ',
+} as const
+
+function modelCountLabel(count: number): string {
+  const tail = count % 100
+  const last = count % 10
+  if (last === 1 && tail !== 11) return `${count} модель`
+  if (last >= 2 && last <= 4 && (tail < 12 || tail > 14)) return `${count} модели`
+  return `${count} моделей`
+}
+
 export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<LLMSettings>(value)
   const [reveal, setReveal] = useState(false)
+  const [modelQuery, setModelQuery] = useState('')
+  const [manualModel, setManualModel] = useState(false)
 
   useEffect(() => {
     if (open) {
       setDraft(value)
       setReveal(false)
+      setModelQuery('')
+      const known = suggestionsFor(value.provider, catalog)
+      setManualModel(Boolean(value.model.trim()) && !known.includes(value.model.trim()))
     }
+    // catalog намеренно не в зависимостях: его загрузка не должна сбрасывать черновик.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, value])
 
   useEffect(() => {
@@ -35,16 +65,45 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
   const meta = PROVIDERS[provider]
   const serverInfo = catalog?.providers.find((item) => item.id === provider)
   const suggestions = useMemo(() => suggestionsFor(provider, catalog), [provider, catalog])
+  const filteredModels = useMemo(() => {
+    const query = modelQuery.trim().toLowerCase()
+    if (!query) return suggestions
+    return suggestions.filter((model) => model.toLowerCase().includes(query))
+  }, [modelQuery, suggestions])
   const modelValid = MODEL_PATTERN.test(draft.model.trim())
   const keyPresent = activeKey(draft).length > 0
+  const keySource = apiKeySource(provider, draft, catalog)
+  const selectedIsDefault = draft.model.trim() === meta.defaultModel.trim()
+  const manualCandidate = modelQuery.trim()
 
   if (!open) return null
 
-  const changeProvider = (next: LLMProviderId) =>
+  const changeProvider = (next: LLMProviderId) => {
     setDraft((current) => ({ ...current, provider: next, model: PROVIDERS[next].defaultModel }))
+    setModelQuery('')
+    setManualModel(false)
+  }
 
   const setKey = (key: string) =>
     setDraft((current) => ({ ...current, keys: { ...current.keys, [current.provider]: key } }))
+
+  const chooseModel = (model: string) => {
+    setDraft((current) => ({ ...current, model }))
+    setModelQuery('')
+    setManualModel(false)
+  }
+
+  const toggleManualModel = () => {
+    if (!manualModel) {
+      setManualModel(true)
+      setModelQuery('')
+      return
+    }
+    setManualModel(false)
+    if (!suggestions.includes(draft.model.trim())) {
+      setDraft((current) => ({ ...current, model: meta.defaultModel }))
+    }
+  }
 
   return (
     <div
@@ -77,44 +136,131 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         )}
 
         <p className="dialog__intro">
-          Провайдер и модель используются Агентом 1 при разборе запроса. Ключ хранится только в этом браузере и
-          приходит на сервер вместе с запросом — в файлы сессий и логи он не попадает.
+          Выбери провайдера карточкой, затем модель из каталога CAD. Сначала ключ берётся из localStorage этого браузера;
+          если поле пустое — сервер использует свой env-ключ. В файлы сессий и логи ключ не попадает.
         </p>
 
-        <span className="dialog__label">провайдер · каталог совместим с CAD</span>
-        <div className="provider-switch" role="group" aria-label="Провайдер LLM">
-          {PROVIDER_IDS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              className={provider === id ? 'provider-option provider-option--active' : 'provider-option'}
-              aria-pressed={provider === id}
-              onClick={() => changeProvider(id)}
-            >
-              {PROVIDERS[id].label}
-              {(draft.keys[id] ?? '').trim() && <span className="provider-option__dot" aria-label="ключ сохранён" />}
-            </button>
-          ))}
+        <span className="dialog__label">провайдер · каталог CAD</span>
+        <div className="provider-grid" role="group" aria-label="Провайдер LLM">
+          {PROVIDER_IDS.map((id) => {
+            const source = apiKeySource(id, draft, catalog)
+            const modelCount = suggestionsFor(id, catalog).length
+            return (
+              <button
+                key={id}
+                type="button"
+                className={provider === id ? 'provider-card provider-card--active' : 'provider-card'}
+                aria-pressed={provider === id}
+                onClick={() => changeProvider(id)}
+              >
+                <span className="provider-card__top">
+                  <span className="provider-card__name">{PROVIDERS[id].label}</span>
+                  <span className="provider-card__check" aria-hidden>
+                    ✓
+                  </span>
+                </span>
+                <span className="provider-card__url">{providerHost(id)}</span>
+                <span className={`provider-card__status provider-card__status--${source}`}>
+                  <span className="dot" aria-hidden />
+                  {KEY_SOURCE_LABELS[source]}
+                </span>
+                <span className="provider-card__count">{modelCountLabel(modelCount)}</span>
+              </button>
+            )
+          })}
         </div>
 
-        <label className="dialog__label" htmlFor="llm-model">
-          модель · можно ввести вручную
-        </label>
-        <input
-          id="llm-model"
-          className="dialog__input"
-          list="llm-model-suggestions"
-          value={draft.model}
-          spellCheck={false}
-          onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
-          placeholder={`например, ${meta.defaultModel}`}
-        />
-        <datalist id="llm-model-suggestions">
-          {suggestions.map((model) => (
-            <option key={model} value={model} />
-          ))}
-        </datalist>
-        {!modelValid && <p className="dialog__error">Некорректное имя модели: латиница, цифры и символы . / : - _</p>}
+        <div className="model-picker">
+          <span className="dialog__label">модель · {meta.label}</span>
+          <div className="model-picker__head">
+            <div className="model-picker__selected">
+              <span className="model-picker__name">{draft.model.trim() || 'модель не выбрана'}</span>
+              <span className="model-picker__meta">
+                {selectedIsDefault && <span className="model-picker__badge">по умолчанию</span>}
+                <span>{modelCountLabel(suggestions.length)} в каталоге CAD</span>
+                <span>·</span>
+                <span className={`model-picker__source model-picker__source--${keySource}`}>
+                  {KEY_SOURCE_LABELS[keySource]}
+                </span>
+              </span>
+            </div>
+            <button type="button" className="btn btn--ghost btn--small" onClick={toggleManualModel}>
+              {manualModel ? 'выбрать из списка' : 'ввести вручную'}
+            </button>
+          </div>
+
+          {manualModel ? (
+            <div className="model-picker__manual">
+              <input
+                id="llm-model"
+                className="dialog__input"
+                list="llm-model-suggestions"
+                value={draft.model}
+                spellCheck={false}
+                autoFocus
+                onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
+                placeholder={`например, ${meta.defaultModel}`}
+              />
+              <datalist id="llm-model-suggestions">
+                {suggestions.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+              <p className="dialog__hint">
+                Имя модели уйдёт провайдеру как есть. Разрешены латиница, цифры и символы . / : - _
+              </p>
+            </div>
+          ) : (
+            <>
+              <input
+                className="dialog__input model-picker__search"
+                value={modelQuery}
+                spellCheck={false}
+                aria-label={`Поиск модели ${meta.label}`}
+                placeholder="Найти модель: grok, claude, gemini…"
+                onChange={(event) => setModelQuery(event.target.value)}
+              />
+              <div className="model-list" role="group" aria-label={`Модели ${meta.label}`}>
+                {filteredModels.map((model) => {
+                  const selected = model === draft.model.trim()
+                  return (
+                    <button
+                      key={model}
+                      type="button"
+                      className={selected ? 'model-option model-option--active' : 'model-option'}
+                      aria-pressed={selected}
+                      onClick={() => chooseModel(model)}
+                    >
+                      <span className="model-option__name">{model}</span>
+                      {model === meta.defaultModel && <span className="model-option__tag">по умолчанию</span>}
+                      <span className="model-option__check" aria-hidden>
+                        {selected ? '✓' : ''}
+                      </span>
+                    </button>
+                  )
+                })}
+                {filteredModels.length === 0 && (
+                  <div className="model-empty">
+                    <p>В каталоге нет совпадений.</p>
+                    {manualCandidate && MODEL_PATTERN.test(manualCandidate) && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        onClick={() => {
+                          chooseModel(manualCandidate)
+                          setManualModel(true)
+                        }}
+                      >
+                        Использовать «{manualCandidate.slice(0, 48)}» вручную
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+          {!modelValid && <p className="dialog__error">Некорректное имя модели: латиница, цифры и символы . / : - _</p>}
+        </div>
 
         <label className="dialog__label" htmlFor="llm-api-key">
           api-ключ · {meta.envKey}
@@ -146,8 +292,8 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         <p className="dialog__hint">
           {meta.baseUrl}
           {serverInfo?.env_key_configured
-            ? ` · на сервере задан ${meta.envKey}, ключ в браузере не обязателен`
-            : ` · серверного ${meta.envKey} нет, для live-режима нужен ключ здесь`}
+            ? ` · на сервере задан ${meta.envKey}: если поле пустое, ключ возьмётся оттуда`
+            : ` · серверного ${meta.envKey} нет: для live-режима нужен ключ здесь`}
         </p>
 
         <div className="key-warning">

@@ -463,7 +463,7 @@ def test_health_reports_memory_layer(client):
         "assets_and_superpowers",
     ]
     assert health["profile_state_path"].endswith("user_profile.json")
-    assert health["agent5_timeout_seconds"] * 2 <= 180
+    assert health["llm_timeout_seconds"] == health["agent5_timeout_seconds"] == 170
 
 
 def test_agent5_prompt_contains_all_signal_sources(client):

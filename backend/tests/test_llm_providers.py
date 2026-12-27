@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -79,6 +80,28 @@ def test_provider_catalog_has_no_secrets(client, monkeypatch):
     assert body["defaults"] == {"provider": "hydra", "model": "grok-4.7"}
 
 
+def test_provider_models_match_cad_catalog(client):
+    """Каталог моделей синхронизирован с CAD (llm_parser.PROVIDERS_CATALOG)."""
+    body = client.get("/api/llm/providers").json()
+    by_id = {item["id"]: item for item in body["providers"]}
+
+    hydra = by_id["hydra"]
+    assert hydra["default_model"] == hydra["models"][0] == "grok-4.7"
+    assert len(hydra["models"]) == 33
+    assert {"gpt-6-astra", "claude-opus-5.5", "gemini-3.8-flash", "pro/deepseek-v4.1-flash-1017"} <= set(
+        hydra["models"]
+    )
+
+    openrouter = by_id["openrouter"]
+    assert openrouter["default_model"] == openrouter["models"][0] == "nvidia/nemotron-3.5-super-vl:free"
+    assert len(openrouter["models"]) == 7
+    assert "stepfun/step-3.5-flash:free" in openrouter["models"]
+
+    routerai = by_id["routerai"]
+    assert routerai["default_model"] == routerai["models"][0] == "x-ai/grok-4.7"
+    assert len(routerai["models"]) == 4
+
+
 def test_live_call_uses_request_key_and_does_not_persist_it(client, monkeypatch, captured):
     response = _live_start(client, monkeypatch)
     assert response.status_code == 200, response.text
@@ -102,6 +125,50 @@ def test_live_call_uses_request_key_and_does_not_persist_it(client, monkeypatch,
     assert "session_created" in raw
 
 
+def test_llm_timeout_budget_is_170_for_request(client, monkeypatch, captured):
+    """Middleware даёт LLM-вызову 170 секунд ожидания на HTTP-запрос."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.delenv("HYDRA_API_KEY", raising=False)
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": LIVE_KEY}},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["timeout"] == pytest.approx(170, abs=1.0)
+
+
+def test_llm_timeout_budget_clamps_sequential_calls():
+    """Второй вызов внутри запроса получает остаток бюджета, а не новые 170 секунд."""
+    token = llm_client.start_llm_timeout_budget(0.2)
+    try:
+        assert llm_client.remaining_llm_timeout(170) <= 0.2
+        time.sleep(0.25)
+        assert llm_client.remaining_llm_timeout(170) == 0
+    finally:
+        llm_client.reset_llm_timeout_budget(token)
+    assert llm_client.remaining_llm_timeout(170) == 170
+
+
+def test_exhausted_llm_budget_reports_clear_error():
+    """Когда 170 секунд на запрос исчерпаны, пользователь видит причину, а не 504."""
+    from backend.app.schemas import LLMSettings
+
+    token = llm_client.start_llm_timeout_budget(0)
+    try:
+        with pytest.raises(llm_client.LLMProviderError) as exc:
+            llm_client._call_real_llm(  # noqa: SLF001 — проверяем границу бюджета без сети
+                "system",
+                "user",
+                {},
+                LLMSettings(provider="hydra", model="grok-4.7", api_key="test-key"),
+            )
+    finally:
+        llm_client.reset_llm_timeout_budget(token)
+
+    assert "исчерпан общий лимит ожидания 170 секунд" in str(exc.value)
+    assert any("170" in line for line in exc.value.diagnostics)
+
+
 def test_env_key_is_used_as_fallback(client, monkeypatch, captured):
     monkeypatch.setenv("USE_MOCK_LLM", "false")
     monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key$$")
@@ -111,6 +178,31 @@ def test_env_key_is_used_as_fallback(client, monkeypatch, captured):
     )
     assert response.status_code == 200, response.text
     # суффикс $$ из contextual-chatbot срезается, как в CAD clean_provider_key
+    assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
+
+
+def test_request_key_wins_over_env_key(client, monkeypatch, captured):
+    """Ключ из localStorage (в запросе) приоритетнее env-ключа Vercel."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key")
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": LIVE_KEY}},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["headers"]["Authorization"] == f"Bearer {LIVE_KEY}"
+    assert "env-hydra-key" not in captured[0]["headers"]["Authorization"]
+
+
+def test_whitespace_request_key_falls_back_to_env_key(client, monkeypatch, captured):
+    """Пробелы в поле ключа браузера — это «ключа нет», а не ключ из пробелов."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key")
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": "   "}},
+    )
+    assert response.status_code == 200, response.text
     assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
 
 

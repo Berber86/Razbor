@@ -223,8 +223,8 @@ def llm_providers() -> dict:
         "mock_mode": config.use_mock_llm(),
         "model_pattern": providers.MODEL_RE.pattern,
         "notes": [
-            "Ключ хранится только в localStorage браузера и приходит вместе с запросом.",
-            "Серверный env-ключ используется, если в браузере ключ пустой.",
+            "Сначала ключ берётся из localStorage браузера и приходит вместе с запросом.",
+            "Если в браузере ключ пустой, используется env-ключ сервера (Vercel).",
         ],
     }
 
