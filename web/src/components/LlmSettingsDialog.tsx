@@ -77,8 +77,8 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         )}
 
         <p className="dialog__intro">
-          Провайдер и модель используются Агентом 1 при разборе запроса. Ключ хранится только в этом браузере и
-          приходит на сервер вместе с запросом — в файлы сессий и логи он не попадает.
+          Провайдер и модель используются Агентом 1 при разборе запроса. Сначала ключ берётся из localStorage
+          этого браузера; если поле пустое — сервер использует свой env-ключ. В файлы сессий и логи ключ не попадает.
         </p>
 
         <span className="dialog__label">провайдер · каталог совместим с CAD</span>
@@ -146,8 +146,8 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         <p className="dialog__hint">
           {meta.baseUrl}
           {serverInfo?.env_key_configured
-            ? ` · на сервере задан ${meta.envKey}, ключ в браузере не обязателен`
-            : ` · серверного ${meta.envKey} нет, для live-режима нужен ключ здесь`}
+            ? ` · на сервере задан ${meta.envKey}: если поле пустое, ключ возьмётся оттуда`
+            : ` · серверного ${meta.envKey} нет: для live-режима нужен ключ здесь`}
         </p>
 
         <div className="key-warning">

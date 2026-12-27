@@ -3,7 +3,8 @@ import type { LLMProviderId, LLMRequestSettings, LLMSettings, ProviderInfo, Prov
 /**
  * Настройки LLM по образцу SEXTANT:
  *  · провайдер и модель выбираются в окне настроек;
- *  · ключи по провайдерам лежат в localStorage этого браузера;
+ *  · ключи по провайдерам лежат в localStorage этого браузера — это первый источник;
+ *  · пустой ключ не блокирует запрос: бэкенд возьмёт env-ключ провайдера (Vercel);
  *  · на бэкенд ключ уходит только вместе с LLM-запросом и никогда не сохраняется на диске.
  *
  * Каталог ниже — офлайн-зеркало backend/app/services/providers.py (он же источник
@@ -115,7 +116,10 @@ export function hasAnyKey(settings: LLMSettings): boolean {
   return PROVIDER_IDS.some((id) => (settings.keys[id] ?? '').trim().length > 0)
 }
 
-/** Payload для бэкенда: ключ только активного провайдера, только на время вызова. */
+/**
+ * Payload для бэкенда: ключ только активного провайдера, только на время вызова.
+ * Пустая строка — валидный сигнал «в localStorage ключа нет, бери env на сервере».
+ */
 export function toRequestSettings(settings: LLMSettings): LLMRequestSettings {
   return {
     provider: settings.provider,

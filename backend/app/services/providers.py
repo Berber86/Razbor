@@ -37,13 +37,13 @@ class InvalidModel(ProviderConfigError):
 class MissingApiKey(ProviderConfigError):
     def __init__(self, provider: "ProviderSpec"):
         super().__init__(
-            f"Для {provider.label} нужен API-ключ. Открой настройки LLM в шапке и сохрани ключ "
-            f"(он останется в localStorage браузера) или задай {provider.env_key} в .env на сервере."
+            f"Для {provider.label} нужен API-ключ. Сохрани его в настройках LLM в шапке "
+            f"(localStorage браузера) или задай {provider.env_key} в env на сервере (Vercel)."
         )
         self.diagnostics = [
             f"Провайдер: {provider.label} ({provider.id})",
             f"Ожидаемый env-ключ: {provider.env_key}",
-            "Ключ не найден ни в запросе, ни в окружении сервера.",
+            "Ключ не найден ни в localStorage/запросе, ни в env сервера.",
         ]
 
 
@@ -144,6 +144,12 @@ def resolve_model(provider: ProviderSpec, model: str | None) -> str:
 
 
 def resolve_api_key(provider: ProviderSpec, provided: str | None) -> str:
+    """Приоритет: ключ из localStorage (пришёл в запросе) → env-ключ сервера.
+
+    Пустая строка/пробелы означают «в браузере ключа нет», и тогда используется
+    переменная окружения провайдера (на Vercel — Project Settings → Environment
+    Variables). Ключ из запроса никогда не сохраняется на диске.
+    """
     key = clean_provider_key(provider.id, provided)
     if not key:
         key = clean_provider_key(provider.id, os.getenv(provider.env_key, ""))

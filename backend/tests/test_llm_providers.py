@@ -114,6 +114,31 @@ def test_env_key_is_used_as_fallback(client, monkeypatch, captured):
     assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
 
 
+def test_request_key_wins_over_env_key(client, monkeypatch, captured):
+    """Ключ из localStorage (в запросе) приоритетнее env-ключа Vercel."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key")
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": LIVE_KEY}},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["headers"]["Authorization"] == f"Bearer {LIVE_KEY}"
+    assert "env-hydra-key" not in captured[0]["headers"]["Authorization"]
+
+
+def test_whitespace_request_key_falls_back_to_env_key(client, monkeypatch, captured):
+    """Пробелы в поле ключа браузера — это «ключа нет», а не ключ из пробелов."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key")
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": "   "}},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
+
+
 def test_openrouter_headers_and_model(client, monkeypatch, captured):
     monkeypatch.setenv("USE_MOCK_LLM", "false")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-key-123")
