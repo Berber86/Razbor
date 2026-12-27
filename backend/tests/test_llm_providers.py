@@ -79,6 +79,28 @@ def test_provider_catalog_has_no_secrets(client, monkeypatch):
     assert body["defaults"] == {"provider": "hydra", "model": "grok-4.7"}
 
 
+def test_provider_models_match_cad_catalog(client):
+    """Каталог моделей синхронизирован с CAD (llm_parser.PROVIDERS_CATALOG)."""
+    body = client.get("/api/llm/providers").json()
+    by_id = {item["id"]: item for item in body["providers"]}
+
+    hydra = by_id["hydra"]
+    assert hydra["default_model"] == hydra["models"][0] == "grok-4.7"
+    assert len(hydra["models"]) == 33
+    assert {"gpt-6-astra", "claude-opus-5.5", "gemini-3.8-flash", "pro/deepseek-v4.1-flash-1017"} <= set(
+        hydra["models"]
+    )
+
+    openrouter = by_id["openrouter"]
+    assert openrouter["default_model"] == openrouter["models"][0] == "nvidia/nemotron-3.5-super-vl:free"
+    assert len(openrouter["models"]) == 7
+    assert "stepfun/step-3.5-flash:free" in openrouter["models"]
+
+    routerai = by_id["routerai"]
+    assert routerai["default_model"] == routerai["models"][0] == "x-ai/grok-4.7"
+    assert len(routerai["models"]) == 4
+
+
 def test_live_call_uses_request_key_and_does_not_persist_it(client, monkeypatch, captured):
     response = _live_start(client, monkeypatch)
     assert response.status_code == 200, response.text

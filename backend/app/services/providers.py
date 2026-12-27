@@ -68,7 +68,8 @@ class ProviderSpec:
         }
 
 
-# Модели синхронизированы с каталогом CAD / SEXTANT; ручной ввод тоже разрешён.
+# Модели синхронизированы с актуальным каталогом CAD (llm_parser.PROVIDERS_CATALOG);
+# ручной ввод тоже разрешён.
 PROVIDERS: dict[str, ProviderSpec] = {
     "hydra": ProviderSpec(
         id="hydra",
@@ -77,22 +78,28 @@ PROVIDERS: dict[str, ProviderSpec] = {
         default_model="grok-4.7",
         env_key="HYDRA_API_KEY",
         models=(
-            "grok-4.7", "gpt-6-luna", "claude-haiku-5.5", "minimax-m3.1-flash",
-            "pro/glm-5.3-flash", "gpt-5.6-luna", "pro/deepseek-v4.1-flash-1017",
-            "gpt-5.4-nano", "cheap/gpt-6.1-terra", "gemini-3.1-flash-lite", "gpt-5-mini",
-            "gpt-5.1", "claude-sonnet-5", "claude-sonnet-5.5", "gemini-3.1-pro",
-            "gpt-5.4", "gpt-5.5",
+            "grok-4.7", "gpt-6-luna", "claude-haiku-5.5",
+            "minimax-m3.1-flash", "pro/glm-5.3-flash", "gpt-5.6-luna",
+            "pro/deepseek-v4.1-flash-1017", "gpt-5.4-nano", "cheap/gpt-6.1-terra",
+            "gemini-3.1-flash-lite", "gpt-5-mini", "gemini-3.5-flash-lite",
+            "cheap/gpt-6.1-sol", "gemini-3-flash", "gemini-3.8-flash",
+            "gpt-5.4-mini", "gpt-6.1-terra", "gpt-5.1",
+            "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol",
+            "claude-sonnet-5", "claude-sonnet-5.5", "gemini-3.1-pro",
+            "gpt-5.6-terra", "gpt-5.2", "gpt-5.3-codex",
+            "gpt-5.4", "claude-opus-5.5", "gpt-5.5",
+            "gpt-5.6-sol", "gpt-6.2-astra", "gpt-6-astra",
         ),
     ),
     "openrouter": ProviderSpec(
         id="openrouter",
         label="OpenRouter",
         base_url="https://openrouter.ai/api/v1",
-        default_model="stepfun/step-3.5-flash:free",
+        default_model="nvidia/nemotron-3.5-super-vl:free",
         env_key="OPENROUTER_API_KEY",
         models=(
-            "stepfun/step-3.5-flash:free", "nvidia/nemotron-3.5-super-vl:free",
-            "nvidia/nemotron-3-super-120b-a12b:free", "nvidia/nemotron-3-nano-30b-a3b:free",
+            "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3-super-120b-a12b:free",
+            "nvidia/nemotron-3-nano-30b-a3b:free", "stepfun/step-3.5-flash:free",
             "z-ai/glm-4.5-air:free", "arcee-ai/trinity-large-preview:free",
             "mistralai/devstral-2512:free",
         ),

@@ -8,7 +8,7 @@ import { ResetDialog } from './components/ResetDialog'
 import {
   DEFAULT_SETTINGS,
   PROVIDERS,
-  activeKey,
+  apiKeySource,
   loadSettings,
   saveSettings,
   toRequestSettings,
@@ -692,8 +692,16 @@ export default function App() {
     step === 'dossier'
 
   const providerMeta = PROVIDERS[settings.provider]
-  const envConfigured = catalog?.providers.find((item) => item.id === settings.provider)?.env_key_configured
-  const keyReady = activeKey(settings).length > 0 || Boolean(envConfigured)
+  const keySource = apiKeySource(settings.provider, settings, catalog)
+  const keyReady = keySource === 'browser' || keySource === 'server'
+  const keySourceLabel =
+    keySource === 'browser'
+      ? 'ключ в браузере'
+      : keySource === 'server'
+        ? 'ключ на сервере'
+        : keySource === 'unknown'
+          ? 'проверяем ключ'
+          : 'ключа нет'
   const serverMock = health?.llm_mode === 'mock'
 
   const currentSwarm = answer?.hypotheses_swarm ?? swarm?.hypotheses_swarm ?? session?.hypotheses_swarm ?? []
@@ -1051,8 +1059,7 @@ export default function App() {
           <span className="dot" /> {health ? `режим ${health.llm_mode}` : 'нет данных'}
         </span>
         <span className="statusbar__item statusbar__llm">
-          llm {providerMeta.label} / {settings.model} ·{' '}
-          {activeKey(settings) ? 'ключ в браузере' : envConfigured ? 'ключ на сервере' : 'ключа нет'}
+          llm {providerMeta.label} / {settings.model} · {keySourceLabel}
         </span>
         <span className="statusbar__item statusbar__swarm">
           {step === 'dossier'
