@@ -10,13 +10,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.app import config  # noqa: E402
+from backend.app import config, store  # noqa: E402
 from backend.app.main import app  # noqa: E402
 
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    """Изолирует логи сессий и профиль во временной папке и жёстко фиксирует режим мок-LLM.
+def _client(tmp_path, monkeypatch, headers: dict[str, str] | None):
+    """Изолирует логи сессий и профиль во временной папке и фиксирует режим мок-LLM.
 
     Профиль стал изменяемым (Итерация 4): тесты не должны трогать data/user_profile.json,
     иначе «Рентген профиля» и Агент 5 меняли бы репозиторий.
@@ -30,11 +29,36 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("USE_MOCK_LLM", "true")
     fresh_profile_state = tmp_path / "user_profile_fresh.json"
     monkeypatch.delenv("RAZBOR_FRESH_PROFILE_STATE_PATH", raising=False)
-    with TestClient(app) as test_client:
+    with TestClient(app, headers=headers) as test_client:
         test_client.sessions_dir = sessions_dir  # type: ignore[attr-defined]
         test_client.profile_state = profile_state  # type: ignore[attr-defined]
         test_client.fresh_profile_state = fresh_profile_state  # type: ignore[attr-defined]
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def _demo_profile_for_direct_store():
+    """Прямые вызовы store.load_profile() в тестах видят насыщенный демо-профиль.
+
+    API-запросы всё равно проходят через middleware и получают режим из заголовка;
+    продуктовый дефолт fresh проверяется отдельным plain_client.
+    """
+    token = store.use_profile_mode("demo")
+    yield
+    store.reset_profile_mode(token)
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    # Большинство сценариев исторически проверяют насыщенный тестовый профиль:
+    # демо-режим остаётся внутренним инструментом тестов, продукт по умолчанию — fresh.
+    yield from _client(tmp_path, monkeypatch, {"X-Razbor-Profile-Mode": "demo"})
+
+
+@pytest.fixture()
+def plain_client(tmp_path, monkeypatch):
+    """Клиент без заголовка режима: проверяет продуктовый дефолт (fresh)."""
+    yield from _client(tmp_path, monkeypatch, None)
 
 
 CAREER_QUERY = (

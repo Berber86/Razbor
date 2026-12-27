@@ -22,10 +22,27 @@ def _layers(view: dict) -> dict[str, int]:
     return {layer: len(view[layer]) for layer in LAYERS}
 
 
-def test_default_mode_is_demo_with_seed_facts(client):
-    health = client.get("/api/health").json()
+def test_default_mode_is_fresh_with_empty_memory(plain_client):
+    """Продуктовый дефолт — личная пустая память, без демо-фактов и заголовка режима."""
+    health = plain_client.get("/api/health").json()
+    assert health["profile_mode"] == "fresh"
+    view = plain_client.get("/api/profile").json()
+    assert view["mode"] == "fresh"
+    assert view["user_id"].startswith("u_new_")
+    assert _layers(view) == {
+        "traits_and_cognitive": 0,
+        "life_nuances": 0,
+        "contradictions_and_defenses": 0,
+        "blind_spots": 0,
+        "assets_and_superpowers": 0,
+    }
+
+
+def test_demo_mode_header_has_seed_facts(client):
+    """Демо-профиль остаётся внутренним тестовым режимом и доступен только явным заголовком."""
+    health = client.get("/api/health", headers=DEMO).json()
     assert health["profile_mode"] == "demo"
-    view = client.get("/api/profile").json()
+    view = client.get("/api/profile", headers=DEMO).json()
     assert view["mode"] == "demo"
     assert view["user_id"] == "u_test_001"
     counts = _layers(view)
@@ -70,10 +87,10 @@ def test_health_reports_both_modes(client):
     assert health["profile_modes"]["demo"]["traits_count"] > 0
 
 
-def test_unknown_mode_header_falls_back_to_demo(client):
+def test_unknown_mode_header_falls_back_to_fresh(client):
     view = client.get("/api/profile", headers={"X-Razbor-Profile-Mode": "banana"}).json()
-    assert view["mode"] == "demo"
-    assert view["user_id"] == "u_test_001"
+    assert view["mode"] == "fresh"
+    assert view["user_id"].startswith("u_new_")
 
 
 def test_start_session_uses_fresh_profile(client):

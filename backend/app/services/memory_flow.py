@@ -765,6 +765,9 @@ def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[Pro
             )
         elif "expires_at" in payload.model_fields_set:
             item.expires_at = payload.expires_at
+        elif "category" in fields:
+            # Смена категории без явного TTL пересчитывает срок по правилам новой категории.
+            item.expires_at = profile_engine.compute_expires(item.category, now=now)
         if payload.verified_by_user is not None:
             item.verified_by_user = payload.verified_by_user
         elif payload.extend_ttl:

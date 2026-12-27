@@ -73,11 +73,11 @@ def test_provider_catalog_has_no_secrets(client, monkeypatch):
     assert ids == ["hydra", "openrouter", "routerai"]
     hydra = next(item for item in body["providers"] if item["id"] == "hydra")
     assert hydra["base_url"].startswith("https://")
-    assert hydra["default_model"] == "grok-4.7"
+    assert hydra["default_model"] == "pro/glm-5.3-flash"
     assert hydra["env_key_configured"] is True
     assert hydra["models"]
     assert "env-secret-value" not in response.text
-    assert body["defaults"] == {"provider": "hydra", "model": "grok-4.7"}
+    assert body["defaults"] == {"provider": "hydra", "model": "pro/glm-5.3-flash"}
 
 
 def test_provider_models_match_cad_catalog(client):
@@ -86,7 +86,8 @@ def test_provider_models_match_cad_catalog(client):
     by_id = {item["id"]: item for item in body["providers"]}
 
     hydra = by_id["hydra"]
-    assert hydra["default_model"] == hydra["models"][0] == "grok-4.7"
+    assert hydra["default_model"] == "pro/glm-5.3-flash"
+    assert hydra["models"][0] == "grok-4.7"
     assert len(hydra["models"]) == 33
     assert {"gpt-6-astra", "claude-opus-5.5", "gemini-3.8-flash", "pro/deepseek-v4.1-flash-1017"} <= set(
         hydra["models"]
@@ -179,6 +180,8 @@ def test_env_key_is_used_as_fallback(client, monkeypatch, captured):
     assert response.status_code == 200, response.text
     # суффикс $$ из contextual-chatbot срезается, как в CAD clean_provider_key
     assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
+    # без ключа браузера серверный профиль фиксирован: Гидра + pro/glm-5.3-flash
+    assert captured[0]["payload"]["model"] == "pro/glm-5.3-flash"
 
 
 def test_request_key_wins_over_env_key(client, monkeypatch, captured):
@@ -204,6 +207,26 @@ def test_whitespace_request_key_falls_back_to_env_key(client, monkeypatch, captu
     )
     assert response.status_code == 200, response.text
     assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
+    assert captured[0]["payload"]["model"] == "pro/glm-5.3-flash"
+
+
+def test_server_key_ignores_selected_provider_and_locks_hydra_glm(client, monkeypatch, captured):
+    """Серверный ключ не уходит чужому провайдеру: пустой ключ браузера → Гидра + glm."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.setenv("HYDRA_API_KEY", "env-hydra-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-env-key")
+    response = client.post(
+        "/api/session/start",
+        json={
+            "query": CAREER_QUERY,
+            "llm": {"provider": "openrouter", "model": "stepfun/step-3.5-flash:free", "api_key": ""},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["url"].startswith("https://api.hydraai.ru/v1")
+    assert captured[0]["payload"]["model"] == "pro/glm-5.3-flash"
+    assert captured[0]["headers"]["Authorization"] == "Bearer env-hydra-key"
+    assert "or-env-key" not in captured[0]["headers"]["Authorization"]
 
 
 def test_openrouter_headers_and_model(client, monkeypatch, captured):
@@ -213,11 +236,12 @@ def test_openrouter_headers_and_model(client, monkeypatch, captured):
         "/api/session/start",
         json={
             "query": CAREER_QUERY,
-            "llm": {"provider": "openrouter", "model": "stepfun/step-3.5-flash:free", "api_key": ""},
+            "llm": {"provider": "openrouter", "model": "stepfun/step-3.5-flash:free", "api_key": "or-browser-key"},
         },
     )
     assert response.status_code == 200, response.text
     headers = captured[0]["headers"]
+    assert headers["Authorization"] == "Bearer or-browser-key"
     assert headers["X-Title"] == "RAZBOR"
     assert "HTTP-Referer" in headers
     assert captured[0]["url"].startswith("https://openrouter.ai/api/v1")

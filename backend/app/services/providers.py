@@ -75,7 +75,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         id="hydra",
         label="Hydra AI",
         base_url="https://api.hydraai.ru/v1",
-        default_model="grok-4.7",
+        default_model="pro/glm-5.3-flash",
         env_key="HYDRA_API_KEY",
         models=(
             "grok-4.7", "gpt-6-luna", "claude-haiku-5.5",
@@ -118,6 +118,10 @@ PROVIDERS: dict[str, ProviderSpec] = {
 }
 
 DEFAULT_PROVIDER = "hydra"
+# Если в браузере ключа нет, запрос всегда идёт на серверный ключ Гидры
+# с этой моделью — независимо от того, что выбрано в настройках.
+SERVER_FALLBACK_PROVIDER = "hydra"
+SERVER_FALLBACK_MODEL = "pro/glm-5.3-flash"
 
 
 def catalog() -> list[dict]:

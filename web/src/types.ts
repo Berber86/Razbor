@@ -572,7 +572,7 @@ export interface CalibratePayload {
 }
 
 
-/** ── Итерация 4: память, TTL и «Рентген профиля» ── */
+/** ── Итерация 4: память, TTL и «Память» ── */
 export type ProfileMode = 'demo' | 'fresh'
 
 export type MemoryLayer =

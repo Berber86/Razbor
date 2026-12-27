@@ -61,7 +61,8 @@ async def llm_timeout_budget_middleware(request, call_next):
 async def profile_mode_middleware(request, call_next):
     """Режим памяти приходит заголовком X-Razbor-Profile-Mode и живёт в контексте запроса.
 
-    demo — демонстрационный профиль с тестовыми фактами, fresh — чистый лист нового пользователя.
+    Продуктовый дефолт — fresh (личный профиль пользователя); demo оставлен только для
+    внутренних тестов и обратной совместимости API.
     """
     token = store.use_profile_mode(request.headers.get("x-razbor-profile-mode"))
     try:

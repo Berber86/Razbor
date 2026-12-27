@@ -28,9 +28,9 @@ import type {
 
 const BASE = '/api'
 
-// Режим памяти переключается в шапке и уходит с каждым запросом:
-// demo — демонстрационный профиль с тестовыми фактами, fresh — пустая память нового пользователя.
-let activeProfileMode: ProfileMode = typeof window === 'undefined' ? 'demo' : loadProfileMode()
+// Продуктовый режим — личная память пользователя (fresh). Заголовок остаётся
+// для совместимости API и всегда означает один и тот же профиль.
+let activeProfileMode: ProfileMode = typeof window === 'undefined' ? 'fresh' : loadProfileMode()
 
 export function setProfileMode(mode: ProfileMode): ProfileMode {
   activeProfileMode = saveProfileMode(mode)

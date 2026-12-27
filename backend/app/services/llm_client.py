@@ -206,10 +206,23 @@ def _call_real_llm(
     timeout_seconds: float | None = None,
     max_tokens: int | None = None,
 ) -> RawCall:
-    """Реальный вызов провайдера. Ключ берётся из запроса, иначе из env-фолбэка."""
-    provider = providers.resolve_provider(settings.provider if settings else None)
-    model = providers.resolve_model(provider, settings.model if settings else None)
-    api_key = providers.resolve_api_key(provider, settings.api_key if settings else None)
+    """Реальный вызов провайдера.
+
+    Приоритет ключа: ключ из браузера (localStorage) → env-ключ сервера.
+    Если в браузере ключа нет, серверный профиль фиксирован: Гидра и
+    ``pro/glm-5.3-flash`` — выбор провайдера/модели в настройках в этом случае
+    не применяется, чтобы серверный ключ не уходил чужому провайдеру.
+    """
+    requested = providers.resolve_provider(settings.provider if settings else None)
+    browser_key = providers.clean_provider_key(requested.id, settings.api_key if settings else None)
+    if browser_key:
+        provider = requested
+        model = providers.resolve_model(provider, settings.model if settings else None)
+        api_key = providers.resolve_api_key(provider, browser_key)
+    else:
+        provider = providers.resolve_provider(providers.SERVER_FALLBACK_PROVIDER)
+        model = providers.resolve_model(provider, providers.SERVER_FALLBACK_MODEL)
+        api_key = providers.resolve_api_key(provider, None)
 
     endpoint = f"{provider.base_url.rstrip('/')}/chat/completions"
     headers = {

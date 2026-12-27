@@ -32,13 +32,13 @@ def _default_profile_state() -> Path:
     return PROFILE_PATH
 
 
-# Профиль стал изменяемым (Итерация 4): Агент 5 и «Рентген профиля» пишут именно сюда.
+# Профиль стал изменяемым (Итерация 4): Агент 5 и «Память» пишут именно сюда.
 PROFILE_STATE_PATH = _path_env("RAZBOR_PROFILE_STATE_PATH", _default_profile_state())
 
-# Два режима памяти: демо-профиль (seed с тестовыми фактами) и «чистый лист» нового пользователя.
-# Чистый профиль живёт отдельным файлом, чтобы демо-факты не протекали в реальную память.
-PROFILE_MODES = ("demo", "fresh")
-DEFAULT_PROFILE_MODE = "demo"
+# Продуктовый режим — личная память пользователя. Демо-режим оставлен только для
+# обратной совместимости API и тестов; по умолчанию он никогда не включается.
+PROFILE_MODES = ("fresh", "demo")
+DEFAULT_PROFILE_MODE = "fresh"
 
 
 def fresh_profile_state_path() -> Path:

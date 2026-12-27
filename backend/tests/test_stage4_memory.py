@@ -425,6 +425,44 @@ def test_patch_all_layers(client):
     assert blind_saved["hypothesis"] == "Не про меня"
 
 
+def test_memory_editor_rich_fields(client):
+    """Правки из окна памяти: категория/TTL факта, текст противоречия, домен и уверенность слепой зоны."""
+    nuance = client.patch(
+        "/api/profile/life_nuances/L1",
+        json={"fact": "Резерв вырос до трёх месяцев", "category": "finance"},
+    )
+    assert nuance.status_code == 200, nuance.text
+    fact = {item["id"]: item for item in nuance.json()["profile"]["life_nuances"]}["L1"]
+    assert fact["fact"] == "Резерв вырос до трёх месяцев"
+    assert fact["category"] == "finance"
+    assert fact["is_expired"] is False
+
+    contradiction = client.patch(
+        "/api/profile/contradictions_and_defenses/C1",
+        json={
+            "declared": "Готов начать сразу",
+            "observed_pattern": "Третий год переносит старт",
+            "defense_mechanism": "Ждёт идеального момента",
+            "resistance_level": 0.7,
+        },
+    )
+    assert contradiction.status_code == 200, contradiction.text
+    saved = {item["id"]: item for item in contradiction.json()["profile"]["contradictions_and_defenses"]}["C1"]
+    assert saved["declared"] == "Готов начать сразу"
+    assert saved["observed_pattern"] == "Третий год переносит старт"
+    assert saved["defense_mechanism"] == "Ждёт идеального момента"
+    assert saved["resistance_level"] == pytest.approx(0.7)
+
+    blind = client.patch(
+        "/api/profile/blind_spots/B1",
+        json={"domain": "деньги", "hypothesis": "Боится потерять стабильность", "confidence": 0.65},
+    )
+    assert blind.status_code == 200, blind.text
+    blind_saved = {item["id"]: item for item in blind.json()["profile"]["blind_spots"]}["B1"]
+    assert blind_saved["domain"] == "деньги"
+    assert blind_saved["confidence"] == pytest.approx(0.65)
+
+
 def test_delete_from_any_layer_and_tombstone(client):
     for layer, item_id in (
         ("traits_and_cognitive", "T5"),
