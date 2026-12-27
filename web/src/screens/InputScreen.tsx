@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Health } from '../types'
+import type { Health, ProfileView } from '../types'
 
 const EXAMPLES = [
   'Хочу уйти из найма и делать свой продукт, но третий год не могу начать.',
@@ -11,13 +11,14 @@ const MIN_LENGTH = 8
 
 interface Props {
   health: Health | null
+  profile: ProfileView
   busy: boolean
   initialQuery: string
   onOpenProfile: () => void
   onSubmit: (query: string) => void
 }
 
-export function InputScreen({ health, busy, initialQuery, onOpenProfile, onSubmit }: Props) {
+export function InputScreen({ health, profile, busy, initialQuery, onOpenProfile, onSubmit }: Props) {
   const [value, setValue] = useState(initialQuery)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -28,12 +29,12 @@ export function InputScreen({ health, busy, initialQuery, onOpenProfile, onSubmi
   const trimmed = value.trim()
   const ready = trimmed.length >= MIN_LENGTH
 
-  const memoryState = health?.profile_modes?.fresh
-  const traits = memoryState?.traits_count ?? 0
-  const facts = memoryState?.current_facts_count ?? 0
-  const blindSpots = memoryState?.blind_spots_count ?? 0
-  const assets = memoryState?.assets_count ?? 0
-  const memoryItems = traits + facts + blindSpots + assets
+  const traits = profile.traits_and_cognitive.length
+  const facts = profile.life_nuances.filter((item) => !item.is_expired).length
+  const contradictions = profile.contradictions_and_defenses.length
+  const blindSpots = profile.blind_spots.length
+  const assets = profile.assets_and_superpowers.length
+  const memoryItems = traits + facts + contradictions + blindSpots + assets
 
   const submit = () => {
     if (!ready || busy) return
@@ -67,6 +68,7 @@ export function InputScreen({ health, busy, initialQuery, onOpenProfile, onSubmi
         <div className="memory-card__counts" aria-label="состав памяти">
           <span><b>{facts}</b> фактов</span>
           <span><b>{traits}</b> паттернов</span>
+          <span><b>{contradictions}</b> противоречий</span>
           <span><b>{blindSpots}</b> слепых зон</span>
           <span><b>{assets}</b> активов</span>
         </div>
@@ -124,8 +126,8 @@ export function InputScreen({ health, busy, initialQuery, onOpenProfile, onSubmi
         агент 1 — context_gap_analyzer ·{' '}
         {health ? (
           <>
-            режим {health.llm_mode === 'mock' ? 'MOCK LLM (без сети)' : 'LIVE LLM'} · память пользователя:{' '}
-            {health.profile_loaded ? health.profile_user_id : 'не найден'}
+            режим {health.llm_mode === 'mock' ? 'MOCK LLM (без сети)' : 'LIVE LLM'} · память в этом браузере:{' '}
+            {profile.user_id}
           </>
         ) : (
           'нет связи с API'

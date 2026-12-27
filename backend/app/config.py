@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,48 +11,13 @@ BASE_DIR = Path(__file__).resolve().parents[2]  # …/Razbor
 load_dotenv(BASE_DIR / ".env")
 
 
-def _path_env(name: str, default: Path) -> Path:
-    raw = os.getenv(name)
-    if not raw:
-        return default
-    path = Path(raw).expanduser()
-    return path if path.is_absolute() else (BASE_DIR / path)
-
-
-DATA_DIR = _path_env("RAZBOR_DATA_DIR", BASE_DIR / "data")
-# Исходный профиль из репозитория: на serverless он только для чтения и служит seed-файлом.
-PROFILE_PATH = DATA_DIR / "user_profile.json"
-
-
-def _default_profile_state() -> Path:
-    """Где живёт изменяемый профиль. На Vercel корень проекта read-only — копируем seed в /tmp."""
-    if os.getenv("VERCEL") and not os.getenv("RAZBOR_PROFILE_STATE_PATH"):
-        return Path(tempfile.gettempdir()) / "razbor" / "user_profile.json"
-    return PROFILE_PATH
-
-
-# Профиль стал изменяемым (Итерация 4): Агент 5 и «Память» пишут именно сюда.
-PROFILE_STATE_PATH = _path_env("RAZBOR_PROFILE_STATE_PATH", _default_profile_state())
-
 # Продуктовый режим — личная память пользователя. Демо-режим оставлен только для
 # обратной совместимости API и тестов; по умолчанию он никогда не включается.
 PROFILE_MODES = ("fresh", "demo")
 DEFAULT_PROFILE_MODE = "fresh"
 
-
-def fresh_profile_state_path() -> Path:
-    """Путь профиля «чистого листа». По умолчанию рядом с демо-профилем: user_profile_fresh.json."""
-    override = os.getenv("RAZBOR_FRESH_PROFILE_STATE_PATH")
-    if override:
-        return _path_env("RAZBOR_FRESH_PROFILE_STATE_PATH", PROFILE_STATE_PATH.parent / "user_profile_fresh.json")
-    return PROFILE_STATE_PATH.parent / "user_profile_fresh.json"
-
-# Где лежат пошаговые логи сессий. На Vercel корень проекта только для чтения,
-# пишем в /tmp (единственный writable-каталог функции); путь можно переопределить.
-_default_sessions = DATA_DIR / "sessions"
-if os.getenv("VERCEL") and not os.getenv("RAZBOR_SESSIONS_DIR"):
-    _default_sessions = Path(tempfile.gettempdir()) / "razbor" / "sessions"
-SESSIONS_DIR = _path_env("RAZBOR_SESSIONS_DIR", _default_sessions)
+# Ни профиль, ни сессии не пишутся на сервер: память живёт в localStorage браузера,
+# снимок сессии приходит с каждым запросом. /tmp и файловое хранилище не используются.
 PROMPTS_DIR = BASE_DIR / "prompts"
 STATIC_DIR = Path(__file__).resolve().parent / "static"  # собранный фронтенд (vite build)
 
@@ -147,11 +111,6 @@ def agent5_max_tokens() -> int:
     return int(os.getenv("LLM_AGENT5_MAX_TOKENS", "3000"))
 
 
-def profile_state_path() -> Path:
-    """Путь изменяемого профиля (читается на каждый вызов: тесты подменяют его в рантайме)."""
-    return PROFILE_STATE_PATH
-
-
 def llm_model_label() -> str:
     """Метка модели для бейджа и лога. В live-режиме реальная модель приходит из настроек браузера."""
     if use_mock_llm():
@@ -161,8 +120,3 @@ def llm_model_label() -> str:
 
         default = providers.defaults()["model"]
     return os.getenv("LLM_MODEL", default) or default
-
-
-def ensure_dirs() -> None:
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    profile_state_path().parent.mkdir(parents=True, exist_ok=True)

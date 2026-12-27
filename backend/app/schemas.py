@@ -2,7 +2,7 @@
 
 Здесь живёт единственный источник правды о форме данных:
   * ``Agent1Output``  — то, что обязана вернуть LLM (контекст-анализ + пакет калибровки);
-  * ``SessionFile``   — пошаговый лог сессии на диске;
+  * ``SessionFile``   — пошаговый лог сессии, который клиент присылает целиком;
   * ``FinalContextPayload`` — итог этапа, который передаётся дальше по системе.
 
 Pydantic-модели одновременно являются JSON Schema для реальной LLM:
@@ -1191,6 +1191,7 @@ class ParadoxAnswerInput(BaseModel):
 class ParadoxInitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = None
 
@@ -1198,6 +1199,7 @@ class ParadoxInitRequest(BaseModel):
 class ParadoxSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     answers: list[ParadoxAnswerInput] = Field(default_factory=list, max_length=3)
     skip_remaining: bool = False
     llm: LLMSettings | None = None
@@ -1207,6 +1209,7 @@ class ParadoxSubmitRequest(BaseModel):
 class ParadoxResponse(BaseModel):
     session_id: str
     stage: str
+    session: "SessionFile | None" = None
     funnel: ParadoxFunnel
     round: ParadoxRound | None = None
     completed: bool = False
@@ -1266,6 +1269,8 @@ class SessionFile(BaseModel):
 class StartSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=8, max_length=4000, description="Короткий запрос пользователя, 1–3 предложения")
+    # Память живёт только в localStorage браузера: сервер получает её с каждым запросом.
+    profile: ProfileView
     llm: LLMSettings | None = Field(
         default=None,
         description="Провайдер/модель/ключ из настроек браузера. В mock-режиме игнорируется.",
@@ -1283,8 +1288,8 @@ class StartSessionRequest(BaseModel):
 class SessionSnapshot(BaseModel):
     """Копия состояния сессии, которую клиент уже получил от /start.
 
-    Нужна только там, где между двумя запросами нет общего диска (serverless на Vercel):
-    если файл сессии недоступен, бэкенд восстанавливает шаг из этого снимка и не теряет поток.
+    Сервер stateless: снимок приходит с каждым запросом, поэтому шаг восстанавливается
+    даже после холодного старта serverless-функции.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1298,6 +1303,7 @@ class SessionSnapshot(BaseModel):
 
 class CalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    profile: ProfileView
     selected_chips: dict[str, list[str]] = Field(default_factory=dict)
     optional_answers: dict[str, str] = Field(default_factory=dict)
     skipped: bool = False
@@ -1323,6 +1329,7 @@ class StartSessionResponse(BaseModel):
     session_id: str
     created_at: datetime
     stage: str
+    session: "SessionFile | None" = None
     raw_query: str
     initial_extraction: InitialExtraction
     calibration_schema: CalibrationSchema
@@ -1339,17 +1346,19 @@ class StartSessionResponse(BaseModel):
 class SwarmInitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     hypotheses_count: HypothesesCount | None = Field(default=None, description="6 | 12 | 18; по умолчанию из настроек")
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = Field(
         default=None,
-        description="Состояние сессии с клиента: страховка для serverless, где нет общего диска",
+        description="Полное состояние сессии с клиента: сервер не хранит её у себя",
     )
 
 
 class SwarmInitResponse(BaseModel):
     session_id: str
     stage: str
+    session: SessionFile | None = None
     hypotheses_count: HypothesesCount
     hypotheses_swarm: list[SwarmHypothesis]
     probe: Probe
@@ -1362,6 +1371,7 @@ class SwarmInitResponse(BaseModel):
 class ProbeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     option_ids: list[str] = Field(default_factory=list, max_length=4)
     free_text: str = Field(default="", max_length=400)
     nothing_fits: bool = False
@@ -1377,6 +1387,7 @@ class ProbeRequest(BaseModel):
 class ProbeResponse(BaseModel):
     session_id: str
     stage: str
+    session: SessionFile | None = None
     hypotheses_count: HypothesesCount
     hypotheses_swarm: list[SwarmHypothesis]
     applied: ProbeStep
@@ -1501,6 +1512,7 @@ class Agent4CrossExamOutput(BaseModel):
 class RoutesGenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = None
 
@@ -1508,6 +1520,7 @@ class RoutesGenerateRequest(BaseModel):
 class RoutesSelectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     route_id: RouteId
     user_note: str | None = Field(default=None, max_length=1200)
     llm: LLMSettings | None = None
@@ -1525,6 +1538,7 @@ class RoutesSelectRequest(BaseModel):
 class RoutesResponse(BaseModel):
     session_id: str
     stage: str
+    session: SessionFile | None = None
     strategy_space: StrategySpace
     cached: bool = False
     llm: list[LLMRunInfo] = Field(default_factory=list)
@@ -1533,16 +1547,18 @@ class RoutesResponse(BaseModel):
 class DossierGenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = Field(
         default=None,
-        description="Состояние сессии с клиента: страховка для serverless, где нет общего диска",
+        description="Полное состояние сессии с клиента: сервер не хранит её у себя",
     )
 
 
 class DossierReactRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     action: DossierAction
     user_note: str | None = Field(default=None, max_length=1200)
     llm: LLMSettings | None = None
@@ -1560,6 +1576,7 @@ class DossierReactRequest(BaseModel):
 class DossierResponse(BaseModel):
     session_id: str
     stage: str
+    session: SessionFile | None = None
     dossier: Dossier
     block: DossierBlock | None = Field(default=None, description="Блок, к которому было применено действие")
     interaction: DossierInteraction | None = Field(default=None, description="Новое уточнение, если оно было")
@@ -1793,6 +1810,7 @@ class MemoryConsolidation(BaseModel):
 class MemoryConsolidateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     force: bool = Field(default=False, description="Пересчитать патч, даже если новых реакций нет")
     llm: LLMSettings | None = None
     session_snapshot: "SessionFile | None" = None
@@ -1801,6 +1819,7 @@ class MemoryConsolidateRequest(BaseModel):
 class MemoryConsolidateResponse(BaseModel):
     session_id: str
     stage: str
+    session: SessionFile | None = None
     consolidation: MemoryConsolidation
     profile: ProfileView
     llm: list[LLMRunInfo] = Field(default_factory=list)
@@ -1812,6 +1831,7 @@ class MemoryConsolidateResponse(BaseModel):
 class NuanceCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     category: LifeCategory
     fact: str = Field(min_length=4, max_length=400)
     impact_weight: ImpactWeight = "medium"
@@ -1825,6 +1845,7 @@ class AssetCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     category: AssetCategory
     asset: str = Field(min_length=4, max_length=500)
     leverage_potential: str = Field(default="", max_length=800)
@@ -1837,6 +1858,7 @@ class ProfileItemPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    profile: ProfileView
     label: str | None = Field(default=None, max_length=200)
     fact: str | None = Field(default=None, max_length=400)
     hypothesis: str | None = Field(default=None, max_length=600)
@@ -1859,7 +1881,15 @@ class ProfileItemPatch(BaseModel):
     verified_by_user: bool | None = None
 
     def changed_fields(self) -> dict:
-        return self.model_dump(exclude_unset=True, exclude_none=True)
+        return self.model_dump(exclude_unset=True, exclude_none=True, exclude={"profile"})
+
+
+class ProfileStateRequest(BaseModel):
+    """Тело stateless-запросов «Памяти»: профиль приходит из localStorage пользователя."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: ProfileView
 
 
 class ProfileItemResponse(BaseModel):
@@ -1869,26 +1899,15 @@ class ProfileItemResponse(BaseModel):
     message: str | None = None
 
 
-class ProfileModeResponse(BaseModel):
-    """Ответ на сброс/переключение режима памяти."""
 
-    profile: ProfileView
-    mode: ProfileMode
-    message: str
-
-
-class ProfileImportRequest(BaseModel):
-    """Снимок памяти из браузера: serverless-инстанс мог потерять /tmp вместе с профилем."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    profile: ProfileView
-    mode: ProfileMode | None = None
-    force: bool = Field(default=False, description="Перезаписать непустую память на сервере")
-
-
-class ProfileImportResponse(BaseModel):
-    imported: bool
-    mode: ProfileMode
-    message: str
-    profile: ProfileView
+# Forward refs на SessionFile в ответах, объявленных выше самого SessionFile.
+for _model in (
+    ParadoxResponse,
+    StartSessionResponse,
+    SwarmInitResponse,
+    ProbeResponse,
+    RoutesResponse,
+    DossierResponse,
+    MemoryConsolidateResponse,
+):
+    _model.model_rebuild()

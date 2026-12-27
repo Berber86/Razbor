@@ -374,6 +374,14 @@ def sanitize_patch(
     nuance_ops = []
     added_nuances = 0
     for op in patch.nuance_ops:
+        # Память накопительная: модель не удаляет и не архивирует старое.
+        # Удаление/архивация — только ручное действие пользователя в редакторе памяти.
+        if op.op in {"remove", "archive"}:
+            warnings.append(
+                f"факт {op.item_id or '?'} не удалён и не архивирован: старая память не стирается "
+                "автоматически, это делает только пользователь"
+            )
+            continue
         if op.op in {"add", "update_fact"}:
             fact = (op.fact or "").strip()
             if risk_markers and risk_boundary.is_pathologizing(fact):
@@ -523,6 +531,11 @@ def sanitize_patch(
 
         if not op.item_id:
             continue
+        if op.op == "archive":
+            warnings.append(
+                f"актив {op.item_id} не архивирован: старая память не стирается автоматически"
+            )
+            continue
         if op.op == "reinforce" and op.item_id in reinforced_assets:
             continue
         if asset_ops_used >= MAX_ASSET_OPS_PER_SESSION:
@@ -636,7 +649,7 @@ def consolidate(
     if not changes and not warnings and patch.operations_count() == 0:
         warnings = ["Агент 5 не нашёл нового устойчивого знания: профиль не изменился."]
 
-    store.save_profile(base)
+    base.updated_at = utc_now()
     touched_layers = sorted({change.layer for change in changes})
     consolidation = MemoryConsolidation(
         status="applied",
@@ -660,7 +673,6 @@ def consolidate(
             f"({', '.join(touched_layers) or 'без изменений'}; сигналов из досье: {count})."
         ),
     )
-    store.save_session(session)
     return session, base, consolidation, [run_info], False
 
 
@@ -672,8 +684,8 @@ def _view(profile: UserProfile) -> ProfileView:
     return ProfileView.from_profile(profile, mode=store.current_profile_mode())
 
 
-def profile_view(profile: UserProfile | None = None) -> ProfileView:
-    return _view(profile or store.load_profile())
+def profile_view(profile: UserProfile) -> ProfileView:
+    return _view(profile)
 
 
 def _find_item(profile: UserProfile, layer: str, item_id: str):
@@ -689,9 +701,8 @@ def _reject(message: str) -> None:
     raise profile_engine.ProfileEditRejected(message)
 
 
-def create_nuance(payload: NuanceCreateRequest) -> tuple[ProfileView, LifeNuanceView]:
+def create_nuance(profile: UserProfile, payload: NuanceCreateRequest) -> tuple[ProfileView, LifeNuanceView]:
     """Ручное добавление факта: сразу verified_by_user, TTL — по категории или вручную."""
-    profile = store.load_profile()
     now = utc_now()
     nuance = LifeNuance(
         id=store.next_profile_id(profile, "life_nuances"),
@@ -709,13 +720,12 @@ def create_nuance(payload: NuanceCreateRequest) -> tuple[ProfileView, LifeNuance
         ),
     )
     profile.life_nuances.append(nuance)
-    store.save_profile(profile)
+    profile.updated_at = now
     return _view(profile), LifeNuanceView.from_nuance(nuance)
 
 
-def create_asset(payload: AssetCreateRequest) -> tuple[ProfileView, AssetAndSuperpower]:
+def create_asset(profile: UserProfile, payload: AssetCreateRequest) -> tuple[ProfileView, AssetAndSuperpower]:
     """Ручное добавление актива: сразу user_edited, доказательство сохраняется как введено."""
-    profile = store.load_profile()
     now = utc_now()
     asset = AssetAndSuperpower(
         id=store.next_profile_id(profile, "assets_and_superpowers"),
@@ -729,13 +739,14 @@ def create_asset(payload: AssetCreateRequest) -> tuple[ProfileView, AssetAndSupe
         last_updated=now,
     )
     profile.assets_and_superpowers.append(asset)
-    store.save_profile(profile)
+    profile.updated_at = now
     return _view(profile), asset
 
 
-def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[ProfileView, str | None]:
+def patch_item(
+    profile: UserProfile, layer: str, item_id: str, payload: ProfileItemPatch
+) -> tuple[ProfileView, str | None]:
     """Ручное редактирование записи любого слоя. Допустимые поля зависят от слоя."""
-    profile = store.load_profile()
     item = _find_item(profile, layer, item_id)
     now = utc_now()
     fields = payload.changed_fields()
@@ -822,7 +833,7 @@ def patch_item(layer: str, item_id: str, payload: ProfileItemPatch) -> tuple[Pro
     if not fields and not payload.extend_ttl:
         _reject("Пустая правка: не передано ни одного поля")
 
-    store.save_profile(profile)
+    profile.updated_at = now
     return _view(profile), item_id
 
 
@@ -832,16 +843,15 @@ def _check_fields(fields: dict, allowed: set[str], layer: str) -> None:
         _reject(f"Для слоя {layer} поля {', '.join(sorted(extra))} не редактируются вручную")
 
 
-def delete_item(layer: str, item_id: str) -> ProfileView:
+def delete_item(profile: UserProfile, layer: str, item_id: str) -> ProfileView:
     """Удаление записи любого слоя. Оставляем tombstone, чтобы снимок не воскресил запись."""
-    profile = store.load_profile()
     item = _find_item(profile, layer, item_id)
     setattr(profile, layer, [entry for entry in getattr(profile, layer) if entry.id != item.id])
     profile.deleted_items = [t for t in profile.deleted_items if not (t.layer == layer and t.item_id == item.id)]
     from ..schemas import ProfileTombstone
 
     profile.deleted_items.append(ProfileTombstone(layer=layer, item_id=item.id, at=utc_now()))
-    store.save_profile(profile)
+    profile.updated_at = utc_now()
     return _view(profile)
 
 

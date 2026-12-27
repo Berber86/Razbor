@@ -21,14 +21,13 @@ from .services import llm_client
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("razbor")
 
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    config.ensure_dirs()
+    # Память и сессии не хранятся на сервере: только stateless-запросы.
     logger.info(
-        "RAZBOR stage 04 | LLM mode=%s | profile_state=%s | sessions=%s",
+        "RAZBOR stage 04 | LLM mode=%s | storage=client-localStorage",
         "mock" if config.use_mock_llm() else "live",
-        config.profile_state_path(),
-        config.SESSIONS_DIR,
     )
     yield
 

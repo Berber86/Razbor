@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, status
@@ -26,11 +25,9 @@ from .schemas import (
     ParadoxSubmitRequest,
     ProbeRequest,
     ProbeResponse,
-    ProfileImportRequest,
-    ProfileImportResponse,
     ProfileItemPatch,
     ProfileItemResponse,
-    ProfileModeResponse,
+    ProfileStateRequest,
     ProfileView,
     RoutesGenerateRequest,
     RoutesResponse,
@@ -68,19 +65,11 @@ logger = logging.getLogger("razbor.api")
 router = APIRouter(prefix="/api", tags=["session"])
 
 
-def _load_profile_or_500():
-    try:
-        return store.load_profile()
-    except store.ProfileNotFound as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Профиль пользователя не найден: {config.PROFILE_PATH}",
-        ) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Профиль повреждён и не читается: {exc}",
-        ) from exc
+def _profile_from_payload(payload) -> UserProfile:
+    """Профиль из localStorage пользователя: сервер не читает и не пишет его на диск."""
+    profile = store.profile_from_view(payload.profile)
+    store.use_profile_mode(payload.profile.mode)
+    return profile
 
 
 @contextmanager
@@ -125,55 +114,15 @@ def _llm_errors():
 
 
 def _session_or_snapshot(session_id: str, snapshot: SessionFile | None) -> SessionFile:
-    """Файл сессии, а если его нет на этом инстансе — снимок, присланный клиентом."""
-    try:
-        session = store.load_session(session_id)
-        # сессия помнит свой режим памяти: заголовок запроса не может увести её в чужой профиль
-        store.use_profile_mode(session.profile_mode)
-        return session
-    except store.SessionNotFound:
-        if snapshot is None or snapshot.session_id != session_id or not store.SESSION_ID_RE.match(session_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}"
-            ) from None
-        logger.warning("session %s restored from client snapshot (no session file on this instance)", session_id)
-        store.touch(
-            snapshot,
-            "session_restored",
-            "Файл сессии недоступен на этом инстансе — состояние восстановлено из снимка клиента.",
-        )
-        return snapshot
-
-
-def _profile_mode_brief(mode: str) -> dict:
-    """Короткая сводка по режиму памяти для health: путь, владелец и объём слоёв."""
-    path = store.profile_state_path(mode)
-    brief = {"state_path": str(path), "exists": path.exists(), "writable": os.access(path.parent, os.W_OK)}
-    try:
-        profile = store.load_profile(mode)
-    except Exception:  # noqa: BLE001 — битый файл не должен ронять health
-        brief["loaded"] = False
-        return brief
-    summary = store.profile_summary(profile)
-    return {
-        **brief,
-        "loaded": True,
-        "user_id": profile.user_id,
-        "traits_count": summary.traits_count,
-        "current_facts_count": summary.current_facts_count,
-        "blind_spots_count": summary.blind_spots_count,
-        "assets_count": summary.assets_count,
-    }
+    """Состояние сессии приходит только от клиента. Сервер не хранит сессии."""
+    if snapshot is None or snapshot.session_id != session_id or not store.SESSION_ID_RE.match(session_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}")
+    store.use_profile_mode(snapshot.profile_mode)
+    return snapshot
 
 
 @router.get("/health")
 def health() -> dict:
-    mode = store.current_profile_mode()
-    profile_ok = store.profile_state_path().exists()
-    try:
-        profile = store.load_profile() if profile_ok else None
-    except Exception:  # noqa: BLE001
-        profile = None
     return {
         "status": "ok",
         "llm_mode": "mock" if config.use_mock_llm() else "live",
@@ -184,20 +133,12 @@ def health() -> dict:
         "default_hypotheses_count": config.DEFAULT_HYPOTHESES_COUNT,
         "probe_limits": {str(n): list(weight_engine.probe_limits(n)) for n in config.HYPOTHESES_COUNTS},
         "providers": [p["id"] for p in providers.catalog()],
-        "profile_loaded": profile is not None,
-        "profile_user_id": profile.user_id if profile else None,
-        "profile_mode": mode,
-        "profile_modes": {item: _profile_mode_brief(item) for item in config.PROFILE_MODES},
-        "sessions_dir": str(config.SESSIONS_DIR),
+        "storage": "client-localStorage",
         "prompt_file": str(config.AGENT1_PROMPT_FILE),
         "dossier_block_ids": list(DOSSIER_BLOCK_IDS),
         "dossier_mandatory_blocks": list(DOSSIER_MANDATORY_BLOCK_IDS),
         "dossier_slice_signal_threshold": dossier_plan.SLICE_SIGNAL_THRESHOLD,
         "memory_layers": list(memory_flow.PROFILE_LAYERS),
-        "profile_state_path": str(store.profile_state_path()),
-        "profile_state_writable": os.access(store.profile_state_path().parent, os.W_OK)
-        if store.profile_state_path().parent.exists()
-        else False,
         "agent5_timeout_seconds": config.agent5_timeout_seconds(),
         "radar": {
             "model": "independent_log_odds",
@@ -231,7 +172,7 @@ def llm_providers() -> dict:
 
 @router.post("/session/start", response_model=StartSessionResponse)
 def start_session(payload: StartSessionRequest) -> StartSessionResponse:
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
     query = payload.query.strip()
 
     try:
@@ -264,7 +205,7 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
-    profile_mode = store.current_profile_mode()
+    profile_mode = payload.profile.mode
     session = SessionFile(
         session_id=store.new_session_id(),
         raw_query=query,
@@ -296,13 +237,12 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
         f"Пользователю предложено {len(analyzed.calibration_schema.chip_groups)} групп твёрдых фактов; "
         "открытых вопросов нет — они переехали в воронку парадоксов.",
     )
-    store.save_session(session)
-
     return StartSessionResponse(
         session_id=session.session_id,
         created_at=session.created_at,
         stage=session.stage,
         raw_query=session.raw_query,
+        session=session,
         initial_extraction=session.initial_extraction,
         calibration_schema=session.calibration_schema,
         profile_summary=store.profile_summary(profile),
@@ -312,7 +252,7 @@ def start_session(payload: StartSessionRequest) -> StartSessionResponse:
 
 
 def _restore_from_snapshot(session_id: str, payload: CalibrateRequest) -> SessionFile:
-    """Serverless-фолбэк: файла сессии нет (другой инстанс, /tmp пуст), но клиент прислал снимок."""
+    """Клиент присылает снимок сессии: сервер не хранит её на диске."""
     if payload.session_snapshot is None or not store.SESSION_ID_RE.match(session_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}")
     snapshot = payload.session_snapshot
@@ -326,23 +266,12 @@ def _restore_from_snapshot(session_id: str, payload: CalibrateRequest) -> Sessio
         profile_mode=snapshot.profile_mode,
     )
     store.use_profile_mode(snapshot.profile_mode)
-    logger.warning("session %s restored from client snapshot (no session file on this instance)", session_id)
-    store.touch(
-        session,
-        "session_restored",
-        "Файл сессии недоступен на этом инстансе — состояние восстановлено из снимка клиента.",
-    )
     return session
 
 
 @router.post("/session/{session_id}/calibrate", response_model=SessionFile)
 def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile:
-    try:
-        session = store.load_session(session_id)
-    except store.SessionNotFound:
-        session = _restore_from_snapshot(session_id, payload)
-    except store.SessionCorrupted as exc:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    session = _restore_from_snapshot(session_id, payload)
 
     if not session.initial_extraction or not session.calibration_schema:
         raise HTTPException(
@@ -351,7 +280,7 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
         )
 
     store.use_profile_mode(session.profile_mode)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     answers = CalibrationAnswers(
         selected_chips={} if payload.skipped else payload.selected_chips,
@@ -395,7 +324,6 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
         f"Собран final_context_payload. Полнота контекста: {final_payload.completeness.score}% "
         f"({final_payload.completeness.level}).",
     )
-    store.save_session(session)
     return session
 
 
@@ -403,7 +331,7 @@ def calibrate_session(session_id: str, payload: CalibrateRequest) -> SessionFile
 def paradox_init(session_id: str, payload: ParadoxInitRequest) -> ParadoxResponse:
     """Агент Paradox_Investigator строит Раунд 1: 3 парадокса × 5 механизмов."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
@@ -411,7 +339,6 @@ def paradox_init(session_id: str, payload: ParadoxInitRequest) -> ParadoxRespons
     except paradox_flow.ParadoxNotReady as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    store.save_session(session)
     funnel = session.paradox_funnel
     if funnel is None:  # страховка контракта
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Воронка не создалась.")
@@ -419,6 +346,7 @@ def paradox_init(session_id: str, payload: ParadoxInitRequest) -> ParadoxRespons
     return ParadoxResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         funnel=funnel,
         round=current if funnel.status in {"round_1", "round_2", "round_3"} else None,
         completed=funnel.status in {"completed", "skipped"},
@@ -431,7 +359,7 @@ def paradox_init(session_id: str, payload: ParadoxInitRequest) -> ParadoxRespons
 def paradox_submit(session_id: str, payload: ParadoxSubmitRequest) -> ParadoxResponse:
     """Ответы на текущий раунд → следующий раунд (2×4, 1×3) или финальный синтез истин."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
@@ -450,7 +378,6 @@ def paradox_submit(session_id: str, payload: ParadoxSubmitRequest) -> ParadoxRes
     except (paradox_flow.ParadoxNotReady, paradox_flow.ParadoxAlreadyFinished) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    store.save_session(session)
     funnel = session.paradox_funnel
     if funnel is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Воронка потерялась.")
@@ -458,6 +385,7 @@ def paradox_submit(session_id: str, payload: ParadoxSubmitRequest) -> ParadoxRes
     return ParadoxResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         funnel=funnel,
         round=current if funnel.status in {"round_1", "round_2", "round_3"} else None,
         completed=funnel.status in {"completed", "skipped"},
@@ -470,7 +398,7 @@ def paradox_submit(session_id: str, payload: ParadoxSubmitRequest) -> ParadoxRes
 def swarm_init(session_id: str, payload: SwarmInitRequest) -> SwarmInitResponse:
     """Агент 2 собирает рой N гипотез, Агент 3 сразу отдаёт зонд №1."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
     funnel = session.paradox_funnel
     if funnel is not None and funnel.status in {"round_1", "round_2", "round_3"}:
         raise HTTPException(
@@ -488,7 +416,6 @@ def swarm_init(session_id: str, payload: SwarmInitRequest) -> SwarmInitResponse:
     except swarm_flow.SwarmNotReady as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    store.save_session(session)
     min_probes, max_probes = weight_engine.probe_limits(count)
     if session.current_probe is None:  # страховка контракта: init всегда отдаёт зонд
         raise HTTPException(
@@ -497,6 +424,7 @@ def swarm_init(session_id: str, payload: SwarmInitRequest) -> SwarmInitResponse:
     return SwarmInitResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         hypotheses_count=count,  # type: ignore[arg-type]
         hypotheses_swarm=session.hypotheses_swarm,
         probe=session.current_probe,
@@ -513,7 +441,7 @@ def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
     session = _session_or_snapshot(session_id, payload.session_snapshot)
     from .schemas import ProbeAnswer  # локально: не раздувать шапку импортов
 
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
     answer = ProbeAnswer(
         option_ids=payload.option_ids,
         free_text=payload.free_text,
@@ -535,13 +463,13 @@ def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
             detail={"message": str(exc), "errors": exc.details},
         ) from exc
 
-    store.save_session(session)
     count = int(session.hypotheses_count or len(session.hypotheses_swarm) or config.DEFAULT_HYPOTHESES_COUNT)
     min_probes, max_probes = weight_engine.probe_limits(count)
     _ = stop_reason  # причина уже внутри diagnosis_summary и в событиях сессии
     return ProbeResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         hypotheses_count=count,  # type: ignore[arg-type]
         hypotheses_swarm=session.hypotheses_swarm,
         applied=step,
@@ -558,7 +486,7 @@ def answer_probe(session_id: str, payload: ProbeRequest) -> ProbeResponse:
 def routes_generate(session_id: str, payload: RoutesGenerateRequest) -> RoutesResponse:
     """Strategy_Architect строит 2–3 ортогональных маршрута после остановки воронки."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
@@ -571,10 +499,10 @@ def routes_generate(session_id: str, payload: RoutesGenerateRequest) -> RoutesRe
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Маршруты не собрались: пустой результат Strategy_Architect.",
         )
-    store.save_session(session)
     return RoutesResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         strategy_space=session.strategy_space,
         cached=cached,
         llm=runs,
@@ -596,10 +524,10 @@ def routes_select(session_id: str, payload: RoutesSelectRequest) -> RoutesRespon
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Пространство решений исчезло из сессии."
         )
-    store.save_session(session)
     return RoutesResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         strategy_space=session.strategy_space,
         cached=False,
         llm=[],
@@ -610,7 +538,7 @@ def routes_select(session_id: str, payload: RoutesSelectRequest) -> RoutesRespon
 def dossier_generate(session_id: str, payload: DossierGenerateRequest) -> DossierResponse:
     """Агент 4 собирает стратегическое досье из контекста, роя и истории зондов."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
@@ -622,10 +550,10 @@ def dossier_generate(session_id: str, payload: DossierGenerateRequest) -> Dossie
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Досье не собралось: пустой результат Агента 4."
         )
-    store.save_session(session)
     return DossierResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         dossier=session.dossier,
         llm=runs,
         cached=cached,
@@ -640,7 +568,7 @@ def dossier_generate(session_id: str, payload: DossierGenerateRequest) -> Dossie
 def dossier_react(session_id: str, block_id: str, payload: DossierReactRequest) -> DossierResponse:
     """Подтверждение, углубление или оспаривание блока. Каждая реакция остаётся в файле сессии."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
@@ -664,10 +592,10 @@ def dossier_react(session_id: str, block_id: str, payload: DossierReactRequest) 
 
     if session.dossier is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Досье пропало из сессии.")
-    store.save_session(session)
     return DossierResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         dossier=session.dossier,
         block=block,
         interaction=interaction,
@@ -675,78 +603,11 @@ def dossier_react(session_id: str, block_id: str, payload: DossierReactRequest) 
     )
 
 
-@router.get("/session/{session_id}", response_model=SessionFile)
-def get_session(session_id: str) -> SessionFile:
-    try:
-        return store.load_session(session_id)
-    except store.SessionNotFound as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Сессия не найдена: {session_id}") from exc
-
-
-@router.get("/sessions")
-def list_sessions(limit: int = 20) -> dict:
-    return {"items": store.list_sessions(limit=max(1, min(limit, 100)))}
-
-
-@router.get("/profile", response_model=ProfileView)
-def get_profile() -> ProfileView:
-    """Все пять слоёв памяти для «Памяти». TTL считается на момент ответа."""
-    profile = _load_profile_or_500()
-    return ProfileView.from_profile(profile, mode=store.current_profile_mode())
-
-
-@router.post("/profile/import", response_model=ProfileImportResponse, tags=["memory"])
-def import_profile(payload: ProfileImportRequest) -> ProfileImportResponse:
-    """Возврат памяти из снимка браузера: новый инстанс на serverless стартует с пустым /tmp."""
-    mode = store.normalize_profile_mode(payload.mode or store.current_profile_mode())
-    incoming = UserProfile.model_validate(payload.profile.model_dump(exclude={"mode"}, mode="python"))
-    normalized_mode = "fresh" if mode == "fresh" else "demo"
-    if store.profile_item_count(incoming) == 0 and not incoming.deleted_items:
-        empty = store.load_profile(mode)
-        return ProfileImportResponse(
-            imported=False,
-            mode=normalized_mode,
-            message="Снимок пуст — восстанавливать нечего.",
-            profile=ProfileView.from_profile(empty, mode=mode),
-        )
-    try:
-        profile, imported = store.import_profile(incoming, mode, force=payload.force)
-    except store.ProfileNotFound as exc:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
-    count = store.profile_item_count(profile)
-    message = (
-        f"Память восстановлена из браузера: записей {count}."
-        if imported
-        else "На сервере уже есть память — снимок из браузера не применялся."
-    )
-    return ProfileImportResponse(
-        imported=imported,
-        mode=normalized_mode,
-        message=message,
-        profile=ProfileView.from_profile(profile, mode=mode),
-    )
-
-
-@router.post("/profile/reset", response_model=ProfileModeResponse, tags=["memory"])
-def reset_profile() -> ProfileModeResponse:
-    """Сброс памяти текущего режима: демо возвращает seed, чистый лист — пустой профиль."""
-    mode = store.current_profile_mode()
-    try:
-        profile = store.reset_profile(mode)
-    except store.ProfileNotFound as exc:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
-    message = (
-        "Чистый профиль создан заново: памяти нет, все факты появятся из сессий."
-        if mode == "fresh"
-        else "Демо-профиль восстановлен из seed-файла репозитория."
-    )
-    return ProfileModeResponse(profile=ProfileView.from_profile(profile, mode=mode), mode=mode, message=message)
-
-
 @router.post("/profile/nuances", response_model=ProfileItemResponse, tags=["memory"])
 def create_profile_nuance(payload: NuanceCreateRequest) -> ProfileItemResponse:
     """Ручное добавление жизненного нюанса: сразу verified_by_user, TTL по категории или вручную."""
-    view, nuance = memory_flow.create_nuance(payload)
+    profile = _profile_from_payload(payload)
+    view, nuance = memory_flow.create_nuance(profile, payload)
     return ProfileItemResponse(
         profile=view,
         item_id=nuance.id,
@@ -758,7 +619,8 @@ def create_profile_nuance(payload: NuanceCreateRequest) -> ProfileItemResponse:
 @router.post("/profile/assets", response_model=ProfileItemResponse, tags=["memory"])
 def create_profile_asset(payload: AssetCreateRequest) -> ProfileItemResponse:
     """Ручное добавление актива: источник user_edited, доступно в «Памяти»."""
-    view, asset = memory_flow.create_asset(payload)
+    profile = _profile_from_payload(payload)
+    view, asset = memory_flow.create_asset(profile, payload)
     return ProfileItemResponse(
         profile=view,
         item_id=asset.id,
@@ -782,16 +644,17 @@ def patch_profile_asset(item_id: str, payload: ProfileItemPatch) -> ProfileItemR
     response_model=ProfileItemResponse,
     tags=["memory"],
 )
-def delete_profile_asset(item_id: str) -> ProfileItemResponse:
+def delete_profile_asset(item_id: str, payload: ProfileStateRequest) -> ProfileItemResponse:
     """Удаление актива с tombstone: повторная консолидация его не воскресит."""
-    return delete_profile_item("assets_and_superpowers", item_id)
+    return delete_profile_item("assets_and_superpowers", item_id, payload)
 
 
 @router.patch("/profile/{layer}/{item_id}", response_model=ProfileItemResponse, tags=["memory"])
 def patch_profile_item(layer: str, item_id: str, payload: ProfileItemPatch) -> ProfileItemResponse:
     """Ручное редактирование записи: текст, вес, уверенность, статус, продление TTL."""
+    profile = _profile_from_payload(payload)
     try:
-        view, changed_id = memory_flow.patch_item(layer, item_id, payload)
+        view, changed_id = memory_flow.patch_item(profile, layer, item_id, payload)
     except memory_flow.ProfileItemNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except profile_engine.ProfileEditRejected as exc:
@@ -803,10 +666,11 @@ def patch_profile_item(layer: str, item_id: str, payload: ProfileItemPatch) -> P
 
 
 @router.delete("/profile/{layer}/{item_id}", response_model=ProfileItemResponse, tags=["memory"])
-def delete_profile_item(layer: str, item_id: str) -> ProfileItemResponse:
+def delete_profile_item(layer: str, item_id: str, payload: ProfileStateRequest) -> ProfileItemResponse:
     """Удаление записи любого слоя. Оставляем след, чтобы повторная консолидация её не воскресила."""
+    profile = _profile_from_payload(payload)
     try:
-        view = memory_flow.delete_item(layer, item_id)
+        view = memory_flow.delete_item(profile, layer, item_id)
     except memory_flow.ProfileItemNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return ProfileItemResponse(profile=view, item_id=item_id, layer=layer, message="Запись удалена")
@@ -820,11 +684,11 @@ def delete_profile_item(layer: str, item_id: str) -> ProfileItemResponse:
 def consolidate_memory(session_id: str, payload: MemoryConsolidateRequest) -> MemoryConsolidateResponse:
     """Агент 5: патч памяти по завершённой сессии. Повтор без новых реакций отдаётся из кэша."""
     session = _session_or_snapshot(session_id, payload.session_snapshot)
-    profile = _load_profile_or_500()
+    profile = _profile_from_payload(payload)
 
     try:
         with _llm_errors():
-            session, profile, consolidation, runs, cached = memory_flow.consolidate(
+            session, profile, consolidation, runs, _cached = memory_flow.consolidate(
                 session, profile, force=payload.force, settings=payload.llm
             )
     except memory_flow.MemoryNotReady as exc:
@@ -833,7 +697,8 @@ def consolidate_memory(session_id: str, payload: MemoryConsolidateRequest) -> Me
     return MemoryConsolidateResponse(
         session_id=session.session_id,
         stage=session.stage,
+        session=session,
         consolidation=consolidation,
-        profile=ProfileView.from_profile(profile, mode=store.current_profile_mode()),
+        profile=ProfileView.from_profile(profile, mode=payload.profile.mode),
         llm=runs,
     )

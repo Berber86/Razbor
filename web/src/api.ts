@@ -12,10 +12,8 @@ import type {
   ParadoxAnswerPayload,
   ParadoxResponse,
   ProbeAnswerPayload,
-  ProfileImportResponse,
   ProfileItemPatchPayload,
   ProfileItemResponse,
-  ProfileModeResponse,
   ProfileView,
   ProbeAnswerResponse,
   ProvidersCatalog,
@@ -31,6 +29,17 @@ const BASE = '/api'
 // Продуктовый режим — личная память пользователя (fresh). Заголовок остаётся
 // для совместимости API и всегда означает один и тот же профиль.
 let activeProfileMode: ProfileMode = typeof window === 'undefined' ? 'fresh' : loadProfileMode()
+
+// Память живёт в localStorage. Каждый запрос несёт её снимок, сервер ничего не хранит.
+let activeProfile: ProfileView | null = null
+
+export function setActiveProfile(profile: ProfileView | null): void {
+  activeProfile = profile
+}
+
+export function getActiveProfile(): ProfileView | null {
+  return activeProfile
+}
 
 export function setProfileMode(mode: ProfileMode): ProfileMode {
   activeProfileMode = saveProfileMode(mode)
@@ -55,14 +64,30 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let nextInit = init
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (activeProfile && method !== 'GET') {
+    let body: Record<string, unknown> = {}
+    if (typeof init?.body === 'string' && init.body.trim()) {
+      try {
+        const parsed = JSON.parse(init.body) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>
+      } catch {
+        body = {}
+      }
+    }
+    if (!('profile' in body)) body.profile = activeProfile
+    nextInit = { ...init, body: JSON.stringify(body) }
+  }
+
   let response: Response
   try {
     response = await fetch(`${BASE}${path}`, {
-      ...init,
+      ...nextInit,
       headers: {
         'Content-Type': 'application/json',
         'X-Razbor-Profile-Mode': activeProfileMode,
-        ...(init?.headers ?? {}),
+        ...(nextInit?.headers ?? {}),
       },
     })
   } catch {
@@ -116,7 +141,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getSession: (sessionId: string) => request<SessionFile>(`/session/${sessionId}`),
 
   // ── Этап парадоксов ──
   initParadox: (sessionId: string, llm?: LLMRequestSettings, snapshot?: SessionFile) =>
@@ -210,18 +234,7 @@ export const api = {
       }),
     }),
 
-  // ── Итерация 4 ──
-  getProfile: () => request<ProfileView>('/profile'),
-
-  resetProfile: () => request<ProfileModeResponse>('/profile/reset', { method: 'POST' }),
-
-  // возврат памяти из браузерного снимка: serverless-инстанс мог потерять /tmp
-  importProfile: (profile: ProfileView, mode: ProfileMode, force = false) =>
-    request<ProfileImportResponse>('/profile/import', {
-      method: 'POST',
-      body: JSON.stringify({ profile, mode, force }),
-    }),
-
+  // ── Итерация 4: stateless-правки памяти ──
   createAsset: (payload: AssetCreatePayload) =>
     request<ProfileItemResponse>('/profile/assets', {
       method: 'POST',
@@ -241,7 +254,7 @@ export const api = {
     }),
 
   deleteProfileItem: (layer: string, itemId: string) =>
-    request<ProfileItemResponse>(`/profile/${layer}/${itemId}`, { method: 'DELETE' }),
+    request<ProfileItemResponse>(`/profile/${layer}/${itemId}`, { method: 'DELETE', body: JSON.stringify({}) }),
 
   consolidateMemory: (
     sessionId: string,

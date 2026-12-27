@@ -500,7 +500,7 @@ def test_health_reports_memory_layer(client):
         "blind_spots",
         "assets_and_superpowers",
     ]
-    assert health["profile_state_path"].endswith("user_profile.json")
+    assert health["storage"] == "client-localStorage"
     assert health["llm_timeout_seconds"] == health["agent5_timeout_seconds"] == 170
 
 
