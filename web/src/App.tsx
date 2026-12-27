@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError, getProfileMode, setActiveProfile } from './api'
+import { api, ApiError, getActiveProfile, getProfileMode, setActiveProfile } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
 import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
@@ -14,7 +14,7 @@ import {
   toRequestSettings,
 } from './lib/llm-settings'
 import type { ProfileMode } from './lib/profile-mode'
-import { clearProfile, loadProfile, saveProfile } from './lib/profile-store'
+import { clearProfile, loadProfile, profileItemCount, saveProfile } from './lib/profile-store'
 import {
   clearStoredSession,
   isRestorableStep,
@@ -141,6 +141,18 @@ export default function App() {
     // Каждый запрос несёт актуальную память; сервер её не хранит.
     setActiveProfile(profile)
   }, [profile])
+
+  useEffect(() => {
+    // Память общая для вкладок этого браузера: не перетираем правку из соседней вкладки.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key && !event.key.startsWith('razbor.profile.')) return
+      const next = loadProfile(profileMode)
+      setProfile(next)
+      setActiveProfile(next)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [profileMode])
 
   useEffect(() => {
     setSettings(loadSettings())
@@ -290,7 +302,11 @@ export default function App() {
           stage: response.stage,
           memory_consolidation: response.consolidation,
         }
-        applyProfile(response.profile)
+        // Пустой ответ не должен стирать непустую память: Агент 5 не удаляет записи пачкой.
+        const nextProfile = response.profile
+        if (profileItemCount(nextProfile) > 0 || profileItemCount(getActiveProfile()) === 0) {
+          applyProfile(nextProfile)
+        }
         if (applyToState) setSession(merged)
         return merged
       } catch (unknown) {
