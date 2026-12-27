@@ -21,8 +21,10 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -39,6 +41,32 @@ from . import mock_llm, providers
 logger = logging.getLogger("razbor.llm")
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+# Общий бюджет ожидания LLM на один HTTP-запрос. Ставится middleware в main.py,
+# чтобы несколько последовательных вызовов агентов делили 170 секунд, а не
+# складывались в 340 и не упирались в maxDuration функции Vercel.
+_LLM_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "razbor_llm_deadline", default=None
+)
+
+
+def start_llm_timeout_budget(seconds: float | None = None) -> contextvars.Token:
+    """Открывает бюджет ожидания LLM для текущего HTTP-запроса."""
+    budget = float(seconds if seconds is not None else config.llm_timeout_seconds())
+    return _LLM_DEADLINE.set(time.monotonic() + max(0.0, budget))
+
+
+def reset_llm_timeout_budget(token: contextvars.Token) -> None:
+    _LLM_DEADLINE.reset(token)
+
+
+def remaining_llm_timeout(per_call_seconds: float) -> float:
+    """Сколько секунд ещё можно ждать ответ провайдера в этом запросе."""
+    deadline = _LLM_DEADLINE.get()
+    if deadline is None:
+        return max(0.0, per_call_seconds)
+    return max(0.0, min(per_call_seconds, deadline - time.monotonic()))
+
 
 # Порядок деградации формата ответа: строгий Structured Outputs → json_object → plain.
 RESPONSE_FORMATS = ("json_schema", "json_object", "plain")
@@ -198,8 +226,22 @@ def _call_real_llm(
     )
     # 170 с при лимите функции 180 с: собственный таймаут должен срабатывать раньше,
     # иначе платформа убьёт запрос и пользователь получит 504 без диагностики.
-    # Агенты 2/3 просят меньший бюджет: за один HTTP-запрос они ходят в LLM дважды.
-    timeout = timeout_seconds or config.llm_timeout_seconds()
+    # Бюджет общий на HTTP-запрос: ремонт-ретраи и повторные вызовы агентов
+    # получают только остаток, поэтому 170 секунд — это потолок ожидания LLM.
+    budget_seconds = config.llm_timeout_seconds()
+    timeout = remaining_llm_timeout(timeout_seconds or budget_seconds)
+    if timeout < 1.0:
+        diagnostics = [
+            f"Провайдер: {provider.label} ({provider.id})",
+            f"Модель: {model}",
+            f"Endpoint: {endpoint}",
+            f"Общий лимит ожидания LLM: {int(budget_seconds)} секунд",
+        ]
+        raise LLMProviderError(
+            f"Не удалось получить ответ от {provider.label}: исчерпан общий лимит ожидания "
+            f"{int(budget_seconds)} секунд.",
+            diagnostics,
+        )
     max_tokens = max_tokens or int(os.getenv("LLM_MAX_TOKENS", "4096"))
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.45"))
 
@@ -226,16 +268,17 @@ def _call_real_llm(
             status, response_headers, raw_body = _post_json(endpoint, headers, payload, timeout)
         except httpx.TimeoutException:
             elapsed = int((time.perf_counter() - started) * 1000)
+            timeout_label = max(1, math.ceil(timeout))
             diagnostics = [
                 f"Провайдер: {provider.label} ({provider.id})",
                 f"Модель: {model}",
                 f"Endpoint: {endpoint}",
                 f"Время до ошибки: {elapsed} мс",
-                f"Причина: таймаут {int(timeout)} секунд",
+                f"Причина: таймаут {timeout_label} секунд",
             ]
             logger.error("[RAZBOR LLM] timeout provider=%s model=%s elapsed_ms=%s", provider.id, model, elapsed)
             raise LLMProviderError(
-                f"Не удалось получить ответ от {provider.label}: таймаут {int(timeout)} секунд.",
+                f"Не удалось получить ответ от {provider.label}: таймаут {timeout_label} секунд.",
                 diagnostics,
             ) from None
         except httpx.HTTPError as exc:

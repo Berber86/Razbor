@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config, store
 from .api import router as api_router
+from .services import llm_client
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("razbor")
@@ -38,6 +39,23 @@ app = FastAPI(
     description="Приём запроса, первичный разбор Агентом 1 и блиц-калибровка контекста.",
     lifespan=lifespan,
 )
+
+@app.middleware("http")
+async def llm_timeout_budget_middleware(request, call_next):
+    """Один общий бюджет ожидания LLM на HTTP-запрос: по умолчанию 170 секунд.
+
+    Внутри запроса агенты могут ходить в LLM несколько раз; каждый следующий вызов
+    получает только остаток бюджета, поэтому функция Vercel (maxDuration 180 с)
+    успевает вернуть понятную ошибку вместо 504.
+    """
+    if not request.url.path.startswith("/api"):
+        return await call_next(request)
+    token = llm_client.start_llm_timeout_budget(config.llm_timeout_seconds())
+    try:
+        return await call_next(request)
+    finally:
+        llm_client.reset_llm_timeout_budget(token)
+
 
 @app.middleware("http")
 async def profile_mode_middleware(request, call_next):

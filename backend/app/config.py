@@ -93,32 +93,43 @@ def use_mock_llm() -> bool:
 
 
 def llm_timeout_seconds() -> float:
-    """Таймаут одного вызова провайдера. Ниже лимита функции на Vercel (180 с), см. vercel.json."""
+    """Общий бюджет ожидания LLM на один HTTP-запрос.
+
+    По умолчанию 170 с при лимите функции Vercel 180 с (vercel.json): собственный
+    таймаут должен срабатывать раньше, чтобы пользователь получил диагностику,
+    а не 504 от платформы. Несколько вызовов внутри запроса делят этот бюджет.
+    """
     return float(os.getenv("LLM_TIMEOUT_SECONDS", "170"))
 
 
+def _agent_timeout(env_name: str) -> float:
+    """Точечный лимит агента; без override совпадает с общим бюджетом LLM."""
+    raw = os.getenv(env_name, "").strip()
+    return float(raw) if raw else llm_timeout_seconds()
+
+
 def agent2_timeout_seconds() -> float:
-    """Агент 2 — один тяжёлый вызов (рой до 18 гипотез), но с запасом на ретрай."""
-    return float(os.getenv("LLM_AGENT2_TIMEOUT_SECONDS", "85"))
+    """Агент 2 — один тяжёлый вызов (рой до 18 гипотез) плюс ремонт-ретрай."""
+    return _agent_timeout("LLM_AGENT2_TIMEOUT_SECONDS")
 
 
 def agent6_timeout_seconds() -> float:
-    """Агент 6 строит 2–3 маршрута: один вызов, запас как у Агента 2."""
-    return float(os.getenv("LLM_AGENT6_TIMEOUT_SECONDS", "85"))
+    """Агент 6 строит 2–3 маршрута: один вызов с тем же бюджетом."""
+    return _agent_timeout("LLM_AGENT6_TIMEOUT_SECONDS")
 
 
 def agent3_timeout_seconds() -> float:
-    """Агент 3 вызывается дважды за /probe (вердикты + следующий зонд): бюджет на каждый вызов."""
-    return float(os.getenv("LLM_AGENT3_TIMEOUT_SECONDS", "70"))
+    """Агент 3 вызывается дважды за /probe: бюджет на каждый вызов, общий — 170 с."""
+    return _agent_timeout("LLM_AGENT3_TIMEOUT_SECONDS")
 
 
 def agent4_timeout_seconds() -> float:
-    """Агент 4 делает один вызов на запрос: досье целиком, углубление блока или кросс-экзамен.
+    """Агент 4: досье целиком, углубление блока или кросс-экзамен — до 170 с на вызов.
 
-    Бюджет 85 с с запасом на ремонт-ретрай: два вызова по 85 с укладываются в maxDuration 180 с,
-    иначе платформа убивала бы функцию раньше, чем мы успеем вернуть понятную ошибку.
+    Ремонт-ретрай получает только остаток общего бюджета запроса, поэтому два
+    вызова не могут растянуть ожидание за пределы 170 с и maxDuration 180 с.
     """
-    return float(os.getenv("LLM_AGENT4_TIMEOUT_SECONDS", "85"))
+    return _agent_timeout("LLM_AGENT4_TIMEOUT_SECONDS")
 
 
 def agent4_max_tokens() -> int:
@@ -127,8 +138,8 @@ def agent4_max_tokens() -> int:
 
 
 def agent5_timeout_seconds() -> float:
-    """Агент 5 отдаёт компактный патч: 70 с хватает с запасом, два вызова с ретраем — 140 < 180."""
-    return float(os.getenv("LLM_AGENT5_TIMEOUT_SECONDS", "70"))
+    """Агент 5 отдаёт компактный патч: до 170 с, но не дольше общего бюджета запроса."""
+    return _agent_timeout("LLM_AGENT5_TIMEOUT_SECONDS")
 
 
 def agent5_max_tokens() -> int:

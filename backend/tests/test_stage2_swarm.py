@@ -299,11 +299,13 @@ def test_weight_engine_stop_rules_by_count():
         assert stop is True and status == "max_probes_reached"
 
 
-def test_agent_time_budgets_fit_function_limit():
-    """За один /probe агент 3 ходит в LLM дважды — оба вызова должны уложиться в лимит функции."""
+def test_llm_time_budget_is_170_and_fits_function_limit():
+    """Ожидание LLM — 170 с на запрос; Vercel-функция живёт 180 с, остаётся запас на ошибку."""
     from backend.app import config
 
-    assert config.agent3_timeout_seconds() < config.llm_timeout_seconds()
-    assert config.agent3_timeout_seconds() * 2 <= 160
-    # у агента 2 один вызов + возможный ремонт-ретрай
-    assert config.agent2_timeout_seconds() * 2 <= 180
+    assert config.llm_timeout_seconds() == 170
+    assert config.llm_timeout_seconds() < 180
+    # без точечных override все агенты используют общий бюджет запроса
+    assert config.agent2_timeout_seconds() == 170
+    assert config.agent3_timeout_seconds() == 170
+    assert config.agent6_timeout_seconds() == 170

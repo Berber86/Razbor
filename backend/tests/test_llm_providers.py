@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -122,6 +123,50 @@ def test_live_call_uses_request_key_and_does_not_persist_it(client, monkeypatch,
     assert LIVE_KEY not in raw
     assert LIVE_KEY not in response.text
     assert "session_created" in raw
+
+
+def test_llm_timeout_budget_is_170_for_request(client, monkeypatch, captured):
+    """Middleware даёт LLM-вызову 170 секунд ожидания на HTTP-запрос."""
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    monkeypatch.delenv("HYDRA_API_KEY", raising=False)
+    response = client.post(
+        "/api/session/start",
+        json={"query": CAREER_QUERY, "llm": {"provider": "hydra", "model": "grok-4.7", "api_key": LIVE_KEY}},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0]["timeout"] == pytest.approx(170, abs=1.0)
+
+
+def test_llm_timeout_budget_clamps_sequential_calls():
+    """Второй вызов внутри запроса получает остаток бюджета, а не новые 170 секунд."""
+    token = llm_client.start_llm_timeout_budget(0.2)
+    try:
+        assert llm_client.remaining_llm_timeout(170) <= 0.2
+        time.sleep(0.25)
+        assert llm_client.remaining_llm_timeout(170) == 0
+    finally:
+        llm_client.reset_llm_timeout_budget(token)
+    assert llm_client.remaining_llm_timeout(170) == 170
+
+
+def test_exhausted_llm_budget_reports_clear_error():
+    """Когда 170 секунд на запрос исчерпаны, пользователь видит причину, а не 504."""
+    from backend.app.schemas import LLMSettings
+
+    token = llm_client.start_llm_timeout_budget(0)
+    try:
+        with pytest.raises(llm_client.LLMProviderError) as exc:
+            llm_client._call_real_llm(  # noqa: SLF001 — проверяем границу бюджета без сети
+                "system",
+                "user",
+                {},
+                LLMSettings(provider="hydra", model="grok-4.7", api_key="test-key"),
+            )
+    finally:
+        llm_client.reset_llm_timeout_budget(token)
+
+    assert "исчерпан общий лимит ожидания 170 секунд" in str(exc.value)
+    assert any("170" in line for line in exc.value.diagnostics)
 
 
 def test_env_key_is_used_as_fallback(client, monkeypatch, captured):
