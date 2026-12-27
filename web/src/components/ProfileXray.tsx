@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from '../api'
-import type { ProfileMode } from '../types'
 import type {
   AssetAndSuperpower,
   AssetCategory,
@@ -17,10 +16,11 @@ import type {
 
 interface Props {
   open: boolean
-  mode: ProfileMode
   onClose: () => void
   /** после сброса памяти App сбрасывает текущую сессию: старые диффы больше не актуальны */
   onProfileReset: () => void
+  /** любая ручная правка: обновить счётчики памяти в шапке и зеркало браузера */
+  onProfileChanged: () => void
 }
 
 const CATEGORY_LABEL: Record<LifeCategory, string> = {
@@ -92,10 +92,10 @@ function errorText(unknown: unknown): string {
 }
 
 /**
- * «Рентген профиля»: прозрачный доступ ко всем пяти слоям памяти.
+ * «Память»: прозрачный доступ ко всем пяти слоям памяти.
  * Любая правка сразу пишется в профиль (PATCH/DELETE/POST) и возвращается новым снимком.
  */
-export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
+export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }: Props) {
   const [profile, setProfile] = useState<ProfileView | null>(null)
   const [tab, setTab] = useState<MemoryLayer>('life_nuances')
   const [loading, setLoading] = useState(false)
@@ -103,9 +103,21 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [draftImpact, setDraftImpact] = useState<ImpactWeight>('medium')
+  const [draftCategory, setDraftCategory] = useState<LifeCategory>('finance')
+  const [draftTtlDays, setDraftTtlDays] = useState('')
+  const [draftConfidence, setDraftConfidence] = useState(0.8)
+  const [draftDomain, setDraftDomain] = useState('')
+
+  const [contradictionDraft, setContradictionDraft] = useState({
+    declared: '',
+    observed_pattern: '',
+    defense_mechanism: '',
+    resistance_level: 0.5,
+  })
 
   const [adding, setAdding] = useState(false)
   const [newFact, setNewFact] = useState('')
@@ -154,6 +166,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
   useEffect(() => {
     if (open) {
       setNotice(null)
+      setQuery('')
       setEditingId(null)
       setAdding(false)
       setAddingAsset(false)
@@ -174,6 +187,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
   const apply = (result: { profile: ProfileView; message: string | null }) => {
     setProfile(result.profile)
     if (result.message) setNotice(result.message)
+    onProfileChanged()
   }
 
   const run = async (key: string, action: () => Promise<{ profile: ProfileView; message: string | null }>) => {
@@ -189,10 +203,38 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
     }
   }
 
-  const startEdit = (item: { id: string }, value: string, impact?: ImpactWeight) => {
+  const startNuanceEdit = (item: LifeNuance) => {
     setEditingId(item.id)
-    setDraft(value)
-    setDraftImpact(impact ?? 'medium')
+    setDraft(item.fact)
+    setDraftImpact(item.impact_weight)
+    setDraftCategory(item.category)
+    setDraftTtlDays('')
+    setAdding(false)
+  }
+
+  const startTraitEdit = (item: Trait) => {
+    setEditingId(item.id)
+    setDraft(item.label)
+    setDraftConfidence(item.confidence)
+    setAdding(false)
+  }
+
+  const startBlindEdit = (item: BlindSpot) => {
+    setEditingId(item.id)
+    setDraft(item.hypothesis)
+    setDraftDomain(item.domain)
+    setDraftConfidence(item.confidence)
+    setAdding(false)
+  }
+
+  const startContradictionEdit = (item: Contradiction) => {
+    setEditingId(item.id)
+    setContradictionDraft({
+      declared: item.declared,
+      observed_pattern: item.observed_pattern,
+      defense_mechanism: item.defense_mechanism,
+      resistance_level: item.resistance_level,
+    })
     setAdding(false)
   }
 
@@ -201,6 +243,8 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
       const result = await api.patchProfileItem('life_nuances', item.id, {
         fact: draft,
         impact_weight: draftImpact,
+        ...(draftCategory !== item.category ? { category: draftCategory } : {}),
+        ...(draftTtlDays ? { ttl_days: Number(draftTtlDays) } : {}),
         verified_by_user: true,
       })
       setEditingId(null)
@@ -209,14 +253,33 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
 
   const saveTrait = (item: Trait) =>
     run(item.id, async () => {
-      const result = await api.patchProfileItem('traits_and_cognitive', item.id, { label: draft })
+      const result = await api.patchProfileItem('traits_and_cognitive', item.id, {
+        label: draft,
+        confidence: draftConfidence,
+      })
       setEditingId(null)
       return result
     })
 
   const saveBlind = (item: BlindSpot) =>
     run(item.id, async () => {
-      const result = await api.patchProfileItem('blind_spots', item.id, { hypothesis: draft })
+      const result = await api.patchProfileItem('blind_spots', item.id, {
+        hypothesis: draft,
+        domain: draftDomain,
+        confidence: draftConfidence,
+      })
+      setEditingId(null)
+      return result
+    })
+
+  const saveContradiction = (item: Contradiction) =>
+    run(item.id, async () => {
+      const result = await api.patchProfileItem('contradictions_and_defenses', item.id, {
+        declared: contradictionDraft.declared,
+        observed_pattern: contradictionDraft.observed_pattern,
+        defense_mechanism: contradictionDraft.defense_mechanism,
+        resistance_level: contradictionDraft.resistance_level,
+      })
       setEditingId(null)
       return result
     })
@@ -308,32 +371,28 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
     blind_spots: profile?.blind_spots.length ?? 0,
     assets_and_superpowers: profile?.assets_and_superpowers.length ?? 0,
   }
+  const totalItems = Object.values(counts).reduce((sum, value) => sum + value, 0)
+  const expiredFacts = profile?.life_nuances.filter((item) => item.is_expired).length ?? 0
 
-  const editingBox = (onSave: () => void, placeholder: string) => (
-    <div className="xray__edit">
-      <textarea
-        className="xray__textarea"
-        rows={2}
-        value={draft}
-        autoFocus
-        placeholder={placeholder}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      <div className="xray__edit-actions">
-        <button
-          type="button"
-          className="btn btn--primary btn--small"
-          disabled={draft.trim().length < 3 || busyId !== null}
-          onClick={onSave}
-        >
-          сохранить
-        </button>
-        <button type="button" className="btn btn--ghost btn--small" onClick={() => setEditingId(null)}>
-          отмена
-        </button>
-      </div>
-    </div>
-  )
+  const needle = query.trim().toLowerCase()
+  const matches = (...parts: (string | null | undefined)[]) =>
+    !needle || parts.some((part) => (part ?? '').toLowerCase().includes(needle))
+  const visibleFacts =
+    profile?.life_nuances.filter((item) =>
+      matches(item.fact, CATEGORY_LABEL[item.category], IMPACT_LABEL[item.impact_weight], item.id),
+    ) ?? []
+  const visibleTraits =
+    profile?.traits_and_cognitive.filter((item) => matches(item.label, item.id)) ?? []
+  const visibleContradictions =
+    profile?.contradictions_and_defenses.filter((item) =>
+      matches(item.declared, item.observed_pattern, item.defense_mechanism, item.id),
+    ) ?? []
+  const visibleBlindSpots =
+    profile?.blind_spots.filter((item) => matches(item.domain, item.hypothesis, item.id)) ?? []
+  const visibleAssets =
+    profile?.assets_and_superpowers.filter((item) =>
+      matches(item.asset, item.leverage_potential, item.evidence, ASSET_CATEGORY_LABEL[item.category], item.id),
+    ) ?? []
 
   const assetForm = (
     draft: AssetDraft,
@@ -433,27 +492,42 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
       <section className="xray" role="dialog" aria-modal="true" aria-labelledby="xray-title">
         <header className="xray__head">
           <div>
-            <span className="kicker">рентген профиля · 5 слоёв памяти</span>
+            <span className="kicker">память профиля · 5 слоёв</span>
             <h2 className="xray__title" id="xray-title">
-              Что система знает о вас
+              Ваша память
             </h2>
             <p className="xray__lede">
-              Здесь всё, на что опираются агенты. Каждую запись можно поправить или удалить — правка сохраняется в профиль
+              Всё, на что опираются агенты. Любую запись можно поправить, продлить или удалить: правка сохраняется
               сразу и переживает следующие сессии.
             </p>
           </div>
           <div className="xray__head-side">
-            <span className={`badge ${mode === 'fresh' ? 'badge--live' : 'badge--warn'}`}>
-              {mode === 'fresh' ? 'чистый лист' : 'демо-профиль'}
-            </span>
+            <span className="badge badge--live">личный профиль</span>
             <span className="badge badge--ghost">
               обновлено {dateLabel(profile?.updated_at ?? null)}
             </span>
-            <button type="button" className="xray__close" onClick={onClose} aria-label="Закрыть рентген профиля">
+            <button type="button" className="xray__close" onClick={onClose} aria-label="Закрыть память профиля">
               ✕
             </button>
           </div>
         </header>
+
+        <div className="xray__summary">
+          <span className="xray__summary-item">
+            <b>{totalItems}</b> записей
+          </span>
+          <span className="xray__summary-item">
+            <b>{counts.life_nuances}</b> фактов
+          </span>
+          <span className={`xray__summary-item${expiredFacts > 0 ? ' xray__summary-item--warn' : ''}`}>
+            <b>{expiredFacts}</b> устарело
+          </span>
+          <span className="xray__summary-hint">
+            {expiredFacts > 0
+              ? 'Устаревший факт можно продлить одной кнопкой «подтвердить актуальность».'
+              : 'Поиск работает по текущему слою. Пустая память — это нормально: она пополняется после сессий.'}
+          </span>
+        </div>
 
         <nav className="xray__tabs" role="tablist" aria-label="слои памяти">
           {TABS.map((item) => (
@@ -484,12 +558,20 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
           </div>
         )}
 
-        {mode === 'fresh' && (
-          <p className="xray__mode-note">
-            Это память нового пользователя: чужих фактов здесь нет. Всё, что появится ниже, — из ваших собственных сессий;
-            пустой профиль означает, что агенты пока ничего о вас не знают и будут спрашивать.
-          </p>
-        )}
+        <div className="xray__search">
+          <input
+            type="search"
+            value={query}
+            placeholder="Поиск по текущему слою: факт, паттерн, домен, актив…"
+            aria-label="Поиск по памяти"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query && (
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => setQuery('')}>
+              сбросить
+            </button>
+          )}
+        </div>
 
         <div className="xray__body">
           {loading && !profile && <p className="xray__empty">читаю профиль…</p>}
@@ -498,7 +580,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {profile.life_nuances.length} фактов · актуальны {profile.life_nuances.filter((item) => !item.is_expired).length}
+                  {needle ? `${visibleFacts.length} из ${profile.life_nuances.length}` : profile.life_nuances.length} фактов · актуальны {profile.life_nuances.filter((item) => !item.is_expired).length}
                 </span>
                 <button type="button" className="btn btn--primary btn--small" onClick={() => { setAdding((value) => !value); setEditingId(null) }}>
                   + добавить факт
@@ -561,9 +643,16 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                 </div>
               )}
 
-              {profile.life_nuances.length === 0 && <p className="xray__empty">Фактов пока нет.</p>}
+              {profile.life_nuances.length === 0 && (
+                <p className="xray__empty">
+                  Фактов пока нет. Нажмите «добавить факт» или проведите сессию — агенты заполнят память сами.
+                </p>
+              )}
+              {needle && visibleFacts.length === 0 && profile.life_nuances.length > 0 && (
+                <p className="xray__empty">По запросу «{query}» в этом слое ничего не найдено.</p>
+              )}
 
-              {profile.life_nuances.map((item) => (
+              {visibleFacts.map((item) => (
                 <article key={item.id} className={`xray-card${item.is_expired ? ' xray-card--stale' : ''}`}>
                   <div className="xray-card__top">
                     <span className="xray-card__id">{item.id}</span>
@@ -581,24 +670,71 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
 
                   {editingId === item.id ? (
                     <div className="xray__edit">
-                      {editingBox(() => saveNuance(item), 'Факт без оценок и прогнозов')}
-                      <label className="xray__field xray__field--inline">
-                        <span>вес</span>
-                        <select value={draftImpact} onChange={(event) => setDraftImpact(event.target.value as ImpactWeight)}>
-                          {(Object.keys(IMPACT_LABEL) as ImpactWeight[]).map((key) => (
-                            <option key={key} value={key}>
-                              {IMPACT_LABEL[key]}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                      <textarea
+                        className="xray__textarea"
+                        rows={2}
+                        value={draft}
+                        autoFocus
+                        placeholder="Факт без оценок и прогнозов"
+                        onChange={(event) => setDraft(event.target.value)}
+                      />
+                      <div className="xray__new-row">
+                        <label className="xray__field">
+                          <span>категория</span>
+                          <select
+                            value={draftCategory}
+                            onChange={(event) => setDraftCategory(event.target.value as LifeCategory)}
+                          >
+                            {(Object.keys(CATEGORY_LABEL) as LifeCategory[]).map((key) => (
+                              <option key={key} value={key}>
+                                {CATEGORY_LABEL[key]}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="xray__field">
+                          <span>вес</span>
+                          <select
+                            value={draftImpact}
+                            onChange={(event) => setDraftImpact(event.target.value as ImpactWeight)}
+                          >
+                            {(Object.keys(IMPACT_LABEL) as ImpactWeight[]).map((key) => (
+                              <option key={key} value={key}>
+                                {IMPACT_LABEL[key]}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="xray__field xray__field--narrow">
+                          <span>TTL, дней</span>
+                          <input
+                            value={draftTtlDays}
+                            inputMode="numeric"
+                            placeholder="не менять"
+                            onChange={(event) => setDraftTtlDays(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                          />
+                        </label>
+                      </div>
+                      <div className="xray__edit-actions">
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--small"
+                          disabled={draft.trim().length < 3 || busyId !== null}
+                          onClick={() => saveNuance(item)}
+                        >
+                          сохранить
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setEditingId(null)}>
+                          отмена
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <p className="xray-card__text">{item.fact}</p>
                   )}
 
                   <div className="xray-card__actions">
-                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startEdit(item, item.fact, item.impact_weight)}>
+                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startNuanceEdit(item)}>
                       редактировать
                     </button>
                     <button type="button" className="btn btn--ghost btn--small" disabled={busyId !== null} onClick={() => refreshTtl(item)}>
@@ -616,10 +752,15 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
           {profile && tab === 'traits_and_cognitive' && (
             <div className="xray__list">
               <div className="xray__toolbar">
-                <span className="xray__count">{profile.traits_and_cognitive.length} паттернов</span>
+                <span className="xray__count">
+                  {needle ? `${visibleTraits.length} из ${profile.traits_and_cognitive.length}` : profile.traits_and_cognitive.length} паттернов
+                </span>
                 <span className="xray__hint">уверенность ниже 50% — ещё догадка, выше 80% — система опирается как на факт</span>
               </div>
-              {profile.traits_and_cognitive.map((item: Trait) => (
+              {needle && visibleTraits.length === 0 && profile.traits_and_cognitive.length > 0 && (
+                <p className="xray__empty">По запросу «{query}» паттернов не найдено.</p>
+              )}
+              {visibleTraits.map((item: Trait) => (
                 <article key={item.id} className="xray-card">
                   <div className="xray-card__top">
                     <span className="xray-card__id">{item.id}</span>
@@ -630,7 +771,42 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
 
                   {editingId === item.id ? (
-                    editingBox(() => saveTrait(item), 'Как сформулировать паттерн по-вашему')
+                    <div className="xray__edit">
+                      <textarea
+                        className="xray__textarea"
+                        rows={2}
+                        value={draft}
+                        autoFocus
+                        placeholder="Как сформулировать паттерн по-вашему"
+                        onChange={(event) => setDraft(event.target.value)}
+                      />
+                      <label className="xray__field xray__field--inline">
+                        <span>уверенность, %</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round(draftConfidence * 100)}
+                          onChange={(event) =>
+                            setDraftConfidence(Math.min(1, Math.max(0, Number(event.target.value) / 100)))
+                          }
+                        />
+                      </label>
+                      <div className="xray__edit-actions">
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--small"
+                          disabled={draft.trim().length < 3 || busyId !== null}
+                          onClick={() => saveTrait(item)}
+                        >
+                          сохранить
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setEditingId(null)}>
+                          отмена
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <p className="xray-card__text">{item.label}</p>
                   )}
@@ -641,7 +817,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
 
                   <div className="xray-card__actions">
-                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startEdit(item, item.label)}>
+                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startTraitEdit(item)}>
                       редактировать
                     </button>
                     <button
@@ -659,17 +835,24 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
                 </article>
               ))}
-              {profile.traits_and_cognitive.length === 0 && <p className="xray__empty">Паттернов пока нет.</p>}
+              {profile.traits_and_cognitive.length === 0 && (
+                <p className="xray__empty">Паттернов пока нет: они появляются после сессий, когда система видит повторяющееся поведение.</p>
+              )}
             </div>
           )}
 
           {profile && tab === 'contradictions_and_defenses' && (
             <div className="xray__list">
               <div className="xray__toolbar">
-                <span className="xray__count">{profile.contradictions_and_defenses.length} расхождений</span>
+                <span className="xray__count">
+                  {needle ? `${visibleContradictions.length} из ${profile.contradictions_and_defenses.length}` : profile.contradictions_and_defenses.length} расхождений
+                </span>
                 <span className="xray__hint">resistance — насколько система считает это защитой, а не случайностью</span>
               </div>
-              {profile.contradictions_and_defenses.map((item: Contradiction) => (
+              {needle && visibleContradictions.length === 0 && profile.contradictions_and_defenses.length > 0 && (
+                <p className="xray__empty">По запросу «{query}» расхождений не найдено.</p>
+              )}
+              {visibleContradictions.map((item: Contradiction) => (
                 <article key={item.id} className={`xray-card${item.status !== 'active' ? ' xray-card--muted' : ''}`}>
                   <div className="xray-card__top">
                     <span className="xray-card__id">{item.id}</span>
@@ -678,22 +861,99 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                     </span>
                     <span className="tag tag--dim">случаев: {item.evidence_count}</span>
                   </div>
-                  <div className="xray-split">
-                    <div>
-                      <span className="xray-split__label">декларирует</span>
-                      <p className="xray-card__text">{item.declared}</p>
+                  {editingId === item.id ? (
+                    <div className="xray__edit xray-edit-stack">
+                      <label className="xray__field">
+                        <span>декларирует</span>
+                        <textarea
+                          className="xray__textarea"
+                          rows={2}
+                          value={contradictionDraft.declared}
+                          onChange={(event) =>
+                            setContradictionDraft((current) => ({ ...current, declared: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="xray__field">
+                        <span>делает на самом деле</span>
+                        <textarea
+                          className="xray__textarea"
+                          rows={2}
+                          value={contradictionDraft.observed_pattern}
+                          onChange={(event) =>
+                            setContradictionDraft((current) => ({ ...current, observed_pattern: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="xray__field">
+                        <span>защитный механизм</span>
+                        <textarea
+                          className="xray__textarea"
+                          rows={2}
+                          value={contradictionDraft.defense_mechanism}
+                          onChange={(event) =>
+                            setContradictionDraft((current) => ({ ...current, defense_mechanism: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="xray__field xray__field--inline">
+                        <span>сопротивление, %</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round(contradictionDraft.resistance_level * 100)}
+                          onChange={(event) =>
+                            setContradictionDraft((current) => ({
+                              ...current,
+                              resistance_level: Math.min(1, Math.max(0, Number(event.target.value) / 100)),
+                            }))
+                          }
+                        />
+                      </label>
+                      <div className="xray__edit-actions">
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--small"
+                          disabled={
+                            contradictionDraft.declared.trim().length < 3 ||
+                            contradictionDraft.observed_pattern.trim().length < 3 ||
+                            contradictionDraft.defense_mechanism.trim().length < 3 ||
+                            busyId !== null
+                          }
+                          onClick={() => saveContradiction(item)}
+                        >
+                          сохранить
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setEditingId(null)}>
+                          отмена
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <span className="xray-split__label">делает на самом деле</span>
-                      <p className="xray-card__text">{item.observed_pattern}</p>
-                    </div>
-                  </div>
-                  <p className="xray-card__defense">Защитный механизм: {item.defense_mechanism}</p>
-                  <div className="xray-bar xray-bar--warn">
-                    <span className="xray-bar__fill" style={{ width: `${Math.round(item.resistance_level * 100)}%` }} />
-                    <span className="xray-bar__label">сопротивление {percent(item.resistance_level)}</span>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="xray-split">
+                        <div>
+                          <span className="xray-split__label">декларирует</span>
+                          <p className="xray-card__text">{item.declared}</p>
+                        </div>
+                        <div>
+                          <span className="xray-split__label">делает на самом деле</span>
+                          <p className="xray-card__text">{item.observed_pattern}</p>
+                        </div>
+                      </div>
+                      <p className="xray-card__defense">Защитный механизм: {item.defense_mechanism}</p>
+                      <div className="xray-bar xray-bar--warn">
+                        <span className="xray-bar__fill" style={{ width: `${Math.round(item.resistance_level * 100)}%` }} />
+                        <span className="xray-bar__label">сопротивление {percent(item.resistance_level)}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="xray-card__actions">
+                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startContradictionEdit(item)}>
+                      редактировать
+                    </button>
                     <button type="button" className="btn btn--ghost btn--small" disabled={busyId !== null || item.status === 'resolved'} onClick={() => setStatus('contradictions_and_defenses', item.id, 'resolved')}>
                       отметить решённым
                     </button>
@@ -706,17 +966,24 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
                 </article>
               ))}
-              {profile.contradictions_and_defenses.length === 0 && <p className="xray__empty">Расхождений не зафиксировано.</p>}
+              {profile.contradictions_and_defenses.length === 0 && (
+                <p className="xray__empty">Расхождений не зафиксировано — это не ошибка: слой заполняется, когда слова и поведение расходятся.</p>
+              )}
             </div>
           )}
 
           {profile && tab === 'blind_spots' && (
             <div className="xray__list">
               <div className="xray__toolbar">
-                <span className="xray__count">{profile.blind_spots.length} зон</span>
+                <span className="xray__count">
+                  {needle ? `${visibleBlindSpots.length} из ${profile.blind_spots.length}` : profile.blind_spots.length} зон
+                </span>
                 <span className="xray__hint">это гипотезы, а не факты: агенты не подают их как данность</span>
               </div>
-              {profile.blind_spots.map((item: BlindSpot) => (
+              {needle && visibleBlindSpots.length === 0 && profile.blind_spots.length > 0 && (
+                <p className="xray__empty">По запросу «{query}» слепых зон не найдено.</p>
+              )}
+              {visibleBlindSpots.map((item: BlindSpot) => (
                 <article key={item.id} className={`xray-card${item.status === 'rejected' ? ' xray-card--muted' : ''}`}>
                   <div className="xray-card__top">
                     <span className="xray-card__id">{item.id}</span>
@@ -728,13 +995,57 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
 
                   {editingId === item.id ? (
-                    editingBox(() => saveBlind(item), 'Как звучит это подозрение по-вашему')
+                    <div className="xray__edit">
+                      <label className="xray__field">
+                        <span>домен</span>
+                        <input
+                          className="xray__input"
+                          value={draftDomain}
+                          placeholder="Например: карьера, деньги, отношения"
+                          onChange={(event) => setDraftDomain(event.target.value)}
+                        />
+                      </label>
+                      <textarea
+                        className="xray__textarea"
+                        rows={2}
+                        value={draft}
+                        autoFocus
+                        placeholder="Как звучит это подозрение по-вашему"
+                        onChange={(event) => setDraft(event.target.value)}
+                      />
+                      <label className="xray__field xray__field--inline">
+                        <span>уверенность, %</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round(draftConfidence * 100)}
+                          onChange={(event) =>
+                            setDraftConfidence(Math.min(1, Math.max(0, Number(event.target.value) / 100)))
+                          }
+                        />
+                      </label>
+                      <div className="xray__edit-actions">
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--small"
+                          disabled={draft.trim().length < 3 || draftDomain.trim().length < 2 || busyId !== null}
+                          onClick={() => saveBlind(item)}
+                        >
+                          сохранить
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setEditingId(null)}>
+                          отмена
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <p className="xray-card__text">{item.hypothesis}</p>
                   )}
 
                   <div className="xray-card__actions">
-                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startEdit(item, item.hypothesis)}>
+                    <button type="button" className="btn btn--ghost btn--small" onClick={() => startBlindEdit(item)}>
                       редактировать
                     </button>
                     <button type="button" className="btn btn--ghost btn--small" disabled={busyId !== null || item.status === 'confirmed'} onClick={() => setStatus('blind_spots', item.id, 'confirmed')}>
@@ -749,14 +1060,18 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   </div>
                 </article>
               ))}
-              {profile.blind_spots.length === 0 && <p className="xray__empty">Слепых зон нет.</p>}
+              {profile.blind_spots.length === 0 && (
+                <p className="xray__empty">Слепых зон нет: система пока не нашла непроверенных догадок.</p>
+              )}
             </div>
           )}
 
           {profile && tab === 'assets_and_superpowers' && (
             <div className="xray__list">
               <div className="xray__toolbar">
-                <span className="xray__count">{profile.assets_and_superpowers.length} активов</span>
+                <span className="xray__count">
+                  {needle ? `${visibleAssets.length} из ${profile.assets_and_superpowers.length}` : profile.assets_and_superpowers.length} активов
+                </span>
                 <span className="xray__hint">
                   только доказанные сильные стороны: пустые комплименты система не записывает
                 </span>
@@ -782,6 +1097,10 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                   'добавить актив',
                 )}
 
+              {needle && visibleAssets.length === 0 && profile.assets_and_superpowers.length > 0 && (
+                <p className="xray__empty">По запросу «{query}» активов не найдено.</p>
+              )}
+
               {profile.assets_and_superpowers.length === 0 && !addingAsset && (
                 <p className="xray__empty">
                   Активов пока нет. Агент 5 добавит их, когда в сессии появится проверяемый факт: навык, цифры отклика
@@ -789,7 +1108,7 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
                 </p>
               )}
 
-              {profile.assets_and_superpowers.map((item) => (
+              {visibleAssets.map((item) => (
                 <article key={item.id} className="xray-card xray-asset">
                   <div className="xray-card__top">
                     <span className="xray-card__id">{item.id}</span>
@@ -863,15 +1182,9 @@ export function ProfileXray({ open, mode, onClose, onProfileReset }: Props) {
               className={`btn btn--small ${confirmReset ? 'btn--danger' : 'btn--ghost'}`}
               disabled={busyId === 'reset'}
               onClick={() => void resetMemory()}
-              title={mode === 'fresh' ? 'Создать пустой профиль заново' : 'Вернуть демо-профиль к seed-файлу'}
+              title="Создать пустую память заново: все записи будут удалены"
             >
-              {busyId === 'reset'
-                ? 'сбрасываю…'
-                : confirmReset
-                  ? 'точно сбросить?'
-                  : mode === 'fresh'
-                    ? 'сбросить чистый профиль'
-                    : 'вернуть демо-профиль'}
+              {busyId === 'reset' ? 'сбрасываю…' : confirmReset ? 'точно стереть память?' : 'стереть память'}
             </button>
           </div>
         </footer>

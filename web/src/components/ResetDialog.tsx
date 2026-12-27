@@ -1,9 +1,6 @@
-import type { ProfileMode } from '../types'
-
 interface Props {
   open: boolean
   busy: boolean
-  profileMode: ProfileMode
   onClose: () => void
   /** очистить только текущую сессию и локальный черновик — память профиля остаётся */
   onClearSession: () => void
@@ -15,10 +12,8 @@ interface Props {
  * Принудительный сброс: прогресс сессии восстанавливается после обновления страницы,
  * поэтому стереть его можно только здесь — осознанно и с явным выбором «память тоже».
  */
-export function ResetDialog({ open, busy, profileMode, onClose, onClearSession, onClearAll }: Props) {
+export function ResetDialog({ open, busy, onClose, onClearSession, onClearAll }: Props) {
   if (!open) return null
-
-  const memoryResult = profileMode === 'fresh' ? 'память станет пустой' : 'демо-профиль вернётся к исходным фактам'
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -67,7 +62,7 @@ export function ResetDialog({ open, busy, profileMode, onClose, onClearSession, 
             <div className="reset-option__text">
               <b>Сбросить всё, включая память</b>
               <span>
-                Сессия и накопленный профиль очищаются: {memoryResult}. Агенты снова начнут с нуля.
+                Сессия и накопленный профиль очищаются: память станет пустой. Агенты снова начнут с нуля.
               </span>
             </div>
             <button type="button" className="btn btn--danger btn--small" disabled={busy} onClick={onClearAll}>

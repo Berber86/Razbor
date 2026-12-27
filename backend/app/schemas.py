@@ -365,10 +365,10 @@ ProfileMode = Literal["demo", "fresh"]
 
 
 class ProfileView(BaseModel):
-    """Все пять слоёв для «Рентгена профиля» + актуальность фактов."""
+    """Все пять слоёв для «Памяти» + актуальность фактов."""
 
     schema_version: str
-    mode: ProfileMode = "demo"
+    mode: ProfileMode = "fresh"
     user_id: str
     updated_at: datetime | None = None
     note: str | None = None
@@ -385,12 +385,12 @@ class ProfileView(BaseModel):
         cls,
         profile: UserProfile,
         now: datetime | None = None,
-        mode: str = "demo",
+        mode: str = "fresh",
     ) -> "ProfileView":
         moment = now or utc_now()
         return cls(
             schema_version=profile.schema_version,
-            mode="fresh" if mode == "fresh" else "demo",
+            mode="demo" if mode == "demo" else "fresh",
             user_id=profile.user_id,
             updated_at=profile.updated_at,
             note=profile.note,
@@ -1253,8 +1253,8 @@ class SessionFile(BaseModel):
     dossier: "Dossier | None" = None
     # ── Итерация 4 ──
     memory_consolidation: "MemoryConsolidation | None" = None
-    # Режим памяти фиксируется на старте сессии: демо-профиль или чистый лист нового пользователя.
-    profile_mode: ProfileMode = "demo"
+    # Режим памяти фиксируется на старте сессии. Продуктовый режим — личный профиль (fresh).
+    profile_mode: ProfileMode = "fresh"
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -1292,8 +1292,8 @@ class SessionSnapshot(BaseModel):
     initial_extraction: InitialExtraction
     calibration_schema: CalibrationSchema
     llm: LLMRunInfo | None = None
-    # режим памяти фиксируется вместе со снимком, иначе холодный инстанс уведёт сессию в демо-профиль
-    profile_mode: ProfileMode = "demo"
+    # режим памяти фиксируется вместе со снимком, чтобы холодный инстанс не потерял профиль
+    profile_mode: ProfileMode = "fresh"
 
 
 class CalibrateRequest(BaseModel):
@@ -1327,7 +1327,7 @@ class StartSessionResponse(BaseModel):
     initial_extraction: InitialExtraction
     calibration_schema: CalibrationSchema
     profile_summary: ProfileSummary
-    profile_mode: ProfileMode = "demo"
+    profile_mode: ProfileMode = "fresh"
     llm: LLMRunInfo
 
 
@@ -1806,7 +1806,7 @@ class MemoryConsolidateResponse(BaseModel):
     llm: list[LLMRunInfo] = Field(default_factory=list)
 
 
-# ────────────────────────── CRUD «Рентгена профиля» ──────────────────────────
+# ────────────────────────── CRUD «Памяти» ──────────────────────────
 
 
 class NuanceCreateRequest(BaseModel):
@@ -1821,7 +1821,7 @@ class NuanceCreateRequest(BaseModel):
 
 
 class AssetCreateRequest(BaseModel):
-    """Ручное добавление актива из «Рентгена профиля»: источник сразу user_edited."""
+    """Ручное добавление актива из «Памяти»: источник сразу user_edited."""
 
     model_config = ConfigDict(extra="forbid")
 

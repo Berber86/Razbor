@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, getProfileMode, setProfileMode } from './api'
+import { api, ApiError, getProfileMode } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
-import { ModeSwitch } from './components/ModeSwitch'
 import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
 import { ResetDialog } from './components/ResetDialog'
 import {
   DEFAULT_SETTINGS,
   PROVIDERS,
-  apiKeySource,
+  effectiveLlm,
   loadSettings,
   saveSettings,
+  serverKeySource,
   toRequestSettings,
 } from './lib/llm-settings'
-import { loadProfileMode, type ProfileMode } from './lib/profile-mode'
+import type { ProfileMode } from './lib/profile-mode'
 import {
   clearProfileMirror,
   loadProfileMirror,
@@ -125,7 +125,7 @@ export default function App() {
   const [settings, setSettings] = useState<LLMSettings>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
-  const [profileMode, setProfileModeState] = useState<ProfileMode>('demo')
+  const [profileMode] = useState<ProfileMode>(() => getProfileMode())
   const [memoryBusy, setMemoryBusy] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
   const [query, setQuery] = useState(restored?.query ?? '')
@@ -199,15 +199,13 @@ export default function App() {
   useEffect(() => {
     setSettings(loadSettings())
     setHypothesesCount(loadHypothesesCount())
-    // режим памяти восстанавливается до первого запроса: api проставляет его в каждый вызов
-    const mode = setProfileMode(loadProfileMode())
-    setProfileModeState(mode)
-    void ensureMemoryHydrated(mode)
+    // профиль всегда личный: api проставляет режим в каждый запрос
+    void ensureMemoryHydrated(profileMode)
     api
       .providers()
       .then(setCatalog)
       .catch(() => setCatalog(null))
-  }, [ensureMemoryHydrated])
+  }, [ensureMemoryHydrated, profileMode])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -575,20 +573,6 @@ export default function App() {
     setHypothesesCount(saveHypothesesCount(next))
   }
 
-  /** Переключение памяти: демо-профиль ↔ чистый лист. Текущая сессия сбрасывается. */
-  const handleProfileMode = (next: ProfileMode) => {
-    if (next === profileMode) return
-    setProfileModeState(setProfileMode(next))
-    clearSessionState()
-    setError(null)
-    setErrorDetails([])
-    setErrorDiagnostics([])
-    setMemoryNotice(null)
-    // Новый режим — новый профиль: старый промис восстановления к нему не относится.
-    hydrationRef.current = null
-    void ensureMemoryHydrated(next)
-  }
-
   const handleProfileReset = () => {
     // память сброшена: старые диффы и досье больше не соответствуют профилю
     clearSessionState()
@@ -691,8 +675,10 @@ export default function App() {
     step === 'dossier_loading' ||
     step === 'dossier'
 
-  const providerMeta = PROVIDERS[settings.provider]
-  const keySource = apiKeySource(settings.provider, settings, catalog)
+  const effective = effectiveLlm(settings)
+  const providerMeta = PROVIDERS[effective.provider]
+  const keySource =
+    effective.keySource === 'browser' ? 'browser' : serverKeySource(effective.provider, catalog)
   const keyReady = keySource === 'browser' || keySource === 'server'
   const keySourceLabel =
     keySource === 'browser'
@@ -773,8 +759,6 @@ export default function App() {
         </nav>
 
         <div className="badges">
-          <ModeSwitch mode={profileMode} busy={busy} onChange={handleProfileMode} />
-
           <div className="swarm-pick" role="group" aria-label="размер роя гипотез">
             <span className="swarm-pick__label">рой</span>
             {HYPOTHESES_OPTIONS.map((option) => (
@@ -816,13 +800,13 @@ export default function App() {
           <button
             className="xray-button"
             onClick={() => setProfileOpen(true)}
-            title="Рентген профиля: реальность, паттерны, противоречия, слепые зоны, активы"
+            title="Память: факты, паттерны, противоречия, слепые зоны и активы — можно править вручную"
             aria-haspopup="dialog"
           >
             <span className="xray-button__icon" aria-hidden>
               ◉
             </span>
-            <span className="xray-button__label">рентген профиля</span>
+            <span className="xray-button__label">память</span>
           </button>
 
           <button
@@ -835,7 +819,7 @@ export default function App() {
               ⚿
             </span>
             <span className="llm-button__provider">{providerMeta.label}</span>
-            <span className="llm-button__model">{settings.model}</span>
+            <span className="llm-button__model">{effective.model}</span>
             <span className={keyReady ? 'dot dot--live' : 'dot dot--warn'} aria-hidden />
           </button>
         </div>
@@ -902,8 +886,7 @@ export default function App() {
             health={health}
             busy={busy}
             initialQuery={query}
-            profileMode={profileMode}
-            onSwitchProfileMode={handleProfileMode}
+            onOpenProfile={() => setProfileOpen(true)}
             onSubmit={handleStart}
           />
         )}
@@ -1059,7 +1042,7 @@ export default function App() {
           <span className="dot" /> {health ? `режим ${health.llm_mode}` : 'нет данных'}
         </span>
         <span className="statusbar__item statusbar__llm">
-          llm {providerMeta.label} / {settings.model} · {keySourceLabel}
+          llm {providerMeta.label} / {effective.model} · {keySourceLabel}
         </span>
         <span className="statusbar__item statusbar__swarm">
           {step === 'dossier'
@@ -1086,15 +1069,17 @@ export default function App() {
 
       <ProfileXray
         open={profileOpen}
-        mode={profileMode}
         onClose={() => setProfileOpen(false)}
         onProfileReset={handleProfileReset}
+        onProfileChanged={() => {
+          void api.health().then(setHealth).catch(() => setHealth(null))
+          void refreshProfileMirror()
+        }}
       />
 
       <ResetDialog
         open={resetOpen}
         busy={busy}
-        profileMode={profileMode}
         onClose={() => setResetOpen(false)}
         onClearSession={handleClearSession}
         onClearAll={handleClearAll}

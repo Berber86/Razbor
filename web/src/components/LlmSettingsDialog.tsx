@@ -3,9 +3,12 @@ import {
   MODEL_PATTERN,
   PROVIDERS,
   PROVIDER_IDS,
+  SERVER_FALLBACK_MODEL,
+  SERVER_FALLBACK_PROVIDER,
   activeKey,
   apiKeySource,
   providerHost,
+  serverKeySource,
   suggestionsFor,
 } from '../lib/llm-settings'
 import type { LLMSettings, LLMProviderId, ProvidersCatalog } from '../types'
@@ -73,6 +76,8 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
   const modelValid = MODEL_PATTERN.test(draft.model.trim())
   const keyPresent = activeKey(draft).length > 0
   const keySource = apiKeySource(provider, draft, catalog)
+  const serverFallbackSource = serverKeySource(SERVER_FALLBACK_PROVIDER, catalog)
+  const fallbackMeta = PROVIDERS[SERVER_FALLBACK_PROVIDER]
   const selectedIsDefault = draft.model.trim() === meta.defaultModel.trim()
   const manualCandidate = modelQuery.trim()
 
@@ -136,9 +141,22 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         )}
 
         <p className="dialog__intro">
-          Выбери провайдера карточкой, затем модель из каталога CAD. Сначала ключ берётся из localStorage этого браузера;
-          если поле пустое — сервер использует свой env-ключ. В файлы сессий и логи ключ не попадает.
+          Выбери провайдера карточкой, затем модель из каталога CAD. Сначала ключ берётся из localStorage этого браузера.
+          Если своего ключа нет, работает серверный профиль: <b>{fallbackMeta.label}</b> и модель{' '}
+          <b>{SERVER_FALLBACK_MODEL}</b>. В файлы сессий и логи ключ не попадает.
         </p>
+
+        {!keyPresent && (
+          <div className="notice notice--warn notice--inline">
+            <span aria-hidden>◆</span>
+            <span>
+              В браузере нет ключа для {meta.label}: запросы уйдут через серверный профиль{' '}
+              <b>{fallbackMeta.label} / {SERVER_FALLBACK_MODEL}</b>
+              {serverFallbackSource === 'missing' ? ' — но серверный ключ Hydra не настроен, live-запрос не пройдёт.' : '.'}
+              {' '}Провайдер и модель ниже начнут действовать после ввода собственного ключа.
+            </span>
+          </div>
+        )}
 
         <span className="dialog__label">провайдер · каталог CAD</span>
         <div className="provider-grid" role="group" aria-label="Провайдер LLM">
@@ -291,9 +309,10 @@ export function LlmSettingsDialog({ open, value, catalog, serverMock, onClose, o
         </div>
         <p className="dialog__hint">
           {meta.baseUrl}
-          {serverInfo?.env_key_configured
-            ? ` · на сервере задан ${meta.envKey}: если поле пустое, ключ возьмётся оттуда`
-            : ` · серверного ${meta.envKey} нет: для live-режима нужен ключ здесь`}
+          {keyPresent
+            ? ' · ключ из браузера имеет приоритет'
+            : ` · без ключа в браузере запросы идут через серверный профиль ${fallbackMeta.label} / ${SERVER_FALLBACK_MODEL}`}
+          {serverInfo?.env_key_configured ? ` · на сервере задан ${meta.envKey}` : ''}
         </p>
 
         <div className="key-warning">

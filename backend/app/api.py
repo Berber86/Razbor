@@ -690,7 +690,7 @@ def list_sessions(limit: int = 20) -> dict:
 
 @router.get("/profile", response_model=ProfileView)
 def get_profile() -> ProfileView:
-    """Все пять слоёв памяти для «Рентгена профиля». TTL считается на момент ответа."""
+    """Все пять слоёв памяти для «Памяти». TTL считается на момент ответа."""
     profile = _load_profile_or_500()
     return ProfileView.from_profile(profile, mode=store.current_profile_mode())
 
@@ -757,7 +757,7 @@ def create_profile_nuance(payload: NuanceCreateRequest) -> ProfileItemResponse:
 
 @router.post("/profile/assets", response_model=ProfileItemResponse, tags=["memory"])
 def create_profile_asset(payload: AssetCreateRequest) -> ProfileItemResponse:
-    """Ручное добавление актива: источник user_edited, доступно в «Рентгене профиля»."""
+    """Ручное добавление актива: источник user_edited, доступно в «Памяти»."""
     view, asset = memory_flow.create_asset(payload)
     return ProfileItemResponse(
         profile=view,

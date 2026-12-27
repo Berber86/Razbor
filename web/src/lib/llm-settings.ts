@@ -21,7 +21,7 @@ export const PROVIDERS: Record<
   hydra: {
     label: 'Hydra AI',
     baseUrl: 'https://api.hydraai.ru/v1',
-    defaultModel: 'grok-4.7',
+    defaultModel: 'pro/glm-5.3-flash',
     envKey: 'HYDRA_API_KEY',
   },
   openrouter: {
@@ -39,6 +39,14 @@ export const PROVIDERS: Record<
 }
 
 export const PROVIDER_IDS: LLMProviderId[] = ['hydra', 'openrouter', 'routerai']
+
+/**
+ * Серверный профиль: если в браузере нет ключа, запросы всегда идут на ключ
+ * Гидры из env Vercel с этой моделью. Выбор в окне настроек начнёт действовать
+ * только после ввода собственного ключа.
+ */
+export const SERVER_FALLBACK_PROVIDER: LLMProviderId = 'hydra'
+export const SERVER_FALLBACK_MODEL = 'pro/glm-5.3-flash'
 
 /** Актуальный каталог CAD (llm_parser.PROVIDERS_CATALOG) — офлайн-зеркало для первого рендера. */
 export const MODEL_SUGGESTIONS: Record<LLMProviderId, string[]> = {
@@ -70,7 +78,7 @@ export const MODEL_PATTERN = /^[\w./:-]+$/
 
 export const DEFAULT_SETTINGS: LLMSettings = {
   provider: 'hydra',
-  model: PROVIDERS.hydra.defaultModel,
+  model: SERVER_FALLBACK_MODEL,
   keys: { hydra: '', openrouter: '', routerai: '' },
 }
 
@@ -134,6 +142,11 @@ export function apiKeySource(
   catalog: ProvidersCatalog | null,
 ): ApiKeySource {
   if ((settings.keys[provider] ?? '').trim().length > 0) return 'browser'
+  return serverKeySource(provider, catalog)
+}
+
+/** Статус только серверного ключа провайдера — без учёта localStorage. */
+export function serverKeySource(provider: LLMProviderId, catalog: ProvidersCatalog | null): ApiKeySource {
   if (!catalog) return 'unknown'
   const serverInfo = catalog.providers.find((item) => item.id === provider)
   return serverInfo?.env_key_configured ? 'server' : 'missing'
@@ -149,11 +162,26 @@ export function providerHost(provider: LLMProviderId): string {
  * Пустая строка — валидный сигнал «в localStorage ключа нет, бери env на сервере».
  */
 export function toRequestSettings(settings: LLMSettings): LLMRequestSettings {
+  const apiKey = activeKey(settings)
+  if (!apiKey) {
+    return { provider: SERVER_FALLBACK_PROVIDER, model: SERVER_FALLBACK_MODEL, api_key: '' }
+  }
   return {
     provider: settings.provider,
     model: settings.model,
-    api_key: activeKey(settings),
+    api_key: apiKey,
   }
+}
+
+/** Что реально уйдёт в запросе: серверный профиль при пустом ключе браузера. */
+export function effectiveLlm(settings: LLMSettings): {
+  provider: LLMProviderId
+  model: string
+  keySource: 'browser' | 'server'
+} {
+  const apiKey = activeKey(settings)
+  if (!apiKey) return { provider: SERVER_FALLBACK_PROVIDER, model: SERVER_FALLBACK_MODEL, keySource: 'server' }
+  return { provider: settings.provider, model: settings.model, keySource: 'browser' }
 }
 
 /** Серверный каталог → подсказки моделей (если API ответил, приоритет у него). */
