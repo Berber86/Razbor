@@ -39,7 +39,7 @@ def test_legacy_profile_without_assets_reads_as_empty_layer(client):
 
     view = client.get("/api/profile").json()
     assert view["assets_and_superpowers"] == []
-    assert client.get("/api/health").json()["profile_modes"]["demo"]["assets_count"] == 0
+    assert view["assets_and_superpowers"] == []
 
 
 def test_serializer_exposes_assets_as_explicit_block():

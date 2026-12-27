@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, getProfileMode } from './api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, ApiError, getProfileMode, setActiveProfile } from './api'
 import { LlmSettingsDialog } from './components/LlmSettingsDialog'
 import { ProfileXray } from './components/ProfileXray'
 import { RadarPanel } from './components/RadarPanel'
@@ -14,12 +14,7 @@ import {
   toRequestSettings,
 } from './lib/llm-settings'
 import type { ProfileMode } from './lib/profile-mode'
-import {
-  clearProfileMirror,
-  loadProfileMirror,
-  profileItemCount,
-  saveProfileMirror,
-} from './lib/profile-mirror'
+import { clearProfile, loadProfile, saveProfile } from './lib/profile-store'
 import {
   clearStoredSession,
   isRestorableStep,
@@ -46,6 +41,7 @@ import type {
   ParadoxResponse,
   ProbeAnswerPayload,
   ProbeAnswerResponse,
+  ProfileView,
   ProvidersCatalog,
   RouteId,
   SessionFile,
@@ -105,17 +101,6 @@ const stepTitle = (step: Step) => STEP_TITLES[step]
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
-/** Сколько записей памяти сервер отдаёт для режима: этим проверяем, потерян ли профиль. */
-function memoryItems(health: Health | null, mode: ProfileMode): number {
-  const state = health?.profile_modes?.[mode]
-  return (
-    (state?.traits_count ?? 0) +
-    (state?.current_facts_count ?? 0) +
-    (state?.blind_spots_count ?? 0) +
-    (state?.assets_count ?? 0)
-  )
-}
-
 export default function App() {
   // черновик сессии из этого браузера: F5 не должен отбрасывать на Шаг 1
   const [restored] = useState(() => reconcileStoredSession(loadStoredSession()))
@@ -126,6 +111,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [profileMode] = useState<ProfileMode>(() => getProfileMode())
+  const [profile, setProfile] = useState<ProfileView>(() => loadProfile(getProfileMode()))
   const [memoryBusy, setMemoryBusy] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
   const [query, setQuery] = useState(restored?.query ?? '')
@@ -133,7 +119,6 @@ export default function App() {
   const [session, setSession] = useState<SessionFile | null>(restored?.session ?? null)
   const [resetOpen, setResetOpen] = useState(false)
   const [restoredNotice, setRestoredNotice] = useState(Boolean(restored && restored.step !== 'input'))
-  const [memoryNotice, setMemoryNotice] = useState<string | null>(null)
   const [hypothesesCount, setHypothesesCount] = useState<HypothesesCount>(DEFAULT_HYPOTHESES_COUNT)
   const [swarm, setSwarm] = useState<SwarmInitResponse | null>(null)
   const [answer, setAnswer] = useState<ProbeAnswerResponse | null>(null)
@@ -142,70 +127,33 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<string[]>([])
   const [errorDiagnostics, setErrorDiagnostics] = useState<string[]>([])
-  // Один и тот же промис восстановления: старт сессии обязан дождаться импорта зеркала,
-  // иначе сервер холодным стартом отдаст пустой профиль и накопленная память «потеряется».
-  const hydrationRef = useRef<{ mode: ProfileMode; promise: Promise<void> } | null>(null)
-
-  /** Свежий профиль → зеркало в браузере: при холодном старте инстанса память вернём сами. */
-  const refreshProfileMirror = useCallback(async () => {
-    const mode = getProfileMode()
-    try {
-      const view = await api.getProfile()
-      if (profileItemCount(view) > 0) saveProfileMirror(mode, view)
-      else clearProfileMirror(mode)
-    } catch {
-      // профиль недоступен — зеркало не трогаем, чтобы не стереть последнюю копию
-    }
-  }, [])
-
-  /** health + возврат памяти из браузерного зеркала, если сервер стартовал с пустым профилем. */
-  const hydrateMemory = useCallback(
-    async (mode: ProfileMode) => {
-      let current = await api.health().catch(() => null)
-      if (current && memoryItems(current, mode) === 0) {
-        const mirror = loadProfileMirror(mode)
-        if (mirror && profileItemCount(mirror.profile) > 0) {
-          try {
-            const response = await api.importProfile(mirror.profile, mode)
-            if (response.imported) {
-              setMemoryNotice(
-                `Память из прошлых сессий восстановлена: ${profileItemCount(response.profile)} записей. ` +
-                  'Сервер потерял профиль при холодном старте — данные вернул этот браузер.',
-              )
-              current = await api.health().catch(() => current)
-            }
-          } catch {
-            // импорт не критичен: продолжаем с тем, что реально есть на сервере
-          }
-        }
-      }
-      setHealth(current)
-      if (current) void refreshProfileMirror()
+  const applyProfile = useCallback(
+    (next: ProfileView): ProfileView => {
+      const saved = saveProfile(profileMode, next)
+      setProfile(saved)
+      setActiveProfile(saved)
+      return saved
     },
-    [refreshProfileMirror],
+    [profileMode],
   )
 
-  const ensureMemoryHydrated = useCallback(
-    (mode: ProfileMode): Promise<void> => {
-      const current = hydrationRef.current
-      if (current && current.mode === mode) return current.promise
-      const promise = hydrateMemory(mode)
-      hydrationRef.current = { mode, promise }
-      return promise
-    },
-    [hydrateMemory],
-  )
+  useEffect(() => {
+    // Каждый запрос несёт актуальную память; сервер её не хранит.
+    setActiveProfile(profile)
+  }, [profile])
 
   useEffect(() => {
     setSettings(loadSettings())
     setHypothesesCount(loadHypothesesCount())
-    // профиль всегда личный: api проставляет режим в каждый запрос
-    void ensureMemoryHydrated(profileMode)
     api
       .providers()
       .then(setCatalog)
       .catch(() => setCatalog(null))
-  }, [ensureMemoryHydrated, profileMode])
+    api
+      .health()
+      .then(setHealth)
+      .catch(() => setHealth(null))
+  }, [])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -248,8 +196,6 @@ export default function App() {
     setRestoredNotice(false)
     setStep('loading')
     try {
-      // Жёсткий барьер: сначала профиль на сервере (включая импорт зеркала), только потом сессия.
-      await ensureMemoryHydrated(profileMode)
       const [response] = await Promise.all([
         api.startSession(text, toRequestSettings(settings)),
         sleep(750),
@@ -277,11 +223,13 @@ export default function App() {
           api.initParadox(snapshot.session_id, toRequestSettings(settings), snapshot),
           sleep(450),
         ])
-        setSession({
-          ...snapshot,
-          stage: response.stage,
-          paradox_funnel: response.funnel,
-        })
+        setSession(
+          response.session ?? {
+            ...snapshot,
+            stage: response.stage,
+            paradox_funnel: response.funnel,
+          },
+        )
       } catch (unknown) {
         fail(unknown)
       } finally {
@@ -304,13 +252,15 @@ export default function App() {
         ])
         setSwarm(response)
         setAnswer(null)
-        setSession({
-          ...snapshot,
-          stage: response.stage,
-          hypotheses_count: response.hypotheses_count,
-          hypotheses_swarm: response.hypotheses_swarm,
-          current_probe: response.probe,
-        })
+        setSession(
+          response.session ?? {
+            ...snapshot,
+            stage: response.stage,
+            hypotheses_count: response.hypotheses_count,
+            hypotheses_swarm: response.hypotheses_swarm,
+            current_probe: response.probe,
+          },
+        )
         setStep('probes')
       } catch (unknown) {
         fail(unknown)
@@ -335,15 +285,13 @@ export default function App() {
           api.consolidateMemory(snapshot.session_id, false, toRequestSettings(settings), snapshot),
           sleep(400),
         ])
-        const merged: SessionFile = {
+        const merged: SessionFile = response.session ?? {
           ...snapshot,
           stage: response.stage,
           memory_consolidation: response.consolidation,
         }
-        if (applyToState) {
-          setSession(merged)
-          void refreshProfileMirror()
-        }
+        applyProfile(response.profile)
+        if (applyToState) setSession(merged)
         return merged
       } catch (unknown) {
         const message =
@@ -358,7 +306,7 @@ export default function App() {
         setMemoryBusy(false)
       }
     },
-    [refreshProfileMirror, settings],
+    [applyProfile, settings],
   )
 
   /** Агент 6: пространство решений сразу после остановки воронки. */
@@ -372,7 +320,7 @@ export default function App() {
           api.generateRoutes(snapshot.session_id, toRequestSettings(settings), snapshot),
           sleep(500),
         ])
-        const merged: SessionFile = {
+        const merged: SessionFile = response.session ?? {
           ...snapshot,
           stage: response.stage,
           strategy_space: response.strategy_space,
@@ -401,7 +349,7 @@ export default function App() {
           api.generateDossier(snapshot.session_id, toRequestSettings(settings), snapshot),
           sleep(700),
         ])
-        const withDossier: SessionFile = { ...snapshot, stage: response.stage, dossier: response.dossier }
+        const withDossier: SessionFile = response.session ?? { ...snapshot, stage: response.stage, dossier: response.dossier }
         setSession(withDossier)
         setStep('dossier')
         // как только досье собрано — сразу фиксируем знания в профиле
@@ -458,7 +406,7 @@ export default function App() {
         toRequestSettings(settings),
         session,
       )
-      const merged: SessionFile = {
+      const merged: SessionFile = response.session ?? {
         ...session,
         stage: response.stage,
         paradox_funnel: response.funnel,
@@ -466,17 +414,9 @@ export default function App() {
       setSession(merged)
       setBusy(false)
       if (response.completed) {
-        // Финальный контекст обновился на сервере: забираем его, чтобы досье и радар видели
-        // закрытые аномалии, а не снимок до синтеза. Сетевой сбой не должен ломать переход к рою.
-        let completedSession = merged
-        try {
-          completedSession = await api.getSession(session.session_id)
-          setSession(completedSession)
-        } catch {
-          // остаёмся на локальном снимке: воронка уже содержит resolved_anomalies
-        }
+        // Сервер вернул полную сессию: итог синтеза уже внутри неё.
         setStep('synthesizing')
-        await runSwarm(completedSession, hypothesesCount)
+        await runSwarm(merged, hypothesesCount)
       } else {
         setStep('paradox')
       }
@@ -494,7 +434,7 @@ export default function App() {
     setError(null)
     try {
       const response = await api.answerProbe(sessionId, payload, toRequestSettings(settings), session)
-      const merged: SessionFile = {
+      const merged: SessionFile = response.session ?? {
         ...session,
         stage: response.stage,
         hypotheses_count: response.hypotheses_count,
@@ -532,7 +472,7 @@ export default function App() {
         toRequestSettings(settings),
         session,
       )
-      const merged: SessionFile = {
+      const merged: SessionFile = response.session ?? {
         ...session,
         stage: response.stage,
         strategy_space: response.strategy_space,
@@ -561,7 +501,7 @@ export default function App() {
         toRequestSettings(settings),
         session,
       )
-      setSession({ ...session, stage: response.stage, dossier: response.dossier })
+      setSession(response.session ?? { ...session, stage: response.stage, dossier: response.dossier })
     } catch (unknown) {
       fail(unknown)
     } finally {
@@ -574,14 +514,15 @@ export default function App() {
   }
 
   const handleProfileReset = () => {
-    // память сброшена: старые диффы и досье больше не соответствуют профилю
+    // память сброшена в этом браузере: старые диффы и досье больше не соответствуют профилю
     clearSessionState()
-    clearProfileMirror(profileMode)
-    setMemoryNotice(null)
-    api
-      .health()
-      .then(setHealth)
-      .catch(() => setHealth(null))
+    const next = clearProfile(profileMode)
+    setProfile(next)
+    setActiveProfile(next)
+  }
+
+  const handleProfileChanged = (next: ProfileView) => {
+    applyProfile(next)
   }
 
   /** Принудительный сброс из диалога: только сессия, память профиля остаётся. */
@@ -591,21 +532,13 @@ export default function App() {
   }
 
   /** Принудительный сброс всего: сессия и накопленная память профиля. */
-  const handleClearAll = async () => {
+  const handleClearAll = () => {
     setResetOpen(false)
     // без догоняющего синка: он бы записал старые реакции в профиль сразу после сброса
     clearSessionState()
-    clearProfileMirror(profileMode)
-    setMemoryNotice(null)
-    try {
-      await api.resetProfile()
-    } catch (unknown) {
-      fail(unknown)
-    }
-    api
-      .health()
-      .then(setHealth)
-      .catch(() => setHealth(null))
+    const next = clearProfile(profileMode)
+    setProfile(next)
+    setActiveProfile(next)
   }
 
   const handleSaveSettings = (next: LLMSettings) => {
@@ -850,19 +783,6 @@ export default function App() {
         </div>
       )}
 
-      {memoryNotice && (
-        <div className="notice notice--restore">
-          <div>
-            <b>Память на месте.</b> {memoryNotice}
-          </div>
-          <div className="notice__actions">
-            <button className="btn btn--ghost btn--small" onClick={() => setMemoryNotice(null)}>
-              скрыть
-            </button>
-          </div>
-        </div>
-      )}
-
       {restoredNotice && step !== 'input' && (
         <div className="notice notice--restore">
           <div>
@@ -884,6 +804,7 @@ export default function App() {
         {step === 'input' && (
           <InputScreen
             health={health}
+            profile={profile}
             busy={busy}
             initialQuery={query}
             onOpenProfile={() => setProfileOpen(true)}
@@ -1069,12 +990,10 @@ export default function App() {
 
       <ProfileXray
         open={profileOpen}
+        profile={profile}
         onClose={() => setProfileOpen(false)}
         onProfileReset={handleProfileReset}
-        onProfileChanged={() => {
-          void api.health().then(setHealth).catch(() => setHealth(null))
-          void refreshProfileMirror()
-        }}
+        onProfileChanged={handleProfileChanged}
       />
 
       <ResetDialog

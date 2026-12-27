@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, ApiError } from '../api'
 import type {
   AssetAndSuperpower,
@@ -16,11 +16,13 @@ import type {
 
 interface Props {
   open: boolean
+  /** Память из localStorage браузера: единственный источник истины. */
+  profile: ProfileView
   onClose: () => void
   /** после сброса памяти App сбрасывает текущую сессию: старые диффы больше не актуальны */
   onProfileReset: () => void
-  /** любая ручная правка: обновить счётчики памяти в шапке и зеркало браузера */
-  onProfileChanged: () => void
+  /** любая ручная правка: сразу сохраняется в localStorage и обновляет счётчики */
+  onProfileChanged: (profile: ProfileView) => void
 }
 
 const CATEGORY_LABEL: Record<LifeCategory, string> = {
@@ -95,10 +97,9 @@ function errorText(unknown: unknown): string {
  * «Память»: прозрачный доступ ко всем пяти слоям памяти.
  * Любая правка сразу пишется в профиль (PATCH/DELETE/POST) и возвращается новым снимком.
  */
-export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }: Props) {
-  const [profile, setProfile] = useState<ProfileView | null>(null)
+export function ProfileXray({ open, profile, onClose, onProfileReset, onProfileChanged }: Props) {
+  const [localProfile, setLocalProfile] = useState<ProfileView>(profile)
   const [tab, setTab] = useState<MemoryLayer>('life_nuances')
-  const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -140,28 +141,16 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
     setError(null)
     setNotice(null)
     try {
-      const result = await api.resetProfile()
-      setProfile(result.profile)
-      setNotice(result.message)
       onProfileReset()
-    } catch (unknown) {
-      setError(errorText(unknown))
+      setNotice('Память очищена в этом браузере. Новые сессии начнут профиль заново.')
     } finally {
       setBusyId(null)
     }
   }
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setProfile(await api.getProfile())
-    } catch (unknown) {
-      setError(errorText(unknown))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  useEffect(() => {
+    setLocalProfile(profile)
+  }, [profile])
 
   useEffect(() => {
     if (open) {
@@ -171,9 +160,9 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
       setAdding(false)
       setAddingAsset(false)
       setConfirmReset(false)
-      void load()
+      setLocalProfile(profile)
     }
-  }, [open, load])
+  }, [open, profile])
 
   useEffect(() => {
     if (!open) return
@@ -185,9 +174,9 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
   }, [open, onClose])
 
   const apply = (result: { profile: ProfileView; message: string | null }) => {
-    setProfile(result.profile)
+    setLocalProfile(result.profile)
     if (result.message) setNotice(result.message)
-    onProfileChanged()
+    onProfileChanged(result.profile)
   }
 
   const run = async (key: string, action: () => Promise<{ profile: ProfileView; message: string | null }>) => {
@@ -365,32 +354,32 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
   if (!open) return null
 
   const counts: Record<MemoryLayer, number> = {
-    life_nuances: profile?.life_nuances.length ?? 0,
-    traits_and_cognitive: profile?.traits_and_cognitive.length ?? 0,
-    contradictions_and_defenses: profile?.contradictions_and_defenses.length ?? 0,
-    blind_spots: profile?.blind_spots.length ?? 0,
-    assets_and_superpowers: profile?.assets_and_superpowers.length ?? 0,
+    life_nuances: localProfile.life_nuances.length ?? 0,
+    traits_and_cognitive: localProfile.traits_and_cognitive.length ?? 0,
+    contradictions_and_defenses: localProfile.contradictions_and_defenses.length ?? 0,
+    blind_spots: localProfile.blind_spots.length ?? 0,
+    assets_and_superpowers: localProfile.assets_and_superpowers.length ?? 0,
   }
   const totalItems = Object.values(counts).reduce((sum, value) => sum + value, 0)
-  const expiredFacts = profile?.life_nuances.filter((item) => item.is_expired).length ?? 0
+  const expiredFacts = localProfile.life_nuances.filter((item) => item.is_expired).length ?? 0
 
   const needle = query.trim().toLowerCase()
   const matches = (...parts: (string | null | undefined)[]) =>
     !needle || parts.some((part) => (part ?? '').toLowerCase().includes(needle))
   const visibleFacts =
-    profile?.life_nuances.filter((item) =>
+    localProfile.life_nuances.filter((item) =>
       matches(item.fact, CATEGORY_LABEL[item.category], IMPACT_LABEL[item.impact_weight], item.id),
     ) ?? []
   const visibleTraits =
-    profile?.traits_and_cognitive.filter((item) => matches(item.label, item.id)) ?? []
+    localProfile.traits_and_cognitive.filter((item) => matches(item.label, item.id)) ?? []
   const visibleContradictions =
-    profile?.contradictions_and_defenses.filter((item) =>
+    localProfile.contradictions_and_defenses.filter((item) =>
       matches(item.declared, item.observed_pattern, item.defense_mechanism, item.id),
     ) ?? []
   const visibleBlindSpots =
-    profile?.blind_spots.filter((item) => matches(item.domain, item.hypothesis, item.id)) ?? []
+    localProfile.blind_spots.filter((item) => matches(item.domain, item.hypothesis, item.id)) ?? []
   const visibleAssets =
-    profile?.assets_and_superpowers.filter((item) =>
+    localProfile.assets_and_superpowers.filter((item) =>
       matches(item.asset, item.leverage_potential, item.evidence, ASSET_CATEGORY_LABEL[item.category], item.id),
     ) ?? []
 
@@ -504,7 +493,7 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
           <div className="xray__head-side">
             <span className="badge badge--live">личный профиль</span>
             <span className="badge badge--ghost">
-              обновлено {dateLabel(profile?.updated_at ?? null)}
+              обновлено {dateLabel(localProfile.updated_at ?? null)}
             </span>
             <button type="button" className="xray__close" onClick={onClose} aria-label="Закрыть память профиля">
               ✕
@@ -574,13 +563,12 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
         </div>
 
         <div className="xray__body">
-          {loading && !profile && <p className="xray__empty">читаю профиль…</p>}
 
           {profile && tab === 'life_nuances' && (
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {needle ? `${visibleFacts.length} из ${profile.life_nuances.length}` : profile.life_nuances.length} фактов · актуальны {profile.life_nuances.filter((item) => !item.is_expired).length}
+                  {needle ? `${visibleFacts.length} из ${localProfile.life_nuances.length}` : localProfile.life_nuances.length} фактов · актуальны {localProfile.life_nuances.filter((item) => !item.is_expired).length}
                 </span>
                 <button type="button" className="btn btn--primary btn--small" onClick={() => { setAdding((value) => !value); setEditingId(null) }}>
                   + добавить факт
@@ -643,12 +631,12 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
                 </div>
               )}
 
-              {profile.life_nuances.length === 0 && (
+              {localProfile.life_nuances.length === 0 && (
                 <p className="xray__empty">
                   Фактов пока нет. Нажмите «добавить факт» или проведите сессию — агенты заполнят память сами.
                 </p>
               )}
-              {needle && visibleFacts.length === 0 && profile.life_nuances.length > 0 && (
+              {needle && visibleFacts.length === 0 && localProfile.life_nuances.length > 0 && (
                 <p className="xray__empty">По запросу «{query}» в этом слое ничего не найдено.</p>
               )}
 
@@ -753,11 +741,11 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {needle ? `${visibleTraits.length} из ${profile.traits_and_cognitive.length}` : profile.traits_and_cognitive.length} паттернов
+                  {needle ? `${visibleTraits.length} из ${localProfile.traits_and_cognitive.length}` : localProfile.traits_and_cognitive.length} паттернов
                 </span>
                 <span className="xray__hint">уверенность ниже 50% — ещё догадка, выше 80% — система опирается как на факт</span>
               </div>
-              {needle && visibleTraits.length === 0 && profile.traits_and_cognitive.length > 0 && (
+              {needle && visibleTraits.length === 0 && localProfile.traits_and_cognitive.length > 0 && (
                 <p className="xray__empty">По запросу «{query}» паттернов не найдено.</p>
               )}
               {visibleTraits.map((item: Trait) => (
@@ -835,7 +823,7 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
                   </div>
                 </article>
               ))}
-              {profile.traits_and_cognitive.length === 0 && (
+              {localProfile.traits_and_cognitive.length === 0 && (
                 <p className="xray__empty">Паттернов пока нет: они появляются после сессий, когда система видит повторяющееся поведение.</p>
               )}
             </div>
@@ -845,11 +833,11 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {needle ? `${visibleContradictions.length} из ${profile.contradictions_and_defenses.length}` : profile.contradictions_and_defenses.length} расхождений
+                  {needle ? `${visibleContradictions.length} из ${localProfile.contradictions_and_defenses.length}` : localProfile.contradictions_and_defenses.length} расхождений
                 </span>
                 <span className="xray__hint">resistance — насколько система считает это защитой, а не случайностью</span>
               </div>
-              {needle && visibleContradictions.length === 0 && profile.contradictions_and_defenses.length > 0 && (
+              {needle && visibleContradictions.length === 0 && localProfile.contradictions_and_defenses.length > 0 && (
                 <p className="xray__empty">По запросу «{query}» расхождений не найдено.</p>
               )}
               {visibleContradictions.map((item: Contradiction) => (
@@ -966,7 +954,7 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
                   </div>
                 </article>
               ))}
-              {profile.contradictions_and_defenses.length === 0 && (
+              {localProfile.contradictions_and_defenses.length === 0 && (
                 <p className="xray__empty">Расхождений не зафиксировано — это не ошибка: слой заполняется, когда слова и поведение расходятся.</p>
               )}
             </div>
@@ -976,11 +964,11 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {needle ? `${visibleBlindSpots.length} из ${profile.blind_spots.length}` : profile.blind_spots.length} зон
+                  {needle ? `${visibleBlindSpots.length} из ${localProfile.blind_spots.length}` : localProfile.blind_spots.length} зон
                 </span>
                 <span className="xray__hint">это гипотезы, а не факты: агенты не подают их как данность</span>
               </div>
-              {needle && visibleBlindSpots.length === 0 && profile.blind_spots.length > 0 && (
+              {needle && visibleBlindSpots.length === 0 && localProfile.blind_spots.length > 0 && (
                 <p className="xray__empty">По запросу «{query}» слепых зон не найдено.</p>
               )}
               {visibleBlindSpots.map((item: BlindSpot) => (
@@ -1060,7 +1048,7 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
                   </div>
                 </article>
               ))}
-              {profile.blind_spots.length === 0 && (
+              {localProfile.blind_spots.length === 0 && (
                 <p className="xray__empty">Слепых зон нет: система пока не нашла непроверенных догадок.</p>
               )}
             </div>
@@ -1070,7 +1058,7 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
             <div className="xray__list">
               <div className="xray__toolbar">
                 <span className="xray__count">
-                  {needle ? `${visibleAssets.length} из ${profile.assets_and_superpowers.length}` : profile.assets_and_superpowers.length} активов
+                  {needle ? `${visibleAssets.length} из ${localProfile.assets_and_superpowers.length}` : localProfile.assets_and_superpowers.length} активов
                 </span>
                 <span className="xray__hint">
                   только доказанные сильные стороны: пустые комплименты система не записывает
@@ -1097,11 +1085,11 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
                   'добавить актив',
                 )}
 
-              {needle && visibleAssets.length === 0 && profile.assets_and_superpowers.length > 0 && (
+              {needle && visibleAssets.length === 0 && localProfile.assets_and_superpowers.length > 0 && (
                 <p className="xray__empty">По запросу «{query}» активов не найдено.</p>
               )}
 
-              {profile.assets_and_superpowers.length === 0 && !addingAsset && (
+              {localProfile.assets_and_superpowers.length === 0 && !addingAsset && (
                 <p className="xray__empty">
                   Активов пока нет. Агент 5 добавит их, когда в сессии появится проверяемый факт: навык, цифры отклика
                   рынка, резерв прочности, готовый ресурс или связи.
@@ -1174,9 +1162,9 @@ export function ProfileXray({ open, onClose, onProfileReset, onProfileChanged }:
             имеет приоритет над выводами системы.
           </span>
           <div className="xray__foot-actions">
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => void load()} disabled={loading}>
-              {loading ? 'обновляю…' : 'обновить'}
-            </button>
+            <span className="badge badge--live" title="Сервер не хранит память: данные остаются в localStorage этого браузера">
+              только этот браузер
+            </span>
             <button
               type="button"
               className={`btn btn--small ${confirmReset ? 'btn--danger' : 'btn--ghost'}`}

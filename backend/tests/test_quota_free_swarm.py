@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from backend.app import config
+from backend.app import config, store
 from backend.app.schemas import (
     SessionFile,
     SwarmInitRequest,
@@ -97,9 +97,10 @@ def test_agent2_prompt_has_six_categories_and_no_per_slice_quota():
 
 
 def test_old_counts_and_slices_are_migrated_on_read():
-    assert SwarmInitRequest(hypotheses_count=8).hypotheses_count == 12
-    assert SwarmInitRequest(hypotheses_count=16).hypotheses_count == 12
-    assert SwarmInitRequest(hypotheses_count=32).hypotheses_count == 12
+    profile = store.view_from_profile(store.empty_profile(), "fresh")
+    assert SwarmInitRequest(hypotheses_count=8, profile=profile).hypotheses_count == 12
+    assert SwarmInitRequest(hypotheses_count=16, profile=profile).hypotheses_count == 12
+    assert SwarmInitRequest(hypotheses_count=32, profile=profile).hypotheses_count == 12
 
     session = SessionFile.model_validate(
         {

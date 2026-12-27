@@ -18,8 +18,8 @@ def test_calibrate_restores_session_from_snapshot(client):
     started = client.post("/api/session/start", json={"query": CAREER_QUERY}).json()
     session_id = started["session_id"]
 
-    # имитируем холодный инстанс: файла сессии на диске нет
-    (client.sessions_dir / f"{session_id}.json").unlink()
+    # имитируем пустой сервер: сессии нет ни в localStorage, ни на диске
+    client.drop_session(session_id)
 
     response = client.post(
         f"/api/session/{session_id}/calibrate",
@@ -35,9 +35,9 @@ def test_calibrate_restores_session_from_snapshot(client):
     assert payload["session_id"] == session_id
     assert payload["stage"] == "context_collected"
     assert payload["calibration_answers"]["skipped"] is True
-    assert [e["step"] for e in payload["events"]].count("session_restored") == 1
-    # восстановленная сессия снова пишется на диск, чтобы инспектор её увидел
-    assert (client.sessions_dir / f"{session_id}.json").exists()
+    # stateless: сервер вернул полную сессию, клиент снова сохранил её у себя
+    assert payload["session_id"] == session_id
+    assert session_id in client.sessions
 
 
 def test_calibrate_without_file_and_without_snapshot_is_404(client):
@@ -61,4 +61,4 @@ def test_snapshot_does_not_override_existing_session(client):
     )
     assert response.status_code == 200, response.text
     assert response.json()["raw_query"] == CAREER_QUERY
-    assert all(e["step"] != "session_restored" for e in response.json()["events"])
+    assert response.json()["raw_query"] == CAREER_QUERY

@@ -91,6 +91,7 @@ export interface DiagnosisSummary {
 export interface SwarmInitResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   hypotheses_count: HypothesesCount
   hypotheses_swarm: SwarmHypothesis[]
   probe: Probe
@@ -103,6 +104,7 @@ export interface SwarmInitResponse {
 export interface ProbeAnswerResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   hypotheses_count: HypothesesCount
   hypotheses_swarm: SwarmHypothesis[]
   applied: ProbeStep
@@ -164,25 +166,8 @@ export interface Health {
     uncertain_range: [number, number]
     max_mutations_per_session: number
   }
-  profile_loaded: boolean
-  profile_user_id: string | null
-  profile_mode?: ProfileMode
-  profile_modes?: Record<
-    ProfileMode,
-    {
-      state_path: string
-      exists: boolean
-      writable?: boolean
-      loaded?: boolean
-      user_id?: string
-      traits_count?: number
-      current_facts_count?: number
-      assets_count?: number
-      blind_spots_count?: number
-    }
-  >
-  sessions_dir: string
-  stage: string
+  storage?: 'client-localStorage'
+  stage?: string
 }
 
 export interface LinguisticMarker {
@@ -287,6 +272,7 @@ export interface StartResponse {
   session_id: string
   created_at: string
   stage: string
+  session?: SessionFile | null
   raw_query: string
   initial_extraction: InitialExtraction
   calibration_schema: CalibrationSchema
@@ -429,6 +415,7 @@ export interface ParadoxFunnel {
 export interface ParadoxResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   funnel: ParadoxFunnel
   round: ParadoxRound | null
   completed: boolean
@@ -514,6 +501,7 @@ export interface StrategySpace {
 export interface RoutesResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   strategy_space: StrategySpace
   cached: boolean
   llm: LlmRunInfo[]
@@ -522,6 +510,7 @@ export interface RoutesResponse {
 export interface DossierResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   dossier: Dossier
   block: DossierBlock | null
   interaction: DossierInteraction | null
@@ -653,6 +642,12 @@ export interface AssetAndSuperpower {
   last_updated: string | null
 }
 
+export interface ProfileTombstone {
+  layer: MemoryLayer
+  item_id: string
+  at: string
+}
+
 export interface ProfileView {
   schema_version: string
   mode: ProfileMode
@@ -664,6 +659,7 @@ export interface ProfileView {
   contradictions_and_defenses: Contradiction[]
   blind_spots: BlindSpot[]
   assets_and_superpowers: AssetAndSuperpower[]
+  deleted_items: ProfileTombstone[]
 }
 
 export interface AppliedChange {
@@ -687,6 +683,7 @@ export interface MemoryConsolidation {
 export interface MemoryConsolidateResponse {
   session_id: string
   stage: string
+  session?: SessionFile | null
   consolidation: MemoryConsolidation
   profile: ProfileView
   llm: LlmRunInfo[]

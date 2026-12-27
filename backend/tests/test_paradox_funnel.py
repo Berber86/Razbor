@@ -106,7 +106,7 @@ def test_paradox_init_survives_serverless_snapshot(client):
     session = _calibrate(client)
     _init(client, session["session_id"])
     snapshot = store.load_session(session["session_id"]).model_dump(mode="json")
-    store.session_path(session["session_id"]).unlink()
+    client.drop_session(session["session_id"])
 
     restored = client.post(
         f"/api/session/{session['session_id']}/paradox/init",

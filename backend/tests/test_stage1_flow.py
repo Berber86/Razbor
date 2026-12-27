@@ -32,7 +32,7 @@ def test_health_reports_mock_mode(client):
     payload = client.get("/api/health").json()
     assert payload["status"] == "ok"
     assert payload["llm_mode"] == "mock"
-    assert payload["profile_loaded"] is True
+    assert payload["storage"] == "client-localStorage"
 
 
 def test_start_returns_analysis_and_calibration_contract(client):
